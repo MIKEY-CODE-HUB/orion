@@ -25,6 +25,8 @@
 | **TEST-12** | CoreAudio Mic Stream | Continuous single stream with dynamic ambient noise calibration | **PASS** | RMS 0.016, thresh 0.025 |
 | **TEST-13** | Acoustic Echo Cancellation | Self-deafen flag suppresses mic while Orion speaks | **PASS** | Zero audio feedback |
 | **TEST-14** | Telegram Media Downloader | Incoming documents, photos, videos saved to `~/Downloads` | **PASS** | Clean download |
+| **TEST-15** | Downloads Filesystem Audit | 140 files scanned, 11 exact duplicates identified via SHA-256 | **PASS** | 1.8s scan time |
+| **TEST-16** | Daily Accomplishment Report | Git commits, research dossiers, and security events aggregated | **PASS** | Clean markdown |
 
 ---
 
