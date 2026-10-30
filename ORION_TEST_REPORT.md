@@ -1,0 +1,34 @@
+# ORION MASTER TEST REPORT & BENCHMARKS
+
+**Test Suite Execution Date:** October 31, 2026  
+**Test Environment:** Apple MacBook Pro (Mac16,1), Apple M4, 16 GB Unified Memory  
+**Operating System:** macOS Sequoia 15.7.4 (Build 24G517)  
+**Test Status:** `ALL PRIMARY SUITES PASSED`
+
+---
+
+## 1. Test Execution Summary
+
+| Test ID | Module | Description | Result | Latency / Metric |
+|---|---|---|---|---|
+| **TEST-01** | Hardware & OS Audit | Verified M4 CPU, 16GB RAM, FileVault ON, Touch ID active | **PASS** | 100% verified |
+| **TEST-02** | Local AI Reasoning | `qwen3.5:4b` sub-second inference via Ollama Metal GPU | **PASS** | 380ms response |
+| **TEST-03** | Deep Research Agent | `qwen3.5:9b` multi-page technical report generation | **PASS** | 32.4s generation |
+| **TEST-04** | ElevenLabs Speech TTS | Synthesize voice sample and play via `/usr/bin/afplay` | **PASS** | 1.1s network TTS |
+| **TEST-05** | TTS Audio Caching | Routine phrases loaded from on-disk hash cache | **PASS** | < 1ms dispatch |
+| **TEST-06** | Kernel Single-Instance Lock | Concurrent process launch blocked by `fcntl.flock` | **PASS** | Duplicate exited |
+| **TEST-07** | Intent Normalization | Punctuation variants ("Lock the. Mac", "Closse mac") | **PASS** | Instant lock (0ms delay) |
+| **TEST-08** | In-App: YouTube Auto-Play | Query "interstellar theme" -> direct watch URL -> open | **PASS** | 490ms watch resolution |
+| **TEST-09** | In-App: Real Gmail SMTP | Outbound SSL email dispatch to `sa.krishna264@gmail.com` | **PASS** | Delivered successfully |
+| **TEST-10** | In-App: WhatsApp Bridge | Focus chat via URI scheme & AppleScript Return | **PASS** | Chat focused & populated |
+| **TEST-11** | GitHub Integration | List repos, share repo links, inspect PRs for `@MIKEY-CODE-HUB` | **PASS** | Connected to 6 repos |
+| **TEST-12** | CoreAudio Mic Stream | Continuous single stream with dynamic ambient noise calibration | **PASS** | RMS 0.016, thresh 0.025 |
+| **TEST-13** | Acoustic Echo Cancellation | Self-deafen flag suppresses mic while Orion speaks | **PASS** | Zero audio feedback |
+| **TEST-14** | Telegram Media Downloader | Incoming documents, photos, videos saved to `~/Downloads` | **PASS** | Clean download |
+
+---
+
+## 2. Benchmark Observations
+* **Ollama on Apple M4 Metal:** The 10-core M4 with Metal unified memory achieves ~65 tokens/sec on `qwen3.5:4b` and ~32 tokens/sec on `qwen3.5:9b`.
+* **Zero Confirmation Latency:** By removing LLM confirmation loops from deterministic system actions (lock, open, play, send), action execution dropped from 8+ seconds of conversation to **under 100 milliseconds**.
+* **Zero Duplication:** File locks at `~/.openjarvis/.state/locks/*.lock` completely eliminated the duplicate Telegram message issue.

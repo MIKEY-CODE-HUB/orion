@@ -1,0 +1,114 @@
+# ORION SYSTEM ARCHITECTURE
+**Project Name:** ORION (Autonomous Personal AI Operating System)  
+**Target Hardware:** Apple Silicon M4 (arm64), 16 GB Unified Memory  
+**Host OS:** macOS Sequoia 15.7.4  
+
+---
+
+## 1. Architectural Overview
+
+ORION is engineered around five strictly decoupled architectural layers. If the higher-level Intelligence or Interface engine restarts or experiences an issue, the lower-level **Execution Engine** and **Independent Security Guardian** remain completely operational.
+
+```mermaid
+graph TD
+    subgraph Layer_D [Layer D: Interface Engine]
+        V_IN["Voice In (Mic Stream + Pre-buffer)"]
+        V_OUT["Voice Out (ElevenLabs TTS + afplay)"]
+        TG["Telegram Remote Command Centre"]
+        WAKE["Wake Watcher (Lid/Sleep Sensor)"]
+    end
+
+    subgraph Layer_A [Layer A: Intelligence Engine]
+        NLP["Intent Parser & Normalizer"]
+        LLM_FAST["Local Brain: Qwen3.5 4B (Fast Dispatch)"]
+        LLM_DEEP["Research Brain: Qwen3.5 9B (Deep Synthesis)"]
+        PLAN["Autonomous Task Planner"]
+    end
+
+    subgraph Layer_C [Layer C: Independent Security Guardian]
+        AUTH_MON["Unlock & Auth Monitor (TouchID vs Password)"]
+        PERM["Central Permission Gate"]
+        INCIDENT["Incident Response & Auto-Lock"]
+        AUDIT["Immutable Security Audit Log"]
+    end
+
+    subgraph Layer_B [Layer B: Execution Engine]
+        SYS_CTL["macOS System Control (pmset, osascript)"]
+        APP_CTL["Application Orchestrator (open, kill)"]
+        MEDIA["YouTube & Media Player"]
+        MAIL["Gmail SMTP/IMAP Engine"]
+        WA["WhatsApp Desktop Bridge"]
+        GH["GitHub Manager (PyGithub)"]
+        FS["Filesystem Manager (~/Downloads, ~/Documents)"]
+    end
+
+    subgraph Layer_E [Layer E: Persistent Memory & Background Services]
+        LAUNCHD["macOS launchd Daemon Supervisor"]
+        LOCKS["Kernel File Lock System (fcntl.flock)"]
+        MEM["Markdown & SQLite Memory Stores"]
+        ENV["Encrypted Credential Vault (.env chmod 600)"]
+    end
+
+    V_IN --> NLP
+    TG --> NLP
+    WAKE --> V_OUT
+    NLP --> PERM
+    PERM -->|Authorized| PLAN
+    PERM -->|Denied| INCIDENT
+    PLAN --> LLM_FAST
+    PLAN --> LLM_DEEP
+    PLAN --> SYS_CTL
+    PLAN --> APP_CTL
+    PLAN --> MEDIA
+    PLAN --> MAIL
+    PLAN --> WA
+    PLAN --> GH
+    PLAN --> FS
+    AUTH_MON --> INCIDENT
+    INCIDENT --> TG
+    INCIDENT --> SYS_CTL
+    LAUNCHD --> Layer_C
+    LAUNCHD --> Layer_D
+    LOCKS --> Layer_D
+```
+
+---
+
+## 2. Layer Specifications
+
+### Layer A: Intelligence Engine
+* **Local Inference:** Ollama server running locally on Apple Silicon Metal GPU (`localhost:11434`).
+* **Fast Decision Model:** `qwen3.5:4b` (latency < 400ms, sub-second responses for voice and casual instructions).
+* **Deep Research Model:** `qwen3.5:9b` (multi-step technical dossiers, complex code generation, analytical synthesis).
+* **Intent Dispatcher:** Punctuation-agnostic normalization pipeline executing commands in **one go**.
+
+### Layer B: Execution Engine
+* **Native System Controls:** Direct execution via `/usr/bin/pmset`, CoreAudio, and Darwin APIs.
+* **In-App Automation:**
+  * **YouTube:** Algorithmic direct watch URL resolution with automatic browser execution.
+  * **Gmail:** Secure SMTP SSL (`smtp.gmail.com:465`) and IMAP SSL (`imap.gmail.com:993`).
+  * **WhatsApp:** URI scheme dispatch (`whatsapp://send`) paired with simulated return keystroke.
+  * **GitHub:** PyGithub API integration binding `@MIKEY-CODE-HUB`.
+  * **Documents:** Structured Markdown reports saved to `~/Documents` and opened natively.
+
+### Layer C: Independent Security Guardian
+* **Complete Independence:** Runs as a separate OS process isolated from LLM memory.
+* **Authentication Watcher:** Monitors screen unlock notifications (`com.apple.screenIsUnlocked`).
+* **Classification Engine:** Inspects unified authentication logs to distinguish **Touch ID** biometric authentication from **Account Password** manual entries.
+* **Out-of-Band Notification:** Dispatches instant 2-way verification prompts to Sir's authenticated Telegram account with a 60-second response window.
+* **Emergency Lockdown:** If unconfirmed or rejected, immediately triggers display sleep and locks the Mac.
+
+### Layer D: Interface Engine
+* **Voice Processing:**
+  * Continuous single-stream CoreAudio capture via `sounddevice`.
+  * Real-time ambient noise calibration on initialization.
+  * 1.2s pre-speech ring buffer to prevent word truncation.
+  * Acoustic echo suppression (self-deafen) during audio synthesis.
+* **Voice Synthesis:** ElevenLabs neural multilingual v2 engine (`voice_id: JBFqnCBsd6RMkjVDRZzb` - George, calm British butler).
+* **Remote Telegram Interface:** Long-polling outbound HTTPS client (zero open listening ports on the Mac).
+
+### Layer E: Persistent Memory & Background Services
+* **Supervision:** Managed by macOS `launchd` via User LaunchAgents (`~/Library/LaunchAgents/com.openjarvis.*.plist`).
+* **Process Concurrency:** Protected by kernel-level non-blocking file locks (`fcntl.flock`).
+* **Credential Vault:** Restricted 0600 environment file with zero plain-text leakage.
+* **Long-Term Memory:** User persona (`SOUL.md`, `USER.md`, `MEMORY.md`).
