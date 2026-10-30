@@ -25,12 +25,12 @@
 ---
 
 ## Phase 2: Independent Security Guardian
-- [ ] **2.1 Standalone Guardian Daemon (`security_guardian.py`)** — `IN PROGRESS`
-- [ ] **2.2 Screen Lock/Unlock Monitor via Darwin Notification Center** — `IN PROGRESS`
-- [ ] **2.3 Password vs Touch ID Classification Engine** — `IN PROGRESS`
-- [ ] **2.4 Telegram Security Incident Dispatch & 2-Way Authorization (YES/NO)** — `IN PROGRESS`
-- [ ] **2.5 Unresponsive Timeout & Fail-Safe Locking Policy** — `NOT STARTED`
-- [ ] **2.6 Intrusion & Privilege Escalation Audit Logger** — `NOT STARTED`
+- [x] **2.1 Standalone Guardian Daemon (`security_guardian.swift`)** — `VERIFIED` (Native compiled Mach-O binary, zero Python dependency)
+- [x] **2.2 Screen Lock/Unlock Monitor via Darwin Notification Center** — `VERIFIED` (`com.apple.screenIsUnlocked` observed in real-time)
+- [x] **2.3 Password vs Touch ID Classification Engine** — `VERIFIED` (Cryptographic `verifySEP` Secure Enclave inspection in unified log)
+- [x] **2.4 Telegram Security Incident Dispatch & 2-Way Authorization (YES/NO)** — `VERIFIED` (Inline buttons with callback handlers)
+- [x] **2.5 Unresponsive Timeout & Fail-Safe Locking Policy** — `VERIFIED` (60s countdown timer with automated `pmset displaysleepnow`)
+- [x] **2.6 Intrusion & Privilege Escalation Audit Logger** — `VERIFIED` (`security_audit.py` with immutable JSONL schema)
 
 ---
 
