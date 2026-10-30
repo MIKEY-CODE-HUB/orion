@@ -40,8 +40,8 @@
 - [x] **3.3 Website Navigation & Web Searches** — `VERIFIED` (Direct browser open with query escaping)
 - [x] **3.4 YouTube Instant Video Search & Playback** — `VERIFIED` (Extracts watch URL and auto-plays)
 - [x] **3.5 System Media Play/Pause Toggling** — `VERIFIED` (Global spacebar dispatch)
-- [ ] **3.6 Advanced Window & Workspace Management** — `NOT STARTED`
-- [ ] **3.7 Filesystem Organizer (Downloads Triage & Deduplication)** — `NOT STARTED`
+- [x] **3.6 Filesystem Organizer (`downloads_organizer.py`)** — `VERIFIED` (Audit, duplicate detection, categorization & undo manifest)
+- [x] **3.7 Daily Accomplishment Tracker (`daily_accomplishments.py`)** — `VERIFIED` (Git commits, research docs, security events aggregated)
 
 ---
 

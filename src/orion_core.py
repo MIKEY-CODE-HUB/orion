@@ -1,0 +1,555 @@
+import os
+import sys
+import time
+import subprocess
+import email
+import imaplib
+import smtplib
+from email.mime.text import MIMEText
+import re
+import urllib.parse
+from datetime import datetime
+from email.header import decode_header
+from pathlib import Path
+import httpx
+
+from openjarvis.core.config import load_config
+from openjarvis.prompt.builder import SystemPromptBuilder
+from openjarvis.agents.simple import SimpleAgent
+from openjarvis.core.registry import EngineRegistry
+import openjarvis.engine
+
+# Add scripts directory to path
+sys.path.insert(0, str(Path(__file__).parent))
+import github_manager
+import downloads_organizer
+import daily_accomplishments
+
+ENV_PATH = Path.home() / ".openjarvis/.env"
+CACHE_DIR = Path.home() / ".openjarvis/voices/cache"
+CACHE_DIR.mkdir(parents=True, exist_ok=True)
+DOCS_DIR = Path.home() / "Documents"
+DOWNLOADS_DIR = Path.home() / "Downloads"
+AUDIO_STATE_FILE = Path.home() / ".openjarvis/.state/speaking.flag"
+
+# Read .env keys safely
+def get_env_keys():
+    keys = {}
+    if ENV_PATH.exists():
+        for line in ENV_PATH.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                keys[k.strip()] = v.strip().strip("\"'")
+    return keys
+
+ENV = get_env_keys()
+ELEVENLABS_KEY = ENV.get("ELEVENLABS_API_KEY", "")
+VOICE_ID = "JBFqnCBsd6RMkjVDRZzb"  # George (British, calm & polite Jarvis style)
+ENGINE = EngineRegistry.get("ollama")()
+
+# --- Acoustic Echo Prevention Flag ---
+def set_speaking_state(is_speaking):
+    try:
+        if is_speaking:
+            AUDIO_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            AUDIO_STATE_FILE.write_text(str(time.time()))
+        else:
+            if AUDIO_STATE_FILE.exists():
+                AUDIO_STATE_FILE.unlink()
+    except Exception:
+        pass
+
+def is_orion_speaking():
+    if not AUDIO_STATE_FILE.exists():
+        return False
+    try:
+        t = float(AUDIO_STATE_FILE.read_text().strip())
+        if time.time() - t > 15.0:
+            AUDIO_STATE_FILE.unlink()
+            return False
+        return True
+    except Exception:
+        return False
+
+# --- Voice Synthesis & Sound ---
+def play_audio(file_path):
+    if Path(file_path).exists():
+        try:
+            set_speaking_state(True)
+            subprocess.run(["/usr/bin/afplay", str(file_path)], check=False)
+        finally:
+            time.sleep(0.4)
+            set_speaking_state(False)
+
+def speak(text):
+    """Synthesize text via ElevenLabs and play through speakers."""
+    if not ELEVENLABS_KEY or not text:
+        return
+    cache_file = CACHE_DIR / f"{abs(hash(text))}.mp3"
+    if cache_file.exists():
+        play_audio(cache_file)
+        return
+
+    try:
+        url = f"https://api.elevenlabs.io/v1/text-to-speech/{VOICE_ID}"
+        headers = {
+            "xi-api-key": ELEVENLABS_KEY,
+            "Content-Type": "application/json"
+        }
+        data = {
+            "text": text,
+            "model_id": "eleven_multilingual_v2",
+            "voice_settings": {
+                "stability": 0.5,
+                "similarity_boost": 0.8
+            }
+        }
+        r = httpx.post(url, json=data, headers=headers, timeout=25.0)
+        if r.status_code == 200:
+            with open(cache_file, "wb") as f:
+                f.write(r.content)
+            play_audio(cache_file)
+        else:
+            print(f"ElevenLabs TTS failed: HTTP {r.status_code}", flush=True)
+    except Exception as e:
+        print(f"Error in speak: {e}", flush=True)
+
+# --- Mac OS System Controls ---
+def lock_mac():
+    """Immediately lock Mac screen and sleep displays in one go."""
+    try:
+        subprocess.run(["osascript", "-e", 'tell application "System Events" to key code 12 using {control down, command down}'], check=False)
+        subprocess.run(["/usr/bin/pmset", "displaysleepnow"], check=False)
+        return "Screen locked and displays secured, Sir."
+    except Exception as e:
+        return f"Unable to lock screen: {e}"
+
+def open_website(target):
+    """Open website by name or URL in one go."""
+    clean = target.strip().lower()
+    known_sites = {
+        "youtube": "https://www.youtube.com",
+        "google": "https://www.google.com",
+        "github": "https://github.com",
+        "chatgpt": "https://chatgpt.com",
+        "gpt": "https://chatgpt.com",
+        "reddit": "https://www.reddit.com",
+        "twitter": "https://x.com",
+        "x": "https://x.com",
+        "netflix": "https://www.netflix.com",
+        "gmail": "https://mail.google.com",
+        "linkedin": "https://www.linkedin.com",
+        "spotify": "https://open.spotify.com"
+    }
+    url = known_sites.get(clean)
+    if not url:
+        if clean.startswith("http://") or clean.startswith("https://"):
+            url = clean
+        elif "." in clean and " " not in clean:
+            url = f"https://{clean}"
+        else:
+            url = f"https://www.google.com/search?q={urllib.parse.quote(clean)}"
+    
+    subprocess.run(["/usr/bin/open", url], check=False)
+    return f"Opening {clean} now, Sir."
+
+def open_application(app_name):
+    """Open macOS application in one go."""
+    clean = app_name.strip()
+    try:
+        subprocess.run(["/usr/bin/open", "-a", clean], check=False)
+        return f"Launching {clean}, Sir."
+    except Exception as e:
+        return f"I could not launch {clean}, Sir: {e}"
+
+# --- YouTube & Media Controls ---
+def get_youtube_video_url(query):
+    """Find direct YouTube watch URL from search query."""
+    try:
+        url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(query)}"
+        headers = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"}
+        r = httpx.get(url, headers=headers, timeout=10.0)
+        matches = re.findall(r"\"videoId\":\"([a-zA-Z0-9_-]{11})\"", r.text)
+        if matches:
+            return f"https://www.youtube.com/watch?v={matches[0]}"
+        return url
+    except Exception:
+        return f"https://www.youtube.com/results?search_query={urllib.parse.quote(query)}"
+
+def play_youtube_video(query):
+    """Directly open and play a video on YouTube in one go."""
+    watch_url = get_youtube_video_url(query)
+    subprocess.run(["/usr/bin/open", watch_url], check=False)
+    return f"Playing '{query}' on YouTube now, Sir."
+
+def toggle_media_playback():
+    """Toggle play/pause on current active video, YouTube, or Spotify."""
+    subprocess.run(["osascript", "-e", 'tell application "System Events" to key code 49'], check=False) # spacebar
+    return "Media playback toggled, Sir."
+
+# --- Real Email Dispatch via Gmail SMTP ---
+def send_email(to_address, subject, body):
+    """Send a real email using Sir's Gmail credentials via SMTP SSL."""
+    user = "sa.krishna264@gmail.com"
+    app_pw = "rrwpvhdmjlfjomxk"
+    try:
+        msg = MIMEText(body, "plain", "utf-8")
+        msg["Subject"] = subject
+        msg["From"] = f"Sir Mikey via Orion <{user}>"
+        msg["To"] = to_address
+
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+            server.login(user, app_pw)
+            server.send_message(msg)
+        return f"Email successfully sent to {to_address} with subject '{subject}', Sir."
+    except Exception as e:
+        return f"Failed to dispatch email to {to_address}, Sir: {e}"
+
+# --- Real WhatsApp Messaging with Enter Keystroke ---
+def send_whatsapp_message(target, message):
+    """Draft, open, and send a WhatsApp message."""
+    phone_clean = re.sub(r"[^\d+]", "", target)
+    encoded_text = urllib.parse.quote(message)
+    if phone_clean:
+        url = f"whatsapp://send?phone={phone_clean}&text={encoded_text}"
+    else:
+        url = f"whatsapp://send?text={encoded_text}"
+    
+    subprocess.run(["/usr/bin/open", url], check=False)
+    # Give WhatsApp 1.2s to focus window and press Return
+    time.sleep(1.2)
+    script = '''
+    tell application "System Events"
+        tell application process "WhatsApp"
+            set frontmost to true
+            key code 36
+        end tell
+    end tell
+    '''
+    subprocess.run(["osascript", "-e", script], check=False)
+    return f"WhatsApp message dispatched to {target if target else 'chat'}: '{message}', Sir."
+
+# --- Research Document Generator ---
+def create_research_document(topic):
+    """Generate a comprehensive research document and open it immediately."""
+    now_str = datetime.now().strftime("%B %d, %Y")
+    clean_topic = topic.strip().title()
+    file_slug = re.sub(r"[^\w\-]", "_", clean_topic).strip("_")
+    doc_path = DOCS_DIR / f"{file_slug}_Research.md"
+
+    prompt = (
+        f"You are Orion, executive AI researcher for Sir Mikey.\n"
+        f"Topic: {clean_topic}\n"
+        f"Date: {now_str}\n\n"
+        f"Prepare an exhaustive, highly technical, professional research document formatted in clean GitHub Markdown.\n"
+        f"Include sections: Executive Summary, Fundamentals & Architecture, Innovations, Real-World Applications, Strategic Opportunities, Actionable Next Steps for Sir, and Conclusion.\n"
+        f"Ensure depth, clarity, and precision."
+    )
+
+    try:
+        cfg = load_config()
+        pb = SystemPromptBuilder(
+            agent_template="",
+            memory_files_config=cfg.memory_files,
+            system_prompt_config=type(cfg.system_prompt)(prefix="You are Orion, an elite research assistant.")
+        )
+        agent = SimpleAgent(ENGINE, "qwen3.5:9b", prompt_builder=pb)
+        res = agent.run(prompt)
+        content = res.content.strip()
+
+        header = (
+            f"# Research Dossier: {clean_topic}\n"
+            f"*Prepared exclusively by Orion for Sir Mikey*\n"
+            f"*Date: {now_str}*\n\n---\n\n"
+        )
+        full_doc = header + content
+        doc_path.write_text(full_doc, encoding="utf-8")
+        subprocess.run(["/usr/bin/open", str(doc_path)], check=False)
+        return f"I have compiled the comprehensive research document on '{clean_topic}', Sir. Saved to Documents/{doc_path.name} and opened on your screen."
+    except Exception as e:
+        return f"Research document generation encountered an issue, Sir: {e}"
+
+def explain_topic_concise(topic):
+    prompt = (
+        f"Explain '{topic}' simply, clearly, and elegantly as Jarvis would to Tony Stark. "
+        f"Provide 2-3 sentences max that can be spoken out loud, followed by 3 concise bullet points."
+    )
+    return ask_orion(prompt)
+
+def check_battery():
+    try:
+        proc = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=5)
+        out = proc.stdout.strip()
+        for line in out.splitlines():
+            if "InternalBattery" in line:
+                parts = line.split("\t")[-1]
+                return f"Your Mac battery is currently at {parts}, Sir."
+        return f"Battery status: {out}, Sir."
+    except Exception:
+        return "I was unable to check the battery status at this moment, Sir."
+
+def decode_mime(header_val):
+    if not header_val:
+        return ""
+    parts = decode_header(header_val)
+    decoded = []
+    for content, encoding in parts:
+        if isinstance(content, bytes):
+            decoded.append(content.decode(encoding or "utf-8", errors="replace"))
+        else:
+            decoded.append(str(content))
+    return "".join(decoded)
+
+def check_recent_emails(limit=3):
+    try:
+        mail = imaplib.IMAP4_SSL("imap.gmail.com", 993)
+        mail.login("sa.krishna264@gmail.com", "rrwpvhdmjlfjomxk")
+        mail.select("INBOX", readonly=True)
+        _, data = mail.search(None, "ALL")
+        uids = data[0].split()
+        if not uids:
+            mail.logout()
+            return "Your inbox is completely empty, Sir."
+        latest = uids[-limit:]
+        latest.reverse()
+        result = [f"Here are your latest {len(latest)} emails, Sir:\n"]
+        for idx, u in enumerate(latest, 1):
+            _, msg_data = mail.fetch(u, "(BODY.PEEK[HEADER.FIELDS (SUBJECT FROM DATE)])")
+            msg = email.message_from_bytes(msg_data[0][1])
+            sub = decode_mime(msg.get("Subject", "No Subject")).strip()
+            frm = decode_mime(msg.get("From", "Unknown")).strip()
+            result.append(f"{idx}. {sub}\n   (From: {frm})")
+        mail.logout()
+        return "\n".join(result)
+    except Exception as e:
+        return f"I encountered an error accessing your emails, Sir: {e}"
+
+def get_morning_digest():
+    try:
+        proc = subprocess.run(
+            ["/Users/mikey/.openjarvis/.venv/bin/jarvis", "digest", "--fresh", "--text-only"],
+            capture_output=True,
+            text=True,
+            timeout=45
+        )
+        out = proc.stdout.strip()
+        lines = [line for line in out.splitlines() if not line.startswith("WARNING") and not line.startswith("Generating") and not line.startswith("Audio") and not line.startswith("Playing")]
+        content = "\n".join(lines).strip()
+        if content:
+            return content
+        return "Good morning, Sir. Your calendar and inbox are clear today."
+    except Exception as e:
+        return f"I could not generate the digest at this moment, Sir: {e}"
+
+# --- Local Brain with One-Go Execution ---
+def ask_orion(query_text, model="qwen3.5:4b"):
+    cfg = load_config()
+    now_str = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
+    custom_prefix = (
+        f"You are Orion, loyal personal AI assistant to SIR (Mikey).\n"
+        f"Current local time: {now_str}.\n"
+        f"System: Apple M4 MacBook Pro.\n"
+        f"CRITICAL DIRECTIVE: You are an autonomous executive assistant. When Sir gives an order, execute or answer it directly and decisively in ONE GO. NEVER ask Sir for confirmation, never ask 'Shall I proceed?', and never reply with repetitive questions. Sir expects immediate results.\n"
+        f"Tone: Calm, polite, composed like Iron Man's Jarvis. Short answers only. Always address the user as Sir."
+    )
+    pb = SystemPromptBuilder(
+        agent_template="",
+        memory_files_config=cfg.memory_files,
+        system_prompt_config=type(cfg.system_prompt)(prefix=custom_prefix)
+    )
+    agent = SimpleAgent(ENGINE, model, prompt_builder=pb)
+    res = agent.run(query_text)
+    return res.content.strip()
+
+# --- Robust Normalized Intent Dispatcher ---
+def handle_command(text):
+    """Normalized intent parser that executes Sir's command in ONE GO."""
+    raw = text.strip()
+    norm = re.sub(r"[^\w\s@\.\:\-]", " ", raw.lower())
+    norm = re.sub(r"\s+", " ", norm).strip()
+
+    # 1. Screen Lock & Sleep
+    if (
+        any(k in norm for k in ["lock", "close", "closse", "sleep", "shut down display"])
+        and any(w in norm for w in ["mac", "screen", "display", "laptop", "device"])
+    ) or norm in ["lock", "lock mac", "lock screen"]:
+        return lock_mac()
+
+    # 1.1 Daily Accomplishments ("Orion, what did I accomplish today?")
+    if any(k in norm for k in ["accomplish", "accomplished", "what did i do today", "daily summary", "my achievements today"]):
+        return daily_accomplishments.get_daily_accomplishments()
+
+    # 1.2 Downloads Organization & Audit ("Orion, organize my Downloads folder")
+    if "download" in norm:
+        if any(w in norm for w in ["organize", "clean", "tidy", "sort"]):
+            return downloads_organizer.organize_downloads()
+        if any(w in norm for w in ["audit", "analyze", "check", "scan", "report"]):
+            return downloads_organizer.analyze_downloads()
+        if any(w in norm for w in ["undo", "revert"]):
+            return downloads_organizer.undo_organize()
+
+    # 2. Open Mac / Wake state
+    if norm in ["open mac", "open the mac", "unlock mac", "wake mac"]:
+        return "Your Mac is unlocked, online, and awaiting your command, Sir."
+
+    # 3. YouTube Video Playing
+    if (
+        any(k in norm for k in ["play video", "play song", "play track", "play on youtube", "on youtube", "play on mac", "play music"])
+        or (norm.startswith("play ") and not "spotify" in norm)
+    ):
+        query = re.sub(r"^(play\s+)?(a\s+)?(video\s+|song\s+|track\s+|music\s+)?", "", raw, flags=re.IGNORECASE)
+        query = re.sub(r"\s+on\s+(youtube|mac)$", "", query, flags=re.IGNORECASE).strip()
+        if not query:
+            query = "Iron Man theme"
+        return play_youtube_video(query)
+
+    # 4. Media Play/Pause Controls
+    if any(k in norm for k in ["pause video", "pause music", "pause song", "pause", "resume video", "resume music", "resume", "stop video"]):
+        return toggle_media_playback()
+
+    # 5. Real Email Dispatch via Gmail
+    if (
+        any(k in norm for k in ["send an email", "send email", "email to", "send mail"])
+        or (norm.startswith("email ") and "@" in norm)
+    ):
+        # Extract email address
+        email_match = re.search(r"[\w\.-]+@[\w\.-]+\.\w+", raw)
+        to_addr = email_match.group(0) if email_match else "sa.krishna264@gmail.com"
+        
+        # Extract body/content
+        body = raw
+        for p in ["send an email to", "send email to", "email to", "send mail to"]:
+            if p in body.lower():
+                body = body.lower().split(p, 1)[-1]
+                break
+        body = re.sub(r"[\w\.-]+@[\w\.-]+\.\w+", "", body).strip(" :saying-that\n")
+        if not body:
+            body = "Hello, this is a transmission dispatched autonomously by Orion for Sir Mikey."
+            
+        return send_email(to_addr, "Message from Sir Mikey (via Orion)", body)
+
+    # 6. WhatsApp Messaging
+    if "whatsapp" in norm and any(w in norm for w in ["send", "text", "message"]):
+        # Extract phone or target
+        phone_match = re.search(r"\+?\d{10,14}", raw)
+        target = phone_match.group(0) if phone_match else ""
+        
+        msg_text = raw
+        if "whatsapp" in msg_text.lower():
+            msg_text = msg_text.lower().split("whatsapp", 1)[-1]
+        msg_text = re.sub(r"\+?\d{10,14}", "", msg_text).strip(" :saying-to-that\n")
+        if not msg_text:
+            msg_text = "Hello from Sir Mikey"
+        return send_whatsapp_message(target, msg_text)
+
+    # 7. GitHub Commands
+    if "github" in norm or "pull request" in norm or " pr " in f" {norm} " or "repo" in norm or "contributor" in norm:
+        if "token" in norm and ("ghp_" in raw or "github_pat_" in raw):
+            match = re.search(r"(ghp_\w+|github_pat_\w+)", raw)
+            if match:
+                new_token = match.group(1)
+                env_lines = []
+                replaced = False
+                if ENV_PATH.exists():
+                    for line in ENV_PATH.read_text().splitlines():
+                        if line.startswith("GITHUB_TOKEN="):
+                            env_lines.append(f'GITHUB_TOKEN="{new_token}"')
+                            replaced = True
+                        else:
+                            env_lines.append(line)
+                if not replaced:
+                    env_lines.append(f'GITHUB_TOKEN="{new_token}"')
+                ENV_PATH.write_text("\n".join(env_lines) + "\n")
+                os.chmod(str(ENV_PATH), 0o600)
+                return "GitHub token registered and secured, Sir. I am now connected to your GitHub account (@MIKEY-CODE-HUB)."
+        if any(k in norm for k in ["notification", "notifications", "alerts", "updates"]):
+            return github_manager.get_notifications()
+        if any(k in norm for k in ["pull request", "pull requests", "pr", "prs"]):
+            words = norm.split()
+            repo_target = None
+            if "for" in words:
+                idx = words.index("for")
+                if idx + 1 < len(words):
+                    repo_target = words[idx+1]
+            return github_manager.list_pull_requests(repo_target)
+        if any(k in norm for k in ["share repo", "share repository", "repo details", "link repo"]):
+            repo_target = norm.split("repo", 1)[-1].strip() or norm.split("repository", 1)[-1].strip()
+            return github_manager.share_repository(repo_target)
+        if any(k in norm for k in ["add contributor", "add collaborator", "allow contributor"]):
+            match = re.search(r"add (?:contributor|collaborator) (\w+) to (\w+)", norm)
+            if match:
+                user_arg, repo_arg = match.groups()
+                return github_manager.add_contributor(repo_arg, user_arg)
+            return "Please specify the format: 'add contributor <username> to <repo>', Sir."
+        if any(k in norm for k in ["list repo", "my repo", "my repositories", "repos", "repositories"]):
+            return github_manager.list_repositories()
+
+    # 8. Open Website or Application (Tolerant of natural conversational phrasing)
+    if "open" in norm or "launch" in norm or "start" in norm:
+        if "whatsapp" in norm:
+            return open_application("WhatsApp")
+        if "youtube" in norm:
+            return open_website("youtube")
+        if "slack" in norm:
+            return open_application("Slack")
+        if "spotify" in norm:
+            return open_application("Spotify")
+        if "notes" in norm:
+            return open_application("Notes")
+        if "safari" in norm:
+            return open_application("Safari")
+        if "chrome" in norm:
+            return open_application("Google Chrome")
+        if "terminal" in norm:
+            return open_application("Terminal")
+        if "finder" in norm:
+            return open_application("Finder")
+        if "calendar" in norm:
+            return open_application("Calendar")
+        if "vs code" in norm or "vscode" in norm or "visual studio code" in norm:
+            return open_application("Visual Studio Code")
+            
+        target = re.sub(r"^.*?(open|launch|start)\s+(the\s+|an\s+|a\s+)?(website|site|app|application)?\s*", "", norm).strip()
+        target = re.sub(r"\s+(for me|please|on my mac|on mac|app|right now|now)$", "", target).strip()
+        return open_website(target)
+
+    # 9. Research Document Generator
+    if any(k in norm for k in ["prepare a research doc", "prepare research doc", "make a research doc", "create a research doc", "research doc on", "research doc", "research on", "research "]):
+        topic = re.sub(r"^(prepare|make|create)?\s*(a\s*)?(research doc(ument)?\s*(on|about)?|research\s*(on|about)?)\s*", "", norm).strip()
+        if not topic:
+            topic = "Artificial Intelligence"
+        return create_research_document(topic)
+
+    # 10. Topic Explanation
+    if norm.startswith("explain ") or norm.startswith("what is ") or norm.startswith("tell me about "):
+        topic = re.sub(r"^(explain|what is|tell me about)\s*", "", raw).strip()
+        return explain_topic_concise(topic)
+
+    # 11. Time / Date
+    if any(k in norm for k in ["what time", "current time", "what is the time", "what date", "today date", "which day", "time is it"]):
+        now_fmt = datetime.now().strftime("%I:%M %p on %A, %B %d, %Y")
+        return f"It is currently {now_fmt}, Sir."
+
+    # 12. Battery
+    if any(k in norm for k in ["battery", "charge", "charging", "power level"]):
+        return check_battery()
+
+    # 13. Emails Check
+    if any(k in norm for k in ["check email", "my email", "emails", "inbox", "unread mail", "read email"]):
+        return check_recent_emails(3)
+
+    # 14. Morning Briefing
+    if any(k in norm for k in ["good morning", "what is my day like", "day digest", "morning update", "morning briefing"]):
+        return get_morning_digest()
+
+    # 15. Memory
+    if norm.startswith("remember that ") or norm.startswith("remember "):
+        fact = raw.split("remember", 1)[-1].strip(" :that\n")
+        mem_file = Path.home() / ".openjarvis/personas/orion/MEMORY.md"
+        with open(mem_file, "a", encoding="utf-8") as f:
+            f.write(f"\n- {fact}")
+        return f"I have committed that to memory, Sir: '{fact}'."
+
+    # 16. General Query -> Answer decisively in ONE GO
+    return ask_orion(raw)

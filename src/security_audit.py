@@ -1,0 +1,72 @@
+import os
+import json
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+AUDIT_LOG_FILE = Path.home() / ".openjarvis/.state/security_audit.jsonl"
+STATE_DIR = Path.home() / ".openjarvis/.state"
+STATE_DIR.mkdir(parents=True, exist_ok=True)
+
+def log_security_event(event_type, severity, source, details, action_taken):
+    """Append a structured, timestamped audit entry."""
+    entry = {
+        "timestamp": datetime.now().isoformat(),
+        "event_type": event_type,
+        "severity": severity,
+        "source": source,
+        "details": details,
+        "action_taken": action_taken
+    }
+    with open(AUDIT_LOG_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+    return entry
+
+def get_recent_security_events(limit=5):
+    """Read latest security events."""
+    if not AUDIT_LOG_FILE.exists():
+        return []
+    lines = [l.strip() for l in AUDIT_LOG_FILE.read_text(encoding="utf-8").splitlines() if l.strip()]
+    events = []
+    for line in lines[-limit:]:
+        try:
+            events.append(json.loads(line))
+        except Exception:
+            pass
+    events.reverse()
+    return events
+
+def get_security_posture():
+    """Audit live macOS security baseline."""
+    posture = {}
+    
+    # 1. FileVault
+    try:
+        p = subprocess.run(["fdesetup", "status"], capture_output=True, text=True, timeout=5)
+        posture["filevault"] = "Enabled" if "On" in p.stdout else "Disabled"
+    except Exception:
+        posture["filevault"] = "Unknown"
+
+    # 2. Firewall
+    try:
+        p = subprocess.run(["defaults", "read", "/Library/Preferences/com.apple.alf", "globalstate"], capture_output=True, text=True, timeout=5)
+        state = p.stdout.strip()
+        posture["firewall"] = "Enabled" if state in ["1", "2"] else "Disabled"
+    except Exception:
+        posture["firewall"] = "Unknown"
+
+    # 3. Touch ID Biometrics
+    try:
+        p = subprocess.run(["bioutil", "-r"], capture_output=True, text=True, timeout=5)
+        posture["touch_id"] = "Active" if "Biometrics for unlock: 1" in p.stdout else "Disabled"
+    except Exception:
+        posture["touch_id"] = "Unknown"
+
+    # 4. SIP (System Integrity Protection)
+    try:
+        p = subprocess.run(["csrutil", "status"], capture_output=True, text=True, timeout=5)
+        posture["sip"] = "Enabled" if "enabled" in p.stdout.lower() else "Disabled"
+    except Exception:
+        posture["sip"] = "Unknown"
+
+    return posture
