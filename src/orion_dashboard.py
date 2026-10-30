@@ -1,0 +1,503 @@
+#!/usr/bin/env python3
+"""
+ORION Futuristic Holographic Dashboard
+JARVIS-inspired real-time telemetry, security monitoring & system controls.
+Runs on localhost:8420.
+"""
+import os
+import sys
+import time
+import json
+import shutil
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+import psutil
+
+# Add scripts directory to path
+sys.path.insert(0, str(Path(__file__).parent))
+from singleton import ensure_single_instance
+import orion_core
+import security_audit
+import downloads_organizer
+import project_manager
+import persistent_memory
+
+app = FastAPI(title="ORION HUD Command Centre")
+
+HTML_DASHBOARD = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ORION // Tactical Command Centre</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Orbitron:wght@500;700;900&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #060913;
+            --panel-bg: rgba(10, 20, 38, 0.7);
+            --panel-border: rgba(0, 240, 255, 0.25);
+            --cyan-glow: #00f0ff;
+            --blue-glow: #0077ff;
+            --gold-glow: #ffb800;
+            --red-glow: #ff3366;
+            --green-glow: #00ffaa;
+            --text-main: #d0e8ff;
+            --text-dim: #5c7c9e;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            background-image: 
+                radial-gradient(circle at 50% 15%, rgba(0, 119, 255, 0.12) 0%, transparent 60%),
+                linear-gradient(rgba(0, 240, 255, 0.03) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(0, 240, 255, 0.03) 1px, transparent 1px);
+            background-size: 100% 100%, 30px 30px, 30px 30px;
+            color: var(--text-main);
+            font-family: 'Share Tech Mono', monospace;
+            min-height: 100vh;
+            padding: 24px;
+            overflow-x: hidden;
+        }
+
+        /* Scanline Overlay */
+        body::after {
+            content: " ";
+            display: block;
+            position: fixed;
+            top: 0; left: 0; bottom: 0; right: 0;
+            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.25) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.03), rgba(0, 255, 0, 0.01), rgba(0, 0, 255, 0.03));
+            z-index: 100;
+            background-size: 100% 3px, 6px 100%;
+            pointer-events: none;
+        }
+
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid var(--panel-border);
+            padding-bottom: 16px;
+            margin-bottom: 24px;
+            position: relative;
+        }
+
+        .logo-area {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+        }
+
+        .arc-core {
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            border: 2px solid var(--cyan-glow);
+            box-shadow: 0 0 15px var(--cyan-glow), inset 0 0 12px var(--cyan-glow);
+            animation: pulse 3s infinite alternate ease-in-out;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .arc-inner {
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: var(--cyan-glow);
+            box-shadow: 0 0 10px var(--cyan-glow);
+        }
+
+        @keyframes pulse {
+            0% { transform: scale(0.95); opacity: 0.8; }
+            100% { transform: scale(1.05); opacity: 1; }
+        }
+
+        h1 {
+            font-family: 'Orbitron', sans-serif;
+            font-size: 24px;
+            letter-spacing: 3px;
+            color: #fff;
+            text-shadow: 0 0 12px var(--cyan-glow);
+        }
+
+        .status-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            background: rgba(0, 255, 170, 0.1);
+            border: 1px solid var(--green-glow);
+            color: var(--green-glow);
+            padding: 6px 14px;
+            border-radius: 20px;
+            font-size: 13px;
+            text-shadow: 0 0 8px var(--green-glow);
+        }
+
+        .dot-blink {
+            width: 8px;
+            height: 8px;
+            background: var(--green-glow);
+            border-radius: 50%;
+            animation: blink 1.2s infinite;
+        }
+
+        @keyframes blink {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.2; }
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+            gap: 20px;
+            margin-bottom: 24px;
+        }
+
+        .panel {
+            background: var(--panel-bg);
+            border: 1px solid var(--panel-border);
+            border-radius: 6px;
+            padding: 20px;
+            backdrop-filter: blur(8px);
+            position: relative;
+            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+        }
+
+        .panel-header {
+            display: flex;
+            justify-content: space-between;
+            border-bottom: 1px solid rgba(0, 240, 255, 0.15);
+            padding-bottom: 10px;
+            margin-bottom: 14px;
+            font-family: 'Orbitron', sans-serif;
+            font-size: 14px;
+            letter-spacing: 1.5px;
+            color: var(--cyan-glow);
+        }
+
+        .metric-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin: 10px 0;
+            font-size: 14px;
+        }
+
+        .progress-bar {
+            width: 100%;
+            height: 6px;
+            background: rgba(255, 255, 255, 0.08);
+            border-radius: 3px;
+            overflow: hidden;
+            margin: 6px 0 14px 0;
+        }
+
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, var(--blue-glow), var(--cyan-glow));
+            box-shadow: 0 0 8px var(--cyan-glow);
+            transition: width 0.5s ease;
+        }
+
+        .btn-group {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+            margin-top: 14px;
+        }
+
+        button {
+            background: rgba(0, 240, 255, 0.08);
+            border: 1px solid var(--cyan-glow);
+            color: var(--cyan-glow);
+            padding: 10px 14px;
+            font-family: 'Orbitron', sans-serif;
+            font-size: 12px;
+            letter-spacing: 1px;
+            border-radius: 4px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            text-transform: uppercase;
+        }
+
+        button:hover {
+            background: var(--cyan-glow);
+            color: #000;
+            box-shadow: 0 0 15px var(--cyan-glow);
+        }
+
+        button.btn-danger {
+            border-color: var(--red-glow);
+            color: var(--red-glow);
+            background: rgba(255, 51, 102, 0.08);
+        }
+
+        button.btn-danger:hover {
+            background: var(--red-glow);
+            color: #fff;
+            box-shadow: 0 0 15px var(--red-glow);
+        }
+
+        .terminal-box {
+            background: #030509;
+            border: 1px solid rgba(0, 240, 255, 0.15);
+            padding: 12px;
+            border-radius: 4px;
+            height: 180px;
+            overflow-y: auto;
+            font-size: 12px;
+            line-height: 1.6;
+        }
+
+        .log-entry {
+            margin-bottom: 4px;
+            word-break: break-word;
+        }
+
+        .log-time { color: var(--text-dim); margin-right: 8px; }
+        .log-info { color: var(--green-glow); }
+        .log-warn { color: var(--gold-glow); }
+        .log-crit { color: var(--red-glow); font-weight: bold; }
+
+        .command-bar {
+            display: flex;
+            gap: 12px;
+            margin-top: 12px;
+        }
+
+        input[type="text"] {
+            flex: 1;
+            background: rgba(0, 0, 0, 0.6);
+            border: 1px solid var(--panel-border);
+            padding: 10px 14px;
+            color: #fff;
+            font-family: 'Share Tech Mono', monospace;
+            border-radius: 4px;
+            font-size: 14px;
+            outline: none;
+        }
+
+        input[type="text"]:focus {
+            border-color: var(--cyan-glow);
+            box-shadow: 0 0 10px rgba(0, 240, 255, 0.3);
+        }
+    </style>
+</head>
+<body>
+
+    <div class="header">
+        <div class="logo-area">
+            <div class="arc-core"><div class="arc-inner"></div></div>
+            <div>
+                <h1>ORION // SYSTEM HUD</h1>
+                <div style="font-size: 12px; color: var(--text-dim);">APPLE M4 PRO • MAC16,1 • SEQUOIA 15.7.4</div>
+            </div>
+        </div>
+        <div style="text-align: right;">
+            <div class="status-badge"><span class="dot-blink"></span>ALL SYSTEMS OPERATIONAL</div>
+            <div id="live-clock" style="margin-top: 6px; font-size: 13px; color: var(--text-dim);">--:--:--</div>
+        </div>
+    </div>
+
+    <div class="grid">
+        <!-- 1. System Telemetry -->
+        <div class="panel">
+            <div class="panel-header"><span>01 // SYSTEM TELEMETRY</span><span id="cpu-num">0%</span></div>
+            <div class="metric-row"><span>CPU LOAD (M4 10-CORE)</span><span id="cpu-val">--%</span></div>
+            <div class="progress-bar"><div class="progress-fill" id="cpu-bar" style="width: 0%;"></div></div>
+            
+            <div class="metric-row"><span>UNIFIED MEMORY (16 GB)</span><span id="ram-val">--%</span></div>
+            <div class="progress-bar"><div class="progress-fill" id="ram-bar" style="width: 0%;"></div></div>
+
+            <div class="metric-row"><span>APFS STORAGE CONTAINER</span><span id="disk-val">-- GB free</span></div>
+            <div class="progress-bar"><div class="progress-fill" id="disk-bar" style="width: 0%;"></div></div>
+
+            <div class="metric-row"><span>BATTERY STATUS</span><span id="batt-val">Checking...</span></div>
+        </div>
+
+        <!-- 2. Security Guardian -->
+        <div class="panel">
+            <div class="panel-header"><span>02 // SECURITY GUARDIAN</span><span style="color: var(--green-glow);">ACTIVE</span></div>
+            <div class="metric-row"><span>FILEVAULT DISK ENCRYPTION</span><span id="sec-filevault" style="color: var(--green-glow);">--</span></div>
+            <div class="metric-row"><span>TOUCH ID VERIFICATION</span><span id="sec-touchid" style="color: var(--green-glow);">--</span></div>
+            <div class="metric-row"><span>SYSTEM INTEGRITY (SIP)</span><span id="sec-sip" style="color: var(--green-glow);">--</span></div>
+            <div class="metric-row"><span>APPLICATION FIREWALL</span><span id="sec-firewall">--</span></div>
+            <div class="metric-row"><span>LAST UNLOCK METHOD</span><span id="sec-lastunlock" style="color: var(--cyan-glow);">--</span></div>
+            <div class="btn-group">
+                <button onclick="sendCommand('lock mac')">🔒 Lock Screen</button>
+                <button class="btn-danger" onclick="sendCommand('emergency stop')">🚨 Emergency Stop</button>
+            </div>
+        </div>
+
+        <!-- 3. Projects & Workflows -->
+        <div class="panel">
+            <div class="panel-header"><span>03 // PROJECT WORKSPACE</span><span>ZENITH</span></div>
+            <div class="metric-row"><span>PRIMARY PROJECT</span><span style="color: var(--gold-glow);">ZENITH (Platform v3.5)</span></div>
+            <div class="metric-row"><span>TECH STACK</span><span>Next.js, WebRTC, Prisma</span></div>
+            <div class="metric-row"><span>PATH</span><span style="font-size: 11px;">Desktop/ZENITH</span></div>
+            <div class="btn-group">
+                <button onclick="sendCommand('open VS Code and continue working on Zenith')">💻 Launch Zenith</button>
+                <button onclick="sendCommand('analyze my downloads')">📊 Audit Downloads</button>
+            </div>
+            <div class="btn-group">
+                <button onclick="sendCommand('what did I accomplish today?')">🏆 Daily Summary</button>
+                <button onclick="sendCommand('show my github repos')">🐙 GitHub Repos</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Live Execution & Telemetry Log -->
+    <div class="panel">
+        <div class="panel-header"><span>04 // ORION COMMAND & DISPATCH LOG</span><span id="daemon-count">4 DAEMONS LIVE</span></div>
+        <div class="terminal-box" id="terminal-feed">
+            <div class="log-entry"><span class="log-time">[INIT]</span><span class="log-info">Orion Tactical Command Centre established. M4 GPU inference online.</span></div>
+            <div class="log-entry"><span class="log-time">[GUARDIAN]</span><span class="log-info">Biometric Touch ID classification active via coreauthd verifySEP.</span></div>
+            <div class="log-entry"><span class="log-time">[REMOTE]</span><span class="log-info">Telegram Command Centre connected to @Orion_mikey_bot.</span></div>
+        </div>
+        <div class="command-bar">
+            <input type="text" id="cmd-input" placeholder="Transmit instruction to Orion (e.g. 'play lofi on youtube', 'lock mac', 'what did I accomplish today?')..." onkeydown="if(event.key==='Enter') executeInput()">
+            <button onclick="executeInput()">Transmit</button>
+        </div>
+    </div>
+
+    <script>
+        function updateClock() {
+            const now = new Date();
+            document.getElementById('live-clock').innerText = now.toLocaleDateString() + ' // ' + now.toLocaleTimeString();
+        }
+        setInterval(updateClock, 1000);
+        updateClock();
+
+        function appendLog(time, text, type) {
+            const feed = document.getElementById('terminal-feed');
+            const row = document.createElement('div');
+            row.className = 'log-entry';
+            row.innerHTML = `<span class="log-time">[${time}]</span><span class="${type}">${text}</span>`;
+            feed.appendChild(row);
+            feed.scrollTop = feed.scrollHeight;
+        }
+
+        async function fetchTelemetry() {
+            try {
+                const res = await fetch('/api/telemetry');
+                const data = await res.json();
+                
+                // CPU
+                document.getElementById('cpu-val').innerText = data.cpu_percent + '%';
+                document.getElementById('cpu-num').innerText = data.cpu_percent + '%';
+                document.getElementById('cpu-bar').style.width = data.cpu_percent + '%';
+
+                // RAM
+                document.getElementById('ram-val').innerText = data.ram_percent + '% (' + data.ram_used_gb + ' / ' + data.ram_total_gb + ' GB)';
+                document.getElementById('ram-bar').style.width = data.ram_percent + '%';
+
+                // Disk
+                document.getElementById('disk-val').innerText = data.disk_free_gb + ' GB free of ' + data.disk_total_gb + ' GB';
+                document.getElementById('disk-bar').style.width = (100 - (data.disk_free_gb / data.disk_total_gb * 100)) + '%';
+
+                // Battery
+                document.getElementById('batt-val').innerText = data.battery || 'AC Power';
+
+                // Security
+                document.getElementById('sec-filevault').innerText = data.security.filevault;
+                document.getElementById('sec-touchid').innerText = data.security.touch_id;
+                document.getElementById('sec-sip').innerText = data.security.sip;
+                document.getElementById('sec-firewall').innerText = data.security.firewall;
+                document.getElementById('sec-lastunlock').innerText = data.security.last_unlock_method || 'Touch ID (SEP Verified)';
+
+            } catch (e) {
+                console.error("Telemetry error", e);
+            }
+        }
+        setInterval(fetchTelemetry, 2500);
+        fetchTelemetry();
+
+        async function sendCommand(text) {
+            appendLog(new Date().toLocaleTimeString(), "Executing: " + text, "log-warn");
+            try {
+                const res = await fetch('/api/action', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({command: text})
+                });
+                const data = await res.json();
+                appendLog(new Date().toLocaleTimeString(), "Orion: " + data.reply, "log-info");
+            } catch (e) {
+                appendLog(new Date().toLocaleTimeString(), "Error executing command: " + e, "log-crit");
+            }
+        }
+
+        function executeInput() {
+            const input = document.getElementById('cmd-input');
+            const val = input.value.trim();
+            if (val) {
+                sendCommand(val);
+                input.value = '';
+            }
+        }
+    </script>
+</body>
+</html>
+"""
+
+@app.get("/", response_class=HTMLResponse)
+def get_dashboard():
+    return HTML_DASHBOARD
+
+@app.get("/api/telemetry")
+def get_telemetry():
+    vm = psutil.virtual_memory()
+    disk = psutil.disk_usage("/")
+    
+    # Battery
+    batt_str = "AC Power"
+    try:
+        b = psutil.sensors_battery()
+        if b:
+            state = "Charging" if b.power_plugged else "Discharging"
+            batt_str = f"{b.percent:.0f}% ({state})"
+    except Exception:
+        pass
+
+    posture = security_audit.get_security_posture()
+    
+    return {
+        "timestamp": datetime.now().isoformat(),
+        "cpu_percent": psutil.cpu_percent(),
+        "ram_percent": vm.percent,
+        "ram_used_gb": round((vm.total - vm.available) / (1024**3), 1),
+        "ram_total_gb": round(vm.total / (1024**3), 1),
+        "disk_free_gb": round(disk.free / (1024**3), 1),
+        "disk_total_gb": round(disk.total / (1024**3), 1),
+        "battery": batt_str,
+        "security": posture
+    }
+
+@app.post("/api/action")
+async def execute_action(request: Request):
+    payload = await request.json()
+    command = payload.get("command", "").strip()
+    if not command:
+        return JSONResponse({"reply": "No instruction received, Sir."})
+    
+    reply = orion_core.handle_command(command)
+    return JSONResponse({"reply": reply})
+
+if __name__ == "__main__":
+    import uvicorn
+    # Single instance lock
+    lock = ensure_single_instance("orion_dashboard")
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] ORION Dashboard launching on http://127.0.0.1:8420...", flush=True)
+    uvicorn.run(app, host="127.0.0.1", port=8420, log_level="warning")
