@@ -24,6 +24,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 import github_manager
 import downloads_organizer
 import daily_accomplishments
+import project_manager
+import persistent_memory
 
 ENV_PATH = Path.home() / ".openjarvis/.env"
 CACHE_DIR = Path.home() / ".openjarvis/voices/cache"
@@ -389,6 +391,20 @@ def handle_command(text):
         if any(w in norm for w in ["undo", "revert"]):
             return downloads_organizer.undo_organize()
 
+    # 1.3 Development Assistant & Projects ("Orion, open VS Code and continue working on Zenith")
+    if "zenith" in norm:
+        if any(w in norm for w in ["open", "work", "launch", "continue", "code"]):
+            return project_manager.open_project_in_vscode("ZENITH")
+        if any(w in norm for w in ["status", "commits", "branch", "info"]):
+            return project_manager.get_project_status("ZENITH")
+
+    # 1.4 Persistent Memory Inspection & Manipulation
+    if any(k in norm for k in ["what do you remember", "list memories", "show memories", "recall memories", "my preferences"]):
+        return persistent_memory.recall_facts()
+    if norm.startswith("forget ") or norm.startswith("delete memory "):
+        key_to_del = re.sub(r"^(forget|delete memory)\s+", "", norm).strip()
+        return persistent_memory.delete_fact(key_to_del)
+
     # 2. Open Mac / Wake state
     if norm in ["open mac", "open the mac", "unlock mac", "wake mac"]:
         return "Your Mac is unlocked, online, and awaiting your command, Sir."
@@ -546,6 +562,13 @@ def handle_command(text):
     # 15. Memory
     if norm.startswith("remember that ") or norm.startswith("remember "):
         fact = raw.split("remember", 1)[-1].strip(" :that\n")
+        if " is " in fact:
+            k, v = fact.split(" is ", 1)
+        elif " are " in fact:
+            k, v = fact.split(" are ", 1)
+        else:
+            k, v = fact[:30], fact
+        persistent_memory.store_fact(k, v)
         mem_file = Path.home() / ".openjarvis/personas/orion/MEMORY.md"
         with open(mem_file, "a", encoding="utf-8") as f:
             f.write(f"\n- {fact}")

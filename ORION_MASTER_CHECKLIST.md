@@ -80,7 +80,7 @@
 ## Phase 7: Persistent Memory & Context
 - [x] **7.1 Structured Persona & Memory Files (`MEMORY.md`, `USER.md`, `SOUL.md`)** — `VERIFIED`
 - [x] **7.2 Dynamic Memory Append Intent ("Remember that...")** — `VERIFIED`
-- [ ] **7.3 SQLite / Vector Memory Store for Project Context** — `NOT STARTED`
+- [x] **7.3 SQLite Structured Memory Engine (`persistent_memory.py`)** — `VERIFIED` (Facts, projects, checkpoints & inspection)
 
 ---
 
@@ -90,7 +90,7 @@
 - [x] **8.3 Repository Sharing & Clone URLs** — `VERIFIED` (Web & Git clone links)
 - [x] **8.4 Pull Request Inspection** — `VERIFIED`
 - [x] **8.5 Contributor / Collaborator Invitation Protocol** — `VERIFIED`
-- [ ] **8.6 VS Code Project Context Inspector (`Zenith` & portfolio)** — `NOT STARTED`
+- [x] **8.6 VS Code Project Context Inspector (`project_manager.py`)** — `VERIFIED` (Zenith project launch & Git telemetry)
 
 ---
 

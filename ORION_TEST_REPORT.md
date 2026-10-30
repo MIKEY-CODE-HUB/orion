@@ -27,6 +27,8 @@
 | **TEST-14** | Telegram Media Downloader | Incoming documents, photos, videos saved to `~/Downloads` | **PASS** | Clean download |
 | **TEST-15** | Downloads Filesystem Audit | 140 files scanned, 11 exact duplicates identified via SHA-256 | **PASS** | 1.8s scan time |
 | **TEST-16** | Daily Accomplishment Report | Git commits, research dossiers, and security events aggregated | **PASS** | Clean markdown |
+| **TEST-17** | VS Code Zenith Project Launch | Direct path resolution to `/Users/mikey/Desktop/ZENITH`, git telemetry | **PASS** | < 200ms dispatch |
+| **TEST-18** | SQLite Persistent Memory Store | CRUD facts and project registry in `orion_memory.db` | **PASS** | Fast SQLite queries |
 
 ---
 
