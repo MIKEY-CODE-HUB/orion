@@ -224,8 +224,17 @@ def execute_autonomous_task(task_id: str) -> str:
                         break
                 res_dict = capability_registry.inspect_project(target_proj)
                 result = res_dict["message"]
-            elif "zenith" in st_desc.lower() and "backend" in st_desc.lower():
-                res_dict = capability_registry.inspect_project("ZENITH")
+            elif "backend" in st_desc.lower():
+                target_proj = None
+                for p in persistent_memory.list_projects():
+                    if p["name"].lower() in st_desc.lower():
+                        target_proj = p["name"]
+                        break
+                if not target_proj:
+                    active_ctx = orion_core.orion_session.session.context.get("active_project")
+                    projs = persistent_memory.list_projects()
+                    target_proj = active_ctx or (projs[0]["name"] if projs else "ORION")
+                res_dict = capability_registry.inspect_project(target_proj)
                 result = res_dict["message"]
             elif any(k in st_desc.lower() for k in ["antigravity", "delegate to agy", "scaffold", "refactor code", "generate tests"]):
                 target_workspace = None

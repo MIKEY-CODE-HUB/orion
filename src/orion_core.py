@@ -713,7 +713,10 @@ def handle_command(text):
                 target_proj = p["name"]
                 break
         if not target_proj:
-            target_proj = session.context.get("active_project") or "ZENITH"
+            target_proj = session.context.get("active_project")
+            if not target_proj:
+                projs = persistent_memory.list_projects()
+                target_proj = projs[0]["name"] if projs else "ORION"
         res = capability_registry.inspect_project(target_proj)["message"]
         session.add_user_message(raw)
         session.add_assistant_message(res, intent="action")
@@ -768,10 +771,6 @@ def handle_command(text):
             return project_manager.open_project_in_vscode(proj["name"])
         if p_name in norm and any(w in norm for w in ["git status", "recent commits", "branch status"]):
             return project_manager.get_project_status(proj["name"])
-    if "zenith" in norm and any(norm.startswith(p) or f" {p}" in norm for p in ["open zenith", "launch zenith", "continue working on zenith", "work on zenith", "open project zenith", "code on zenith", "open vs code and continue working on zenith"]):
-        return project_manager.open_project_in_vscode("ZENITH")
-    if "zenith" in norm and any(w in norm for w in ["git status", "recent commits", "branch status"]):
-        return project_manager.get_project_status("ZENITH")
 
     # 11. Persistent Memory Inspection & Manipulation
     if any(k in norm for k in ["what do you remember", "list memories", "show memories", "recall memories", "my preferences"]):

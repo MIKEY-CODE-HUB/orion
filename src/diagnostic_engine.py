@@ -203,7 +203,7 @@ class DiagnosticEngine:
 
         # 7c. Full project analysis boundary
         if "analyze" in q and ("entire project" in q or "whole project" in q or "all files" in q):
-            return "I can inspect the accessible project files in ~/Desktop/ZENITH, analyze the architecture, and run permitted tests. I currently cannot inspect files outside the authorized workspace."
+            return "I can inspect the accessible files across your authorized project workspaces, analyze the architecture, and run permitted tests. I currently cannot inspect files outside authorized workspaces."
 
         # 7d. Are you fully operational?
         if "fully operational" in q or "are you operational" in q:
@@ -265,7 +265,7 @@ class DiagnosticEngine:
             "🧠 **ORION MASTER SELF-AWARENESS MATRIX**\n",
             f"1. **What I CAN Do:** {len(caps)} implemented capabilities across Voice, macOS Control, Intelligence, Filesystem, Development, Remote Telegram, and Security.",
             f"2. **What I AM ALLOWED to Do:** Authorized for {len(perms)} permission scopes ({', '.join([p.scope for p in perms[:4]])}...). {len(revoked)} scopes restricted.",
-            f"3. **What is WORKING:** CoreAudio input, SQLite persistent memory, ElevenLabs/say TTS, Project Zenith inspector, and Security Guardian.",
+            f"3. **What is WORKING:** CoreAudio input, SQLite persistent memory, ElevenLabs/say TTS, Multi-Project Workspace inspector, and Security Guardian.",
             f"4. **What is BROKEN/DEGRADED:** " + (f"{len(degraded)} degraded components ({', '.join([d.name for d in degraded])})" if degraded else "Zero broken components."),
             f"5. **What I am CURRENTLY DOING:** " + (f"Executing '{running_tasks[-1]['description']}' (Step {running_tasks[-1].get('current_step', 1)})" if running_tasks else "Standing by in conversational mode; no background worker active."),
             f"6. **What I have ACTUALLY COMPLETED:** {len(completed_tasks)} tasks independently verified on disk."

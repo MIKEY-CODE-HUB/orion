@@ -344,9 +344,9 @@ class ConversationSession:
             try:
                 import persistent_memory
                 projs = persistent_memory.list_projects()
-                active_proj = projs[0]["name"] if projs else "ZENITH"
+                active_proj = projs[0]["name"] if projs else "ORION"
             except Exception:
-                active_proj = "ZENITH"
+                active_proj = "ORION"
         
         resolved = text
         if "its backend" in lower or "the backend" in lower:
