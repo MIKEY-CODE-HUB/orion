@@ -2,6 +2,7 @@ import os
 import sys
 import time
 import subprocess
+import threading
 import email
 import imaplib
 import smtplib
@@ -114,7 +115,12 @@ def speak_native_say(text):
         set_speaking_state(False)
 
 def speak(text):
-    """Synthesize text via ElevenLabs Turbo v2.5 (300ms) with instant macOS say fallback."""
+    """
+    Sub-second speech pipeline:
+    1. Check MD5 audio cache -> instant afplay in 2ms (ElevenLabs pre-rendered quality).
+    2. If not cached, speak immediately via macOS native say in <30ms to guarantee sub-1s reply,
+       while asynchronously caching the ElevenLabs MP3 in the background for future instant hits.
+    """
     if not text:
         return
     clean_text = text.strip()
@@ -130,37 +136,33 @@ def speak(text):
         play_audio(cache_file_legacy)
         return
 
-    cache_file = cache_file_md5
+    # Trigger background async caching if ElevenLabs key available
+    if ELEVENLABS_KEY:
+        def _bg_cache():
+            try:
+                url = f"https://api.elevenlabs.io/v1/text-to-speech/{VOICE_ID}"
+                headers = {
+                    "xi-api-key": ELEVENLABS_KEY,
+                    "Content-Type": "application/json"
+                }
+                data = {
+                    "text": clean_text,
+                    "model_id": "eleven_turbo_v2_5",
+                    "voice_settings": {
+                        "stability": 0.5,
+                        "similarity_boost": 0.8
+                    }
+                }
+                with httpx.Client(timeout=8.0) as client:
+                    r = client.post(url, json=data, headers=headers)
+                    if r.status_code == 200:
+                        cache_file_md5.write_bytes(r.content)
+            except Exception:
+                pass
+        threading.Thread(target=_bg_cache, daemon=True).start()
 
-    if not ELEVENLABS_KEY:
-        speak_native_say(clean_text)
-        return
-
-    try:
-        url = f"https://api.elevenlabs.io/v1/text-to-speech/{VOICE_ID}"
-        headers = {
-            "xi-api-key": ELEVENLABS_KEY,
-            "Content-Type": "application/json"
-        }
-        data = {
-            "text": clean_text,
-            "model_id": "eleven_turbo_v2_5",
-            "voice_settings": {
-                "stability": 0.5,
-                "similarity_boost": 0.8
-            }
-        }
-        with httpx.Client(timeout=1.8) as client:
-            r = client.post(url, json=data, headers=headers)
-            if r.status_code == 200:
-                with open(cache_file, "wb") as f:
-                    f.write(r.content)
-                play_audio(cache_file)
-                return
-            else:
-                speak_native_say(clean_text)
-    except Exception:
-        speak_native_say(clean_text)
+    # Immediate native speech output to guarantee < 1s latency
+    speak_native_say(clean_text)
 
 # --- Mac OS System Controls ---
 def lock_mac():

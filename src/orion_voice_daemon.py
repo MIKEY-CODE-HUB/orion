@@ -35,10 +35,11 @@ import orion_hotkey
 lock = ensure_single_instance("voice_daemon")
 
 SAMPLE_RATE = 16000
-CHUNK_DURATION = 0.1  # 100ms chunks for rapid 1-2s conversational responsiveness
+CHUNK_DURATION = 0.08  # 80ms chunks for rapid sub-second conversational responsiveness
 CHUNK_SIZE = int(SAMPLE_RATE * CHUNK_DURATION)
 
 recognizer = sr.Recognizer()
+recognizer.operation_timeout = 2.0
 
 print("=" * 65, flush=True)
 print(f"  ORION AUTONOMOUS VOICE SYSTEM ONLINE (PID: {os.getpid()})", flush=True)
@@ -71,15 +72,15 @@ def calibrate_ambient_noise(stream):
     """Calibrate dynamic acoustic room threshold."""
     print("Calibrating ambient acoustics...", flush=True)
     samples = []
-    for _ in range(8):
+    for _ in range(10):
         data, _ = stream.read(CHUNK_SIZE)
         samples.append(np.sqrt(np.mean(data**2)))
     amb = float(np.mean(samples))
     if amb < 0.0001:
         print("  [WARNING] CoreAudio ambient RMS is ~0.0. If speaking is not detected, ensure process is run in an interactive terminal session with macOS Microphone permissions.", flush=True)
-        thresh = 0.005
+        thresh = 0.004
     else:
-        thresh = min(0.025, max(0.005, amb * 1.6))
+        thresh = min(0.016, max(0.003, amb * 1.25))
     print(f"Calibration complete: Ambient={amb:.5f}, Trigger Threshold={thresh:.5f}", flush=True)
     return thresh
 
@@ -103,7 +104,8 @@ def main_loop():
     
     with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=CHUNK_SIZE) as stream:
         speech_thresh = calibrate_ambient_noise(stream)
-        pre_buffer = deque(maxlen=4)  # ~400ms pre-speech buffer
+        pre_buffer = deque(maxlen=4)  # ~320ms pre-speech buffer
+        idle_chunks = 0
         
         print("\n[ORION STATE: STANDBY] Listening for 'Hello Orion', 'Sign On', or press Tab+O to wake...", flush=True)
 
@@ -122,22 +124,31 @@ def main_loop():
                         interrupt_speech_if_needed()
                         pre_buffer.clear()
                     else:
-                        time.sleep(0.05)
+                        time.sleep(0.04)
                         pre_buffer.clear()
                         continue
 
                 chunk, _ = stream.read(CHUNK_SIZE)
                 rms = np.sqrt(np.mean(chunk**2))
 
+                # Background adaptation: gently track quiet ambient levels
+                if rms < speech_thresh:
+                    idle_chunks += 1
+                    if idle_chunks > 120:  # ~10 seconds of quiet
+                        idle_chunks = 0
+                        target_thresh = min(0.016, max(0.003, rms * 1.25))
+                        speech_thresh = speech_thresh * 0.8 + target_thresh * 0.2
+
                 # Check if speech energy exceeds threshold
                 if rms > speech_thresh and not orion_core.is_orion_speaking():
+                    idle_chunks = 0
                     # Speech began: collect utterance chunks
                     utterance = list(pre_buffer) + [chunk]
                     silent_chunks = 0
-                    max_chunks = 70  # ~7.0 seconds max utterance
+                    max_chunks = 80  # ~6.4 seconds max utterance
 
-                    # Fast 300ms silence gap detection (3 chunks * 100ms)
-                    while silent_chunks < 3 and len(utterance) < max_chunks:
+                    # Fast 160ms silence gap detection (2 chunks * 80ms)
+                    while silent_chunks < 2 and len(utterance) < max_chunks:
                         if orion_core.is_orion_speaking():
                             utterance = []
                             break

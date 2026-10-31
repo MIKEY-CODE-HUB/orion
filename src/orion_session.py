@@ -98,17 +98,25 @@ def normalize_speech(text):
     return t
 
 def is_wake_phrase(text):
-    """Check if utterance matches explicit activation phrases (Hello Orion, Yo Orion, Orion, Sign On, Wake Up)."""
+    """
+    Check if utterance matches explicit activation phrases.
+    Supports standard wake phrases plus phonetic aliases transcribed by SpeechRecognition
+    under Indian English / Hinglish accents (e.g. 'aryan', 'arian', 'orian', 'oryon', 'o rion').
+    """
     if not text:
         return False, ""
     norm = normalize_speech(text)
+
+    orion_aliases = ["orion", "orian", "aryan", "arian", "oryon", "o rion", "ryan", "iron"]
 
     wake_phrases = [
         "hello orion", "hey orion", "hi orion", "yo orion", "ok orion", "okay orion",
         "wake up orion", "wake up", "wake orion",
         "sign on orion", "sign on", "sign in orion", "sign in",
         "start listening", "listen to me", "activate orion", "activate",
-        "orion utho", "utho orion", "sun rahe ho"
+        "orion utho", "utho orion", "sun rahe ho orion", "sun rahe ho",
+        "hello aryan", "hey aryan", "yo aryan", "ok aryan", "wake up aryan",
+        "hello orian", "hey orian", "yo orian", "ok orian"
     ]
     for wp in wake_phrases:
         if wp in norm:
@@ -116,11 +124,14 @@ def is_wake_phrase(text):
             remainder = parts[-1].strip()
             return True, remainder
 
-    # Standalone 'orion' or prefix 'orion ...'
-    if norm == "orion":
+    # Standalone 'orion' or phonetic alias
+    if norm in orion_aliases:
         return True, ""
-    if norm.startswith("orion "):
-        return True, norm[6:].strip()
+
+    # Prefix 'orion <remainder>' or phonetic alias
+    for alias in orion_aliases:
+        if norm.startswith(f"{alias} "):
+            return True, norm[len(alias) + 1:].strip()
 
     return False, ""
 
