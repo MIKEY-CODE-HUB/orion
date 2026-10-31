@@ -179,6 +179,8 @@ def list_registered_projects():
         cursor.execute("SELECT * FROM projects ORDER BY name")
         return [dict(r) for r in cursor.fetchall()]
 
+list_projects = list_registered_projects
+
 # Safely initialize database schema
 try:
     init_memory_db()

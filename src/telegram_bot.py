@@ -188,8 +188,62 @@ while True:
 
                     lower = text.lower()
 
+                    # Security Confirmation Handlers ("it's me", "it was me", "yes it's me")
+                    norm_text = re.sub(r"[^\w\s]", "", lower).strip()
+                    is_owner_affirmation = any(
+                        p == norm_text or norm_text.startswith(p + " ") or norm_text.endswith(" " + p) or p in norm_text
+                        for p in [
+                            "its me", "it is me", "it was me", "it was definitely me",
+                            "yes its me", "yes it is me", "yes it was me",
+                            "im here", "i am here", "i did it", "i unlocked it",
+                            "haan main hi tha", "main tha", "mera hi tha", "dont worry its me"
+                        ]
+                    ) or norm_text == "me"
+
+                    is_owner_rejection = any(
+                        p == norm_text or norm_text.startswith(p + " ") or norm_text.endswith(" " + p)
+                        for p in [
+                            "not me", "it was not me", "it wasnt me", "no not me",
+                            "lock immediately", "lock now", "lock it", "intruder",
+                            "unauthorized", "lock the mac"
+                        ]
+                    )
+
+                    if is_owner_affirmation:
+                        cid = f"txt_{int(time.time())}"
+                        CHALLENGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+                        CHALLENGE_FILE.write_text(json.dumps({
+                            "status": "CONFIRMED_BY_OWNER",
+                            "cid": cid,
+                            "time": time.time(),
+                            "method": "TEXT_AFFIRMATION"
+                        }))
+                        security_audit.log_security_event(
+                            "AUTH_CHALLENGE", "INFO", "TELEGRAM",
+                            {"challenge_id": cid, "resolution": "CONFIRMED_BY_OWNER_TEXT"},
+                            f"Owner confirmed unlock/alert via text message: '{text}'"
+                        )
+                        reply = "✅ **VERIFIED**: Identity confirmed, Sir. All security alerts and warnings have been silenced. Systems standing down."
+
+                    elif is_owner_rejection:
+                        cid = f"txt_{int(time.time())}"
+                        CHALLENGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+                        CHALLENGE_FILE.write_text(json.dumps({
+                            "status": "REJECTED_LOCK_IMMEDIATELY",
+                            "cid": cid,
+                            "time": time.time(),
+                            "method": "TEXT_REJECTION"
+                        }))
+                        orion_core.lock_mac()
+                        security_audit.log_security_event(
+                            "AUTH_CHALLENGE", "CRITICAL", "TELEGRAM",
+                            {"challenge_id": cid, "resolution": "REJECTED_LOCK_IMMEDIATELY_TEXT"},
+                            f"Owner rejected unlock via text: '{text}' - Mac locked immediately"
+                        )
+                        reply = "🚨 **LOCKDOWN EXECUTED**: Mac screen locked immediately, Sir. Unauthorized session halted."
+
                     # Command Dispatchers
-                    if lower == "/start":
+                    elif lower == "/start":
                         reply = (
                             "Good evening, Sir. **ORION** is online and fully operational.\n\n"
                             "All primary systems, local AI engines, and the Security Guardian are active. "

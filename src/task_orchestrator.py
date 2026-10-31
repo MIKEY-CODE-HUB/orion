@@ -216,8 +216,16 @@ def execute_autonomous_task(task_id: str) -> str:
                 else:
                     raise RuntimeError(result)
 
+            elif any(k in st_desc.lower() for k in ["inspect", "project", "workspace", "codebase", "backend"]) and any(p["name"].lower() in st_desc.lower() for p in persistent_memory.list_projects()):
+                target_proj = None
+                for p in persistent_memory.list_projects():
+                    if p["name"].lower() in st_desc.lower():
+                        target_proj = p["name"]
+                        break
+                res_dict = capability_registry.inspect_project(target_proj)
+                result = res_dict["message"]
             elif "zenith" in st_desc.lower() and "backend" in st_desc.lower():
-                res_dict = capability_registry.inspect_project_zenith()
+                res_dict = capability_registry.inspect_project("ZENITH")
                 result = res_dict["message"]
             elif "downloads" in st_desc.lower() and ("organize" in st_desc.lower() or "clean" in st_desc.lower()):
                 result = capability_registry.audit_and_clean_downloads()

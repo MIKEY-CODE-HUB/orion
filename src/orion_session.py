@@ -225,7 +225,7 @@ class ConversationSession:
         self.state = SessionState.STANDBY
         self.history = []
         self.context = {
-            "active_project": "ZENITH",
+            "active_project": None,
             "last_topic": None,
             "last_action": None,
             "last_file": None,
@@ -289,12 +289,17 @@ class ConversationSession:
         }
         self.history.append(entry)
         
-        # Context tracking heuristics
+        # Dynamic context tracking across registered projects
         lower = text.lower()
-        if "zenith" in lower:
-            self.context["active_project"] = "ZENITH"
-        if "orion" in lower and "project" in lower:
-            self.context["active_project"] = "ORION"
+        try:
+            import persistent_memory
+            for p in persistent_memory.list_projects():
+                p_name = p.get("name", "").lower()
+                if p_name and (p_name in lower or f"project {p_name}" in lower):
+                    self.context["active_project"] = p["name"]
+                    break
+        except Exception:
+            pass
         
         self.save()
         return entry
@@ -311,6 +316,11 @@ class ConversationSession:
         self.save()
         return entry
 
+    def set_active_project(self, project_name):
+        """Set the active workspace/project context."""
+        self.context["active_project"] = project_name
+        self.save()
+
     def update_context(self, key, value):
         self.context[key] = value
         self.save()
@@ -318,7 +328,14 @@ class ConversationSession:
     def resolve_contextual_references(self, text):
         """Resolve pronouns like 'its backend', 'that project', etc."""
         lower = text.lower()
-        active_proj = self.context.get("active_project", "ZENITH")
+        active_proj = self.context.get("active_project")
+        if not active_proj:
+            try:
+                import persistent_memory
+                projs = persistent_memory.list_projects()
+                active_proj = projs[0]["name"] if projs else "ZENITH"
+            except Exception:
+                active_proj = "ZENITH"
         
         resolved = text
         if "its backend" in lower or "the backend" in lower:

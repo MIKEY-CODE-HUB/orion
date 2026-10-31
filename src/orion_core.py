@@ -408,22 +408,34 @@ def conversational_intelligence(text):
 
     # 1. Instant sub-second conversational matching (0ms latency)
     if any(p in t_lower for p in ["pretty tiring", "tiring day", "exhausted", "tired", "long day"]):
-        reply = "Long day at college, Sir? We can take a break or dive into Zenith whenever you're ready."
+        reply = "Long day at college, Sir? We can take a break whenever you're ready."
         session.add_assistant_message(reply, intent="conversation")
         return reply
 
-    if any(p in t_lower for p in ["worked on zenith", "working on zenith"]) or (t_lower.startswith("yeah") and "zenith" in t_lower):
-        reply = "Ah, Zenith. How is development progressing? Were you able to resolve the issues you were working on?"
-        session.add_assistant_message(reply, intent="conversation")
-        return reply
+    # Dynamic project recognition from persistent memory
+    for p in persistent_memory.list_projects():
+        p_name = p["name"]
+        p_low = p_name.lower()
+        if any(w in t_lower for w in [f"worked on {p_low}", f"working on {p_low}"]) or (t_lower.startswith("yeah") and p_low in t_lower):
+            session.set_active_project(p_name)
+            reply = f"Ah, {p_name}. How is development progressing? Were you able to resolve the issues you were working on?"
+            session.add_assistant_message(reply, intent="conversation")
+            return reply
+
+        if f"{p_low} ka backend" in t_lower or (f"pehle {p_low}" in t_lower and "backend" in t_lower):
+            session.set_active_project(p_name)
+            reply = f"Alright. Let's focus on {p_name} first. Main project open karke existing errors check karun?"
+            session.add_assistant_message(reply, intent="conversation")
+            return reply
 
     if "aaj kaafi kaam pending" in t_lower or "kaam pending" in t_lower:
         reply = "Understood, Sir. Let's prioritize it. Kaunsa kaam sabse important hai abhi?"
         session.add_assistant_message(reply, intent="conversation")
         return reply
 
-    if "pehle zenith ka backend" in t_lower or "zenith ka backend" in t_lower or "backend fix karna" in t_lower:
-        reply = "Alright. Let's focus on Zenith first. Main project open karke existing errors check karun?"
+    if "backend fix karna" in t_lower or "backend fix karna hai" in t_lower:
+        act = session.context.get("active_project") or "the project"
+        reply = f"Alright. Let's focus on {act} first. Main project open karke existing errors check karun?"
         session.add_assistant_message(reply, intent="conversation")
         return reply
 
@@ -445,7 +457,7 @@ def conversational_intelligence(text):
     history_str = "\n".join(history_lines) if history_lines else "None yet."
 
     now_str = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
-    active_proj = session.context.get("active_project", "ZENITH")
+    active_proj = session.context.get("active_project") or "General System"
 
     # 2. Fast Ollama inference with tight 1.5s timeout & VRAM keep-alive
     try:
@@ -564,9 +576,16 @@ def handle_command(text):
             session.add_assistant_message(res, intent="task_execution")
             return res
 
-    # 4. Project Zenith Backend Inspection ("check its backend", "inspect backend")
-    if "backend" in norm and any(w in norm for w in ["check", "inspect", "status", "look at", "examine"]):
-        res = capability_registry.inspect_project_zenith()["message"]
+    # 4. Multi-Project Workspace / Backend Inspection
+    if ("backend" in norm or "workspace" in norm or "codebase" in norm) and any(w in norm for w in ["check", "inspect", "status", "look at", "examine"]):
+        target_proj = None
+        for p in persistent_memory.list_projects():
+            if p["name"].lower() in norm:
+                target_proj = p["name"]
+                break
+        if not target_proj:
+            target_proj = session.context.get("active_project") or "ZENITH"
+        res = capability_registry.inspect_project(target_proj)["message"]
         session.add_user_message(raw)
         session.add_assistant_message(res, intent="action")
         return res
@@ -608,8 +627,18 @@ def handle_command(text):
         if any(w in norm for w in ["undo", "revert"]):
             return downloads_organizer.undo_organize()
 
-    # 10. Development Assistant & Explicit Project Launch
-    # Must be an explicit imperative instruction to launch VS Code
+    # 10. Development Assistant & Multi-Project Launch
+    registered_projects = persistent_memory.list_projects()
+    for proj in registered_projects:
+        p_name = proj["name"].lower()
+        if p_name in norm and any(norm.startswith(p) or f" {p}" in norm for p in [
+            f"open {p_name}", f"launch {p_name}", f"continue working on {p_name}",
+            f"work on {p_name}", f"open project {p_name}", f"code on {p_name}",
+            f"open vs code and continue working on {p_name}"
+        ]):
+            return project_manager.open_project_in_vscode(proj["name"])
+        if p_name in norm and any(w in norm for w in ["git status", "recent commits", "branch status"]):
+            return project_manager.get_project_status(proj["name"])
     if "zenith" in norm and any(norm.startswith(p) or f" {p}" in norm for p in ["open zenith", "launch zenith", "continue working on zenith", "work on zenith", "open project zenith", "code on zenith", "open vs code and continue working on zenith"]):
         return project_manager.open_project_in_vscode("ZENITH")
     if "zenith" in norm and any(w in norm for w in ["git status", "recent commits", "branch status"]):

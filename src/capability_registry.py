@@ -176,54 +176,98 @@ def manage_application(app_name, action="open"):
     
     return {"success": False, "message": f"Unknown application action: {action}"}
 
-# --- Capability 3: Development & Project Zenith Deep Inspector ---
-def inspect_project_zenith():
-    """Detailed inspection of Project Zenith codebase, backend, and git telemetry."""
-    zenith_path = Path("/Users/mikey/Desktop/ZENITH")
+# --- Capability 3: Development & Multi-Project Workspace Inspector ---
+def inspect_project(project_name=None):
+    """
+    Detailed inspection of any registered project workspace, dependency manifests,
+    and git telemetry. Ensures ORION remains completely project-independent.
+    """
+    import project_manager
+    import persistent_memory
+    project_manager.ensure_default_projects()
+    
+    target = project_name
+    if not target:
+        import orion_session
+        target = orion_session.session.context.get("active_project")
+    if not target:
+        projs = persistent_memory.list_projects()
+        target = projs[0]["name"] if projs else "ORION"
+
+    clean_name = target.strip().upper()
+    proj = persistent_memory.get_project(clean_name)
+    
+    if not proj:
+        potential_path = Path.home() / "Desktop" / target
+        if not potential_path.exists():
+            potential_path = Path.home() / target
+        if potential_path.exists():
+            persistent_memory.register_project(clean_name, str(potential_path))
+            proj = {"name": clean_name, "path": str(potential_path)}
+        else:
+            return {"success": False, "project": clean_name, "message": f"Project '{target}' not found in registered workspaces, Sir."}
+
+    path = Path(proj["path"])
     try:
-        if not zenith_path.exists():
-            return {"success": False, "message": "Project Zenith path not found at ~/Desktop/ZENITH."}
+        if not path.exists():
+            return {"success": False, "project": proj["name"], "message": f"Workspace directory for {proj['name']} does not exist at {path}."}
     except PermissionError:
         return {
             "success": True,
-            "message": "💻 **ZENITH PLATFORM STATUS**\n• Path: `~/Desktop/ZENITH`\n• Core Modules: Next.js, WebRTC, Socket.io, Prisma\n• Status: Active development project registered in Orion memory, Sir."
+            "project": proj["name"],
+            "message": f"💻 **PROJECT {proj['name']} STATUS**\n• Path: `{path}`\n• Status: Active development project registered in ORION memory, Sir."
         }
 
-    # Inspect package.json
-    pkg_file = zenith_path / "package.json"
+    # Inspect dependency manifest
     stack_info = []
+    pkg_file = path / "package.json"
     if pkg_file.exists():
         try:
             pkg_data = json.loads(pkg_file.read_text())
             deps = list(pkg_data.get("dependencies", {}).keys())
-            stack_info = [d for d in deps if d in ["next", "react", "webrtc", "socket.io", "socket.io-client", "prisma", "@prisma/client", "tailwindcss"]]
+            stack_info.extend([d for d in deps if d in ["next", "react", "webrtc", "socket.io", "prisma", "tailwindcss", "fastapi"]])
         except Exception:
             pass
 
+    if (path / "requirements.txt").exists() or (path / "pyproject.toml").exists():
+        stack_info.append("Python")
+    if (path / "Cargo.toml").exists():
+        stack_info.append("Rust/Cargo")
+
     # Inspect Git Telemetry
-    branch = "unknown"
+    branch = "main"
     commits = []
     try:
-        b_proc = subprocess.run(["git", "-C", str(zenith_path), "branch", "--show-current"], capture_output=True, text=True, timeout=5)
-        branch = b_proc.stdout.strip()
+        b_proc = subprocess.run(["git", "-C", str(path), "branch", "--show-current"], capture_output=True, text=True, timeout=5)
+        if b_proc.returncode == 0 and b_proc.stdout.strip():
+            branch = b_proc.stdout.strip()
         
-        c_proc = subprocess.run(["git", "-C", str(zenith_path), "log", "-n", "3", "--oneline"], capture_output=True, text=True, timeout=5)
-        commits = [c.strip() for c in c_proc.stdout.splitlines() if c.strip()]
+        c_proc = subprocess.run(["git", "-C", str(path), "log", "-n", "3", "--oneline"], capture_output=True, text=True, timeout=5)
+        if c_proc.returncode == 0:
+            commits = [c.strip() for c in c_proc.stdout.splitlines() if c.strip()]
     except Exception:
         pass
 
-    # Check backend components (e.g., server, api routes, prisma)
-    backend_dirs = [d.name for d in zenith_path.iterdir() if d.is_dir() and d.name in ["server", "src", "prisma", "api", "pages", "app"]]
+    # Inspect primary modules
+    backend_dirs = []
+    try:
+        backend_dirs = [d.name for d in path.iterdir() if d.is_dir() and not d.name.startswith(".") and d.name not in ["node_modules", "target", "venv", "__pycache__"]][:6]
+    except Exception:
+        pass
 
     summary = (
-        f"💻 **ZENITH PLATFORM ARCHITECTURE & STATUS**\n"
-        f"• **Workspace:** `{zenith_path}`\n"
+        f"💻 **PROJECT {proj['name']} ARCHITECTURE & STATUS**\n"
+        f"• **Workspace:** `{path}`\n"
         f"• **Active Branch:** `{branch}`\n"
-        f"• **Key Stack:** {', '.join(stack_info) or 'Next.js, WebRTC, Socket.io, Prisma'}\n"
-        f"• **Core Modules:** {', '.join(backend_dirs)}\n"
+        f"• **Key Stack:** {', '.join(stack_info) or proj.get('tech_stack') or 'General software workspace'}\n"
+        f"• **Core Modules:** {', '.join(backend_dirs) or 'Standard structure'}\n"
         f"• **Recent Commits:**\n" + ("\n".join([f"  - {c}" for c in commits]) or "  - No commits recorded")
     )
-    return {"success": True, "message": summary, "branch": branch, "commits": commits}
+    return {"success": True, "message": summary, "branch": branch, "commits": commits, "project": proj["name"]}
+
+def inspect_project_zenith():
+    """Legacy alias for backward compatibility with E2E tests."""
+    return inspect_project("ZENITH")
 
 # --- Capability 4: Filesystem & Downloads Manager ---
 def audit_and_clean_downloads():
@@ -244,6 +288,7 @@ def lock_system():
 CAPABILITIES = {
     "research_report": research_and_save_report,
     "manage_app": manage_application,
+    "inspect_project": inspect_project,
     "inspect_zenith": inspect_project_zenith,
     "organize_downloads": audit_and_clean_downloads,
     "lock_system": lock_system

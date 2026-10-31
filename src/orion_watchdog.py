@@ -39,6 +39,11 @@ DAEMONS = {
     }
 }
 
+# Rate-limiting / Throttling state to prevent Telegram alert floods
+_ALERT_HISTORY = {}  # {daemon_name: {"last_alert": timestamp, "fail_count": count}}
+ALERT_COOLDOWN = 1800  # 30 minutes cooldown before re-alerting for the same service
+MAX_CONSECUTIVE_NOTIFICATIONS = 1  # Alert once per incident
+
 def notify_owner(msg):
     try:
         if OWNER_STATE_FILE.exists():
@@ -62,19 +67,32 @@ def is_process_running(pattern):
         return False
 
 def check_and_heal():
+    now = time.time()
     for name, conf in DAEMONS.items():
         if not is_process_running(conf["pattern"]):
-            print(f"[{datetime.now().strftime('%H:%M:%S')}] [WATCHDOG] Failure detected: '{name}' is down! Initiating self-healing...", flush=True)
+            entry = _ALERT_HISTORY.setdefault(name, {"last_alert": 0.0, "fail_count": 0})
+            entry["fail_count"] += 1
+
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] [WATCHDOG] Failure detected: '{name}' is down (attempt {entry['fail_count']})! Initiating self-healing...", flush=True)
             security_audit.log_security_event(
                 "WATCHDOG_HEALING", "WARNING", "ORION_SUPERVISOR",
-                {"service": name, "action": "AUTO_RESTART"},
+                {"service": name, "action": "AUTO_RESTART", "fail_count": entry["fail_count"]},
                 f"Service {name} crashed and was revived by Watchdog"
             )
             try:
                 subprocess.run(conf["restart_cmd"], check=False)
-                notify_owner(f"⚠️ *WATCHDOG ALERT*: `{name}` experienced an unexpected stoppage and has been automatically revived, Sir.")
             except Exception as e:
                 print(f"[WATCHDOG] Failed to revive {name}: {e}", flush=True)
+
+            # Alert once, then enforce 30-minute quiet cooldown to prevent notification spam
+            if (now - entry["last_alert"] > ALERT_COOLDOWN) and entry["fail_count"] <= MAX_CONSECUTIVE_NOTIFICATIONS:
+                entry["last_alert"] = now
+                notify_owner(f"⚠️ *WATCHDOG ALERT*: `{name}` experienced an unexpected stoppage and has been automatically revived, Sir.")
+        else:
+            # Service is running healthy: reset fail count
+            if name in _ALERT_HISTORY and _ALERT_HISTORY[name]["fail_count"] > 0:
+                print(f"[{datetime.now().strftime('%H:%M:%S')}] [WATCHDOG] Service '{name}' is now healthy.", flush=True)
+                _ALERT_HISTORY[name]["fail_count"] = 0
 
 def main():
     print(f"[{datetime.now().strftime('%H:%M:%S')}] ORION Self-Healing Watchdog active and supervising...", flush=True)

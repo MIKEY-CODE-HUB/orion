@@ -282,20 +282,20 @@ class CapabilityRegistry:
 
             # --- DEVELOPMENT ---
             Capability(
-                id="zenith_inspection",
-                name="Project Zenith Deep Inspector",
-                description="Analyzes Project Zenith codebase, Next.js / WebRTC / Prisma stack, and Git telemetry.",
+                id="project_inspection",
+                name="Multi-Project Workspace Inspector",
+                description="Analyzes registered project workspaces, dependency stack, module layout, and Git telemetry.",
                 category=CapabilityCategory.DEVELOPMENT,
                 status=CapabilityStatus.AVAILABLE,
                 security_level=SecurityLevel.ROUTINE,
-                tools_required=["git", "json"],
-                dependencies=[],
+                tools_required=["git", "json", "persistent_memory"],
+                dependencies=["persistent_memory", "project_manager"],
                 permissions_required=["workspace.read"],
-                reliability_score=0.97,
-                known_limitations="Target repository at ~/Desktop/ZENITH.",
-                supported_inputs=["Zenith status query"],
-                expected_outputs=["Branch, commits, and architectural status summary"],
-                verification_method="zenith_git_probe"
+                reliability_score=0.98,
+                known_limitations="Requires project directory to be accessible in registered workspaces.",
+                supported_inputs=["Project name or active workspace query"],
+                expected_outputs=["Workspace path, branch, commit history, and architectural status summary"],
+                verification_method="workspace_git_probe"
             ),
             Capability(
                 id="github_integration",
@@ -498,6 +498,8 @@ class CapabilityRegistry:
             FALLBACK_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     def get(self, cap_id: str) -> Optional[Capability]:
+        if cap_id == "zenith_inspection":
+            return self._capabilities.get("project_inspection")
         return self._capabilities.get(cap_id)
 
     def list(self, category: Optional[str] = None, status: Optional[str] = None) -> List[Capability]:
