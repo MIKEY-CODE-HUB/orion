@@ -192,8 +192,9 @@ class SystemHealthMonitor:
             elif ollama.status == HealthStatus.HEALTHY:
                 cap = capability_manager.registry.get("research_dossier")
                 if cap and cap.status == CapabilityStatus.DEGRADED:
-                    cap.status = CapabilityStatus.AVAILABLE
-                    capability_manager.registry.save()
+                    if cap.failure_history and cap.failure_history[-1].get("error") == "Ollama offline":
+                        cap.status = CapabilityStatus.AVAILABLE
+                        capability_manager.registry.save()
 
         # Audio mic check -> voice interaction
         mic = health.get("coreaudio_mic")
