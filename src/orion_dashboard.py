@@ -13,6 +13,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
+import secrets
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 import psutil
@@ -31,6 +32,17 @@ import health_monitor
 import diagnostic_engine
 import task_orchestrator
 import capability_backlog
+
+TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
+if not TOKEN_FILE.exists():
+    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    TOKEN_FILE.write_text(secrets.token_hex(24), encoding="utf-8")
+DASHBOARD_TOKEN = TOKEN_FILE.read_text(encoding="utf-8").strip()
+
+def check_dashboard_auth(request: Request) -> bool:
+    """Validate X-Orion-Token header or query parameter."""
+    auth_header = request.headers.get("X-Orion-Token") or request.query_params.get("token")
+    return bool(auth_header and auth_header == DASHBOARD_TOKEN)
 
 app = FastAPI(title="ORION HUD Command Centre")
 
@@ -349,12 +361,13 @@ HTML_DASHBOARD = """
 
         <!-- 3. Projects & Workflows -->
         <div class="panel">
-            <div class="panel-header"><span>03 // PROJECT WORKSPACE</span><span>ZENITH</span></div>
-            <div class="metric-row"><span>PRIMARY PROJECT</span><span style="color: var(--gold-glow);">ZENITH (Platform v3.5)</span></div>
-            <div class="metric-row"><span>TECH STACK</span><span>Next.js, WebRTC, Prisma</span></div>
-            <div class="metric-row"><span>PATH</span><span style="font-size: 11px;">Desktop/ZENITH</span></div>
+            <div class="panel-header"><span>03 // PROJECT WORKSPACES</span><span id="proj-active" style="color: var(--gold-glow);">DYNAMIC</span></div>
+            <div class="metric-row"><span>REGISTERED WORKSPACES</span><span id="proj-count" style="color: var(--cyan-glow);">--</span></div>
+            <div class="metric-row"><span>ACTIVE WORKSPACE</span><span id="proj-name">--</span></div>
+            <div class="metric-row"><span>TECH STACK</span><span id="proj-tech">--</span></div>
+            <div class="metric-row"><span>PATH</span><span id="proj-path" style="font-size: 11px;">--</span></div>
             <div class="btn-group">
-                <button onclick="sendCommand('open VS Code and continue working on Zenith')">💻 Launch Zenith</button>
+                <button onclick="sendCommand('open active project in vs code')">💻 Launch Workspace</button>
                 <button onclick="sendCommand('analyze my downloads')">📊 Audit Downloads</button>
             </div>
             <div class="btn-group">
@@ -413,6 +426,8 @@ HTML_DASHBOARD = """
     </div>
 
     <script>
+        const ORION_TOKEN = '{{DASHBOARD_TOKEN}}';
+
         function updateClock() {
             const now = new Date();
             document.getElementById('live-clock').innerText = now.toLocaleDateString() + ' // ' + now.toLocaleTimeString();
@@ -431,7 +446,9 @@ HTML_DASHBOARD = """
 
         async function fetchTelemetry() {
             try {
-                const res = await fetch('/api/telemetry');
+                const res = await fetch('/api/telemetry', {
+                    headers: {'X-Orion-Token': ORION_TOKEN}
+                });
                 const data = await res.json();
                 
                 // CPU
@@ -457,6 +474,15 @@ HTML_DASHBOARD = """
                 document.getElementById('sec-firewall').innerText = data.security.firewall;
                 document.getElementById('sec-lastunlock').innerText = data.security.last_unlock_method || 'Touch ID (SEP Verified)';
 
+                // Dynamic Project Workspaces
+                if (data.active_project) {
+                    document.getElementById('proj-active').innerText = data.active_project;
+                    document.getElementById('proj-count').innerText = data.project_count + ' Registered';
+                    document.getElementById('proj-name').innerText = data.active_project;
+                    document.getElementById('proj-tech').innerText = data.active_project_tech || 'Dynamic';
+                    document.getElementById('proj-path').innerText = data.active_project_path || '--';
+                }
+
             } catch (e) {
                 console.error("Telemetry error", e);
             }
@@ -469,11 +495,14 @@ HTML_DASHBOARD = """
             try {
                 const res = await fetch('/api/action', {
                     method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Orion-Token': ORION_TOKEN
+                    },
                     body: JSON.stringify({command: text})
                 });
                 const data = await res.json();
-                appendLog(new Date().toLocaleTimeString(), "Orion: " + data.reply, "log-info");
+                appendLog(new Date().toLocaleTimeString(), "Orion: " + (data.reply || data.error), "log-info");
             } catch (e) {
                 appendLog(new Date().toLocaleTimeString(), "Error executing command: " + e, "log-crit");
             }
@@ -490,7 +519,9 @@ HTML_DASHBOARD = """
 
         async function fetchSelfAwareness() {
             try {
-                const res = await fetch('/api/self_awareness');
+                const res = await fetch('/api/self_awareness', {
+                    headers: {'X-Orion-Token': ORION_TOKEN}
+                });
                 const data = await res.json();
                 
                 document.getElementById('self-awareness-status').innerText = data.health.overall_status + ' // OPERATIONAL';
@@ -533,10 +564,10 @@ HTML_DASHBOARD = """
 
 @app.get("/", response_class=HTMLResponse)
 def get_dashboard():
-    return HTML_DASHBOARD
+    return HTML_DASHBOARD.replace("{{DASHBOARD_TOKEN}}", DASHBOARD_TOKEN)
 
 @app.get("/api/self_awareness")
-def get_self_awareness():
+def get_self_awareness(request: Request):
     return {
         "capabilities": capability_manager.registry.export_summary(),
         "permissions": permission_manager.permission_manager.export_summary(),
@@ -554,6 +585,8 @@ def get_active_tasks():
 
 @app.post("/api/permissions/grant")
 async def grant_permission(request: Request):
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
     payload = await request.json()
     scope = payload.get("scope")
     tier = payload.get("tier", "SENSITIVE")
@@ -565,6 +598,8 @@ async def grant_permission(request: Request):
 
 @app.post("/api/permissions/revoke")
 async def revoke_permission(request: Request):
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
     payload = await request.json()
     scope = payload.get("scope")
     if not scope:
@@ -573,7 +608,9 @@ async def revoke_permission(request: Request):
     return JSONResponse({"success": success, "scope": scope})
 
 @app.post("/api/diagnostics/run")
-def run_diagnostics():
+def run_diagnostics(request: Request):
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
     return diagnostic_engine.diagnostic_engine.run_full_diagnostics()
 
 @app.get("/api/telemetry")
@@ -593,6 +630,13 @@ def get_telemetry():
 
     posture = security_audit.get_security_posture()
     
+    # Dynamic Project Workspaces (Decoupled from hardcoded names)
+    projects = persistent_memory.list_projects()
+    active_proj_name = orion_core.orion_session.session.context.get("active_project")
+    if not active_proj_name and projects:
+        active_proj_name = projects[0]["name"]
+    active_proj = next((p for p in projects if p["name"] == active_proj_name), (projects[0] if projects else {}))
+
     return {
         "timestamp": datetime.now().isoformat(),
         "cpu_percent": psutil.cpu_percent(),
@@ -602,11 +646,17 @@ def get_telemetry():
         "disk_free_gb": round(disk.free / (1024**3), 1),
         "disk_total_gb": round(disk.total / (1024**3), 1),
         "battery": batt_str,
-        "security": posture
+        "security": posture,
+        "project_count": len(projects),
+        "active_project": active_proj.get("name", "GENERAL"),
+        "active_project_tech": active_proj.get("tech_stack", "Dynamic Stack"),
+        "active_project_path": active_proj.get("path", str(Path.home()))
     }
 
 @app.post("/api/action")
 async def execute_action(request: Request):
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
     payload = await request.json()
     command = payload.get("command", "").strip()
     if not command:

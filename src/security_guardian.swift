@@ -120,13 +120,13 @@ class SecurityGuardian {
     }
 
     func evaluateAuthentication(timeStr: String) {
-        // Query recent LocalAuthentication logs for Touch ID verifySEP
+        // Query recent Darwin authentication logs for Touch ID or biometric events
         let logProc = Process()
         logProc.executableURL = URL(fileURLWithPath: "/usr/bin/log")
         logProc.arguments = [
             "show",
-            "--predicate", "process == \"coreauthd\" and (eventMessage CONTAINS \"verifySEP\" or eventMessage CONTAINS \"BKActiveOperationNotification\")",
-            "--last", "4s",
+            "--predicate", "(process == \"coreauthd\" or process == \"BiometricKit\" or senderImagePath CONTAINS \"pam_tid.so\") and (eventMessage CONTAINS \"verifySEP\" or eventMessage CONTAINS \"BKActiveOperationNotification\" or eventMessage CONTAINS \"TouchID\" or eventMessage CONTAINS \"Biometric\")",
+            "--last", "8s",
             "--style", "ndjson"
         ]
         let pipe = Pipe()
@@ -137,7 +137,10 @@ class SecurityGuardian {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         let output = String(data: data, encoding: .utf8) ?? ""
 
-        let hasTouchID = output.contains("verifySEP") || output.contains("BKActiveOperationNotification")
+        let hasTouchID = output.contains("verifySEP") ||
+                         output.contains("BKActiveOperationNotification") ||
+                         output.contains("TouchID") ||
+                         output.contains("Biometric")
 
         if hasTouchID {
             print("[\(timeStr)] [GUARDIAN] Biometric verification confirmed (Touch ID). Status: TRUSTED.")
@@ -163,7 +166,7 @@ class SecurityGuardian {
 
             sendTelegramAlert(chatId: chatId, challengeId: challengeId, timeStr: timeStr)
 
-            // Start 60-second fail-safe countdown
+            // Monitor challenge status asynchronously without destructive auto-lock
             DispatchQueue.global().async {
                 self.monitorChallenge(challengeId: challengeId, chatId: chatId)
             }
@@ -189,13 +192,12 @@ class SecurityGuardian {
             }
         }
 
-        // 60-second timeout expired without confirmation
-        print("[GUARDIAN TIMEOUT] No response within 60s. Applying fail-safe lock.")
-        lockMacNow()
-        appendAudit(type: "INCIDENT", severity: "CRITICAL", method: "PASSWORD_UNCONFIRMED", action: "FAILSAFE_LOCK")
+        // Non-destructive timeout: log warning and notify without disruptive display sleep
+        print("[GUARDIAN TIMEOUT] Challenge timed out after 60s. Logging warning without disruptive sleep.")
+        appendAudit(type: "AUTHENTICATION", severity: "WARNING", method: "PASSWORD_UNCONFIRMED", action: "TIMEOUT_LOGGED")
         sendTelegramMessage(
             chatId: chatId,
-            text: "⚠️ *SECURITY GUARDIAN TIMEOUT*: No response received within 60 seconds. Your Mac has been locked automatically to protect your digital environment, Sir."
+            text: "🕒 *SECURITY GUARDIAN NOTICE*: Unlock challenge expired without response, Sir. System remains active. Use /lock remotely anytime if this was unauthorized."
         )
     }
 }
