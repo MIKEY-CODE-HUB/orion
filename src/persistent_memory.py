@@ -99,8 +99,50 @@ def init_memory_db():
             """)
             
             conn.commit()
+
+            cursor.execute("SELECT COUNT(*) FROM facts")
+            if cursor.fetchone()[0] == 0:
+                _seed_initial_facts(conn)
     except Exception:
         pass
+
+def _seed_initial_facts(conn):
+    """Internal helper to populate base owner facts directly on an active connection."""
+    now = datetime.now().isoformat()
+    facts_to_seed = [
+        # Identity
+        ("identity", "name", "Sai Krishna (Sir Mikey)"),
+        ("identity", "preferred_salutation", "Sir Mikey or Sir"),
+        ("identity", "date_of_birth", "26 April 2004"),
+        ("identity", "college", "Newton School of Technology (NST), Rishihood University, Sonipat, Haryana"),
+        ("identity", "degree", "B.Tech Computer Science & Artificial Intelligence (2nd Year)"),
+        ("identity", "mbti_personality", "INTJ-T (The Architect) - Strategic, independent, high agency, polymath ambitions"),
+        
+        # Career
+        ("career", "primary_ambitions", "Elite Software Engineer, AI Systems Architect, Quantitative Trader"),
+        ("career", "placement_target", "25+ LPA compensation package"),
+        ("career", "target_companies", "JPMorgan Chase & Co, Tier-1 Tech, Quantitative Trading Firms"),
+        ("career", "core_technical_skills", "Python, Next.js, React, Node.js, TypeScript, C++, Systems Architecture, Distributed Systems, AI Agents"),
+        
+        # Pedagogy
+        ("pedagogy", "learning_framework", "WHAT -> WHY -> INTUITION (first principles and mental models before syntax)"),
+        ("pedagogy", "intellectual_interests", "Artificial Intelligence, Operating Systems, Quantitative Finance, Mathematics, Philosophy, Psychology, History"),
+        
+        # Communication
+        ("communication", "style", "Crisp, direct, witty, proactive like JARVIS. No sycophantic fillers. Respectful intellectual sparring partner."),
+        ("communication", "languages", "English, Hindi, Hinglish (Roman and Devanagari script)")
+    ]
+    cursor = conn.cursor()
+    for cat, k, v in facts_to_seed:
+        cursor.execute("""
+            INSERT INTO facts (category, key, value, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value=excluded.value,
+                category=excluded.category,
+                updated_at=excluded.updated_at
+        """, (cat, k.lower().strip(), v.strip(), now, now))
+    conn.commit()
 
 # --- Memory APIs ---
 def store_fact(key, value, category="general"):
@@ -120,22 +162,26 @@ def store_fact(key, value, category="general"):
         conn.commit()
     return f"I have committed this to memory, Sir: '{key}' = '{value}'."
 
-def recall_facts(query=""):
-    """Search or list stored facts."""
+def search_facts(query=""):
+    """Search and return structured records from the facts table."""
     with get_connection() as conn:
         cursor = conn.cursor()
         if query:
             q = f"%{query.lower().strip()}%"
-            cursor.execute("SELECT category, key, value FROM facts WHERE key LIKE ? OR value LIKE ?", (q, q))
+            cursor.execute("SELECT category, key, value, updated_at FROM facts WHERE key LIKE ? OR value LIKE ? OR category LIKE ? ORDER BY category, key", (q, q, q))
         else:
-            cursor.execute("SELECT category, key, value FROM facts ORDER BY category, key")
-        rows = cursor.fetchall()
-        if not rows:
-            return "No matching memories found, Sir."
-        res = ["🧠 **ORION PERSISTENT MEMORY STORE:**\n"]
-        for r in rows:
-            res.append(f"• [{r['category'].title()}] **{r['key']}**: {r['value']}")
-        return "\n".join(res)
+            cursor.execute("SELECT category, key, value, updated_at FROM facts ORDER BY category, key")
+        return [dict(r) for r in cursor.fetchall()]
+
+def recall_facts(query=""):
+    """Search or list stored facts in human-readable Markdown format."""
+    rows = search_facts(query)
+    if not rows:
+        return "No matching memories found, Sir."
+    res = ["🧠 **ORION PERSISTENT MEMORY STORE:**\n"]
+    for r in rows:
+        res.append(f"• [{r['category'].title()}] **{r['key']}**: {r['value']}")
+    return "\n".join(res)
 
 def delete_fact(key):
     """Delete a specific memory."""
@@ -146,6 +192,53 @@ def delete_fact(key):
         if cursor.rowcount > 0:
             return f"Memory '{key}' has been expunged, Sir."
         return f"No memory found matching '{key}', Sir."
+
+def get_owner_profile():
+    """Retrieve structured dictionary of owner attributes from persistent memory."""
+    facts = search_facts()
+    profile = {
+        "identity": {},
+        "career": {},
+        "pedagogy": {},
+        "communication": {},
+        "general": {}
+    }
+    for f in facts:
+        cat = f["category"].lower()
+        if cat in profile:
+            profile[cat][f["key"]] = f["value"]
+        else:
+            profile["general"][f["key"]] = f["value"]
+    return profile
+
+def get_system_prompt_context():
+    """Format concise context string for LLM injection."""
+    prof = get_owner_profile()
+    ident = prof.get("identity", {})
+    career = prof.get("career", {})
+    pedagogy = prof.get("pedagogy", {})
+    comm = prof.get("communication", {})
+    
+    parts = []
+    if ident.get("name"):
+        parts.append(f"Owner: {ident.get('name')}")
+    if ident.get("college"):
+        parts.append(f"Education: {ident.get('college')} ({ident.get('degree', 'B.Tech')})")
+    if career.get("primary_ambitions"):
+        parts.append(f"Career Target: {career.get('primary_ambitions')} (Target: {career.get('placement_target', '25+ LPA')})")
+    if pedagogy.get("learning_framework"):
+        parts.append(f"Pedagogy: {pedagogy.get('learning_framework')}")
+    if comm.get("style"):
+        parts.append(f"Tone: {comm.get('style')}")
+    
+    return " | ".join(parts)
+
+def seed_owner_profile():
+    """Seed comprehensive Master Specification Part 2 personal context idempotently."""
+    init_memory_db()
+    with get_connection() as conn:
+        _seed_initial_facts(conn)
+    return "Owner profile seeded successfully."
 
 # --- Project Management APIs ---
 def register_project(name, path, description="", tech_stack=""):

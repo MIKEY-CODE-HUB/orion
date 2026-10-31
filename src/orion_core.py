@@ -458,6 +458,7 @@ def conversational_intelligence(text):
 
     now_str = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
     active_proj = session.context.get("active_project") or "General System"
+    user_ctx = persistent_memory.get_system_prompt_context()
 
     # 2. Fast Ollama inference with tight 1.5s timeout & VRAM keep-alive
     try:
@@ -466,7 +467,8 @@ def conversational_intelligence(text):
                 "role": "system",
                 "content": (
                     f"You are ORION, my personal AI operating system inspired by JARVIS. I am Sir (Mikey).\n"
-                    f"Current time: {now_str}. Active project: {active_proj}.\n"
+                    f"Owner Profile: {user_ctx}\n"
+                    f"Current time: {now_str}. Active workspace: {active_proj}.\n"
                     f"Personality: Calm, professional, observant, witty like JARVIS. No robotic pleasantries.\n"
                     f"Language: {'Hinglish' if lang == 'hinglish' else 'English'}.\n"
                     f"Constraint: Respond directly in 1-2 concise, natural sentences."
