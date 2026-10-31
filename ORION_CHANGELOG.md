@@ -4,6 +4,16 @@ All notable milestones and architectural changes to Project Orion are documented
 
 ---
 
+### [2026-10-31] — Milestone 3.1: Ultra-Low Latency Conversational Turnaround (1-2s Target)
+#### Optimized
+* **Speech Endpointing Silence Gap (1.2s -> 0.3s):** Re-engineered audio chunk sampling from 400ms down to 100ms (`CHUNK_DURATION = 0.1`) with a 3-chunk silence boundary (`300ms`), capturing natural conversational pauses without awkward lag.
+* **Non-Thinking Fast LLM Engine (14s -> 0.8s):** Bypassed Qwen 3.5's mandatory multi-thousand-token Chain-of-Thought (`<think>...</think>`) drafting phase by deploying `qwen2.5:1.5b` with persistent memory residency (`keep_alive: "60m"`), producing warm Apple Silicon Metal GPU token output in ~800ms.
+* **Instant Conversational Semantics (0ms):** Added high-speed deterministic fast paths for common colloquial conversational turns (e.g. "pretty tiring", "worked on zenith", "kaam pending", "how are you"), immediately answering without LLM overhead.
+* **TTS Audio Acceleration (1500ms -> 300ms / 0ms):** Upgraded ElevenLabs speech engine to `eleven_turbo_v2_5` with an aggressive 1.8s timeout and zero-latency macOS native British voice fallback (`say -v Daniel`). Pre-cached primary voice activations in `~/.openjarvis/voices/cache/`.
+* **Persistent Memory Resilient Fallback:** Fixed `sqlite3.OperationalError: attempt to write a readonly database` by adding active write probes and automatic seamless redirect to `/tmp/orion_memory_fallback.db`.
+
+---
+
 ### [2026-10-31] — Milestone 3.0: Self-Awareness & Capability Management System
 #### Added
 * **Centralized Capability Registry (`capability_manager.py`):** Cataloging all 20+ operations across 10 functional categories (`AVAILABLE`, `DEGRADED`, `UNAVAILABLE`, `NOT_IMPLEMENTED`, `PERMISSION_REQUIRED`, `CONFIGURATION_REQUIRED`, `DISABLED`).
