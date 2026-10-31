@@ -36,6 +36,7 @@ from permission_manager import PermissionTier
 import diagnostic_engine
 import security_audit
 import model_router
+import sparring_engine
 
 ENV_PATH = Path.home() / ".openjarvis/.env"
 CACHE_DIR = Path.home() / ".openjarvis/voices/cache"
@@ -788,10 +789,23 @@ def handle_command(text):
             topic = "Artificial Intelligence"
         return create_research_document(topic)
 
-    # 20. Topic Explanation
-    if norm.startswith("explain ") or norm.startswith("what is ") or norm.startswith("tell me about "):
-        topic = re.sub(r"^(explain|what is|tell me about)\s*", "", raw).strip()
-        return explain_topic_concise(topic)
+    # 19b. Intellectual Sparring & Socratic Challenge
+    if any(k in norm for k in ["challenge this", "challenge me", "spar with me", "counterargument", "what are the flaws", "flaws in"]):
+        assertion = re.sub(r"^.*?(challenge this|challenge me on|spar with me on|what are the flaws in|flaws in)\s*[:\-]?", "", raw, flags=re.IGNORECASE).strip()
+        if not assertion:
+            assertion = raw
+        res = sparring_engine.challenge_assertion(assertion)["counter_perspective"]
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="intellectual_sparring")
+        return res
+
+    # 20. Adaptive Pedagogy & Topic Explanation (WHAT -> WHY -> INTUITION)
+    if norm.startswith("explain ") or norm.startswith("what is ") or norm.startswith("tell me about ") or norm.startswith("teach me about "):
+        topic = re.sub(r"^(explain|what is|tell me about|teach me about)\s*", "", raw, flags=re.IGNORECASE).strip()
+        res = sparring_engine.explain_concept(topic)["formatted_explanation"]
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="pedagogy_explanation")
+        return res
 
     # 21. Time / Date
     if any(k in norm for k in ["what time", "current time", "what is the time", "what date", "today date", "which day", "time is it"]):

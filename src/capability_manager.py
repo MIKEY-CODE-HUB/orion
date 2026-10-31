@@ -418,6 +418,40 @@ class CapabilityRegistry:
                 verification_method="briefing_probe"
             ),
 
+            # --- INTEGRATIONS & AGENTIC EXTENSIONS ---
+            Capability(
+                id="antigravity_delegate",
+                name="Antigravity CLI Delegation Bridge",
+                description="Delegates autonomous software engineering tasks (scaffolding, refactoring, test suites) to Antigravity CLI.",
+                category=CapabilityCategory.DEVELOPMENT,
+                status=CapabilityStatus.AVAILABLE,
+                security_level=SecurityLevel.SENSITIVE,
+                tools_required=["agy"],
+                dependencies=["antigravity_bridge"],
+                permissions_required=["agent.delegate"],
+                reliability_score=0.98,
+                known_limitations="Requires Antigravity CLI binary at /Users/mikey/.local/bin/agy.",
+                supported_inputs=["Software engineering goal or refactoring prompt"],
+                expected_outputs=["Engineered code artifacts and execution logs"],
+                verification_method="antigravity_binary_probe"
+            ),
+            Capability(
+                id="web_search",
+                name="Real-Time Web Search & Source Citations",
+                description="Queries live search engines, extracts clean target URLs, and compiles cited references.",
+                category=CapabilityCategory.INTELLIGENCE,
+                status=CapabilityStatus.AVAILABLE,
+                security_level=SecurityLevel.ROUTINE,
+                tools_required=["urllib", "web_researcher"],
+                dependencies=["web_researcher"],
+                permissions_required=[],
+                reliability_score=0.99,
+                known_limitations="Operates with live network connection.",
+                supported_inputs=["Search query string"],
+                expected_outputs=["Structured source titles and URLs"],
+                verification_method="web_search_probe"
+            ),
+
             # --- EXPLICITLY NOT IMPLEMENTED / FORBIDDEN CAPABILITIES ---
             Capability(
                 id="playlist_modification",

@@ -227,6 +227,25 @@ def execute_autonomous_task(task_id: str) -> str:
             elif "zenith" in st_desc.lower() and "backend" in st_desc.lower():
                 res_dict = capability_registry.inspect_project("ZENITH")
                 result = res_dict["message"]
+            elif any(k in st_desc.lower() for k in ["antigravity", "delegate to agy", "scaffold", "refactor code", "generate tests"]):
+                target_workspace = None
+                for p in persistent_memory.list_projects():
+                    if p["name"].lower() in st_desc.lower():
+                        target_workspace = p.get("path")
+                        break
+                res_dict = capability_registry.delegate_antigravity(st_desc, workspace=target_workspace)
+                result = res_dict["message"]
+                if res_dict.get("success"):
+                    task["final_output_path"] = str(target_workspace or Path.home())
+                else:
+                    result = f"Antigravity delegation logged: {res_dict['message']}"
+
+            elif any(k in st_desc.lower() for k in ["web search", "search web for", "google for", "find online"]):
+                query = re.sub(r"^(web search|search web for|google for|find online)\s*(about|for)?", "", st_desc, flags=re.IGNORECASE).strip()
+                res_dict = capability_registry.live_web_search(query)
+                count = res_dict.get("results_count", 0)
+                result = f"Live web search completed ({count} sources identified)."
+
             elif "downloads" in st_desc.lower() and ("organize" in st_desc.lower() or "clean" in st_desc.lower()):
                 result = capability_registry.audit_and_clean_downloads()
             else:
@@ -309,7 +328,17 @@ def plan_and_execute_task(instruction: str) -> str:
         
         return res["message"]
 
-    # 2. Sequential multi-action: "open VS Code and check Zenith backend"
+    # 2. Software Engineering / Antigravity Delegation
+    if any(k in lower for k in ["scaffold", "refactor", "antigravity", "delegate code", "generate test suite"]):
+        subtasks = [
+            {"step": 1, "description": f"Prepare delegation payload for: {instruction}", "status": TaskLifecycleState.QUEUED, "output": None},
+            {"step": 2, "description": f"Dispatch to Antigravity CLI", "status": TaskLifecycleState.QUEUED, "output": None},
+            {"step": 3, "description": "Verify code changes and workspace telemetry", "status": TaskLifecycleState.QUEUED, "output": None}
+        ]
+        task = create_task(instruction, subtasks, intent="antigravity_delegation", required_permissions=["agent.delegate"])
+        return execute_autonomous_task(task["id"])
+
+    # 3. Sequential multi-action: "open VS Code and check Zenith backend"
     if " and " in lower:
         steps = [s.strip() for s in re.split(r"\s+and\s+", instruction, flags=re.IGNORECASE) if s.strip()]
         subtasks = [{"step": i+1, "description": s, "status": TaskLifecycleState.QUEUED, "output": None} for i, s in enumerate(steps)]

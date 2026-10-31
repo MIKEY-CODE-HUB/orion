@@ -21,6 +21,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 import project_manager
 import downloads_organizer
 import persistent_memory
+import antigravity_bridge
+import web_researcher
 
 DOCS_DIR = Path.home() / "Documents"
 DESKTOP_DIR = Path.home() / "Desktop"
@@ -284,6 +286,22 @@ def lock_system():
     except Exception as e:
         return {"success": False, "message": f"Lock error: {e}"}
 
+# --- Capability 6: Antigravity CLI Delegation ---
+def delegate_antigravity(task, workspace=None):
+    """Delegate software development, refactoring, or code generation to Antigravity CLI."""
+    return antigravity_bridge.delegate_task(task, workspace_path=workspace)
+
+# --- Capability 7: Live Web Search & Citations ---
+def live_web_search(query, max_results=5):
+    """Perform live web search and return structured source citations."""
+    results = web_researcher.search_web(query, max_results=max_results)
+    return {
+        "success": True,
+        "query": query,
+        "results_count": len(results),
+        "sources": results
+    }
+
 # Registry Mapping
 CAPABILITIES = {
     "research_report": research_and_save_report,
@@ -291,5 +309,7 @@ CAPABILITIES = {
     "inspect_project": inspect_project,
     "inspect_zenith": inspect_project_zenith,
     "organize_downloads": audit_and_clean_downloads,
-    "lock_system": lock_system
+    "lock_system": lock_system,
+    "antigravity_delegate": delegate_antigravity,
+    "web_search": live_web_search
 }
