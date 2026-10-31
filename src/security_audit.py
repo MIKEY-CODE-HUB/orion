@@ -1,12 +1,39 @@
 import os
+import time
 import json
 import subprocess
 from datetime import datetime
 from pathlib import Path
 
 AUDIT_LOG_FILE = Path.home() / ".openjarvis/.state/security_audit.jsonl"
+SILENCE_STATE_FILE = Path.home() / ".openjarvis/.state/alerts_silenced.json"
 STATE_DIR = Path.home() / ".openjarvis/.state"
 STATE_DIR.mkdir(parents=True, exist_ok=True)
+
+def silence_alerts(duration_seconds=1800, reason="Owner confirmation"):
+    """Silence automated Telegram alerts for a given duration (default 30 mins)."""
+    data = {
+        "silenced_at": time.time(),
+        "silenced_until": time.time() + duration_seconds,
+        "reason": reason
+    }
+    try:
+        SILENCE_STATE_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    return data
+
+def is_alerts_silenced():
+    """Check if alerts are currently silenced by the owner."""
+    if not SILENCE_STATE_FILE.exists():
+        return False
+    try:
+        data = json.loads(SILENCE_STATE_FILE.read_text(encoding="utf-8"))
+        until = data.get("silenced_until", 0)
+        return time.time() < until
+    except Exception:
+        return False
+
 
 def log_security_event(event_type, severity, source, details, action_taken):
     """Append a structured, timestamped audit entry."""

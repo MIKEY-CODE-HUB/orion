@@ -158,6 +158,7 @@ class SecurityGuardian {
             let challengeData: [String: Any] = [
                 "status": "PENDING",
                 "challenge_id": challengeId,
+                "cid": challengeId,
                 "timestamp": Date().timeIntervalSince1970
             ]
             if let d = try? JSONSerialization.data(withJSONObject: challengeData) {
@@ -174,16 +175,30 @@ class SecurityGuardian {
     }
 
     func monitorChallenge(challengeId: String, chatId: Int64) {
+        let silencePath = "\(stateDir)/alerts_silenced.json"
         for _ in 0..<60 {
             Thread.sleep(forTimeInterval: 1.0)
+
+            // Check if alerts were silenced by owner
+            if let silData = try? Data(contentsOf: URL(fileURLWithPath: silencePath)),
+               let silJson = try? JSONSerialization.jsonObject(with: silData) as? [String: Any],
+               let until = silJson["silenced_until"] as? Double,
+               Date().timeIntervalSince1970 < until {
+                print("[GUARDIAN] Owner silenced alerts. Challenge resolved.")
+                return
+            }
+
             if let data = try? Data(contentsOf: URL(fileURLWithPath: challengePath)),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let cid = json["cid"] as? String, cid == challengeId,
                let status = json["status"] as? String {
+                let cid = (json["cid"] as? String) ?? (json["challenge_id"] as? String) ?? ""
+                let time = (json["time"] as? Double) ?? (json["timestamp"] as? Double) ?? 0
 
                 if status == "CONFIRMED_BY_OWNER" {
-                    print("[GUARDIAN] Challenge confirmed by Sir Mikey. Incident resolved.")
-                    return
+                    if cid == challengeId || (Date().timeIntervalSince1970 - time < 120) {
+                        print("[GUARDIAN] Challenge confirmed by Sir Mikey. Incident resolved.")
+                        return
+                    }
                 } else if status == "REJECTED_LOCK_IMMEDIATELY" {
                     print("[GUARDIAN] Challenge rejected by Sir! Locking Mac.")
                     lockMacNow()

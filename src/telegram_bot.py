@@ -188,17 +188,19 @@ while True:
 
                     lower = text.lower()
 
-                    # Security Confirmation Handlers ("it's me", "it was me", "yes it's me")
+                    # Security Confirmation Handlers ("it's me", "it was me", "yes it's me", "stop alerting me")
                     norm_text = re.sub(r"[^\w\s]", "", lower).strip()
                     is_owner_affirmation = any(
                         p == norm_text or norm_text.startswith(p + " ") or norm_text.endswith(" " + p) or p in norm_text
                         for p in [
-                            "its me", "it is me", "it was me", "it was definitely me",
-                            "yes its me", "yes it is me", "yes it was me",
-                            "im here", "i am here", "i did it", "i unlocked it",
-                            "haan main hi tha", "main tha", "mera hi tha", "dont worry its me"
+                            "its me", "it is me", "it was me", "it was definitely me", "it was me only",
+                            "yes its me", "yes it is me", "yes it was me", "yeah its me", "yup its me",
+                            "im here", "i am here", "i did it", "i unlocked it", "me", "that was me",
+                            "stop alerting", "stop alerting me", "stop warning", "stop warning me",
+                            "silence", "quiet", "stop alerts", "stop sending alerts", "stop spamming",
+                            "haan main hi tha", "main tha", "mera hi tha", "main hu", "mai hu", "dont worry its me"
                         ]
-                    ) or norm_text == "me"
+                    )
 
                     is_owner_rejection = any(
                         p == norm_text or norm_text.startswith(p + " ") or norm_text.endswith(" " + p)
@@ -210,20 +212,33 @@ while True:
                     )
 
                     if is_owner_affirmation:
-                        cid = f"txt_{int(time.time())}"
+                        # Extract existing challenge ID if any was pending
+                        active_cid = f"txt_{int(time.time())}"
+                        if CHALLENGE_FILE.exists():
+                            try:
+                                cdata = json.loads(CHALLENGE_FILE.read_text(encoding="utf-8"))
+                                active_cid = cdata.get("challenge_id") or cdata.get("cid") or active_cid
+                            except Exception:
+                                pass
+
                         CHALLENGE_FILE.parent.mkdir(parents=True, exist_ok=True)
                         CHALLENGE_FILE.write_text(json.dumps({
                             "status": "CONFIRMED_BY_OWNER",
-                            "cid": cid,
+                            "challenge_id": active_cid,
+                            "cid": active_cid,
                             "time": time.time(),
                             "method": "TEXT_AFFIRMATION"
                         }))
+
+                        # Silence automated alerts for 30 minutes
+                        security_audit.silence_alerts(1800, reason=f"Owner confirmed: '{text}'")
+
                         security_audit.log_security_event(
                             "AUTH_CHALLENGE", "INFO", "TELEGRAM",
-                            {"challenge_id": cid, "resolution": "CONFIRMED_BY_OWNER_TEXT"},
+                            {"challenge_id": active_cid, "resolution": "CONFIRMED_BY_OWNER_TEXT"},
                             f"Owner confirmed unlock/alert via text message: '{text}'"
                         )
-                        reply = "✅ **VERIFIED**: Identity confirmed, Sir. All security alerts and warnings have been silenced. Systems standing down."
+                        reply = "✅ **VERIFIED**: Identity confirmed, Sir. All security warnings and automated alerts have been silenced for 30 minutes. Systems standing down."
 
                     elif is_owner_rejection:
                         cid = f"txt_{int(time.time())}"

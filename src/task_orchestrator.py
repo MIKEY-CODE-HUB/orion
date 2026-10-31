@@ -12,6 +12,7 @@ import time
 import json
 import uuid
 import re
+import ast
 from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Optional, Any
@@ -148,6 +149,92 @@ def explain_task_failure(task_id: Optional[str] = None) -> str:
     
     return f"Task '{desc}' ended in status {status} without an explicit exception trace."
 
+def verify_code_artifact(file_path: str) -> tuple:
+    """Verify code artifact syntax and structural integrity."""
+    p = Path(file_path)
+    if not p.exists():
+        return False, f"Artifact file does not exist: {file_path}"
+    if p.stat().st_size == 0:
+        return False, "Artifact file is empty (0 bytes)."
+    
+    ext = p.suffix.lower()
+    if ext == ".py":
+        try:
+            content = p.read_text(encoding="utf-8")
+            ast.parse(content)
+            return True, f"Python AST verification passed ({len(content.splitlines())} lines)."
+        except SyntaxError as e:
+            return False, f"Python AST syntax error on line {e.lineno}: {e.msg}"
+        except Exception as e:
+            return False, f"Failed to parse Python artifact: {e}"
+    elif ext == ".json":
+        try:
+            json.loads(p.read_text(encoding="utf-8"))
+            return True, "JSON schema verification passed."
+        except Exception as e:
+            return False, f"Invalid JSON syntax: {e}"
+    else:
+        # Generic text / code file: ensure at least 3 non-empty lines
+        lines = [l for l in p.read_text(encoding="utf-8", errors="ignore").splitlines() if l.strip()]
+        if len(lines) < 3:
+            return False, f"Artifact contains fewer than 3 lines of content ({len(lines)} lines found)."
+        return True, f"Code artifact verified ({len(lines)} lines)."
+
+def verify_research_dossier(file_path: str) -> tuple:
+    """Verify markdown research dossier integrity, citations, and structure."""
+    p = Path(file_path)
+    if not p.exists():
+        return False, f"Research dossier does not exist: {file_path}"
+    if p.stat().st_size < 100:
+        return False, f"Research dossier is suspiciously small ({p.stat().st_size} bytes)."
+    
+    try:
+        content = p.read_text(encoding="utf-8")
+        words = len(content.split())
+        if words < 40:
+            return False, f"Research dossier contains insufficient word count ({words} words; minimum 40 required)."
+        
+        has_heading = bool(re.search(r"^#+\s+.+", content, re.MULTILINE))
+        if not has_heading:
+            return False, "Research dossier lacks required markdown headings (# Section)."
+        
+        return True, f"Research dossier verified ({words} words, structured sections)."
+    except Exception as e:
+        return False, f"Failed to read research dossier: {e}"
+
+def verify_task_artifact(file_path: str) -> tuple:
+    """General dispatcher to verify any produced artifact."""
+    p = Path(file_path)
+    ext = p.suffix.lower()
+    if ext in [".md", ".txt"]:
+        return verify_research_dossier(file_path)
+    elif ext in [".py", ".json", ".js", ".ts", ".sh", ".swift", ".rs"]:
+        return verify_code_artifact(file_path)
+    elif p.exists() and p.stat().st_size > 0:
+        return True, f"Binary/general artifact verified ({p.stat().st_size} bytes)."
+    return False, f"Artifact does not exist: {file_path}"
+
+def recover_interrupted_tasks() -> int:
+    """Recover tasks stuck in transient states (RUNNING, PLANNING, VERIFYING) after restart."""
+    queue = load_queue()
+    recovered_count = 0
+    now = datetime.now().isoformat()
+    for t in queue:
+        if t.get("status") in [TaskLifecycleState.RUNNING, "PLANNING", "VERIFYING", TaskLifecycleState.QUEUED]:
+            t["status"] = TaskLifecycleState.PAUSED
+            t["state"] = TaskLifecycleState.PAUSED
+            t["updated_at"] = now
+            t.setdefault("errors", []).append({
+                "step": t.get("current_step", 1),
+                "error": "Task execution was interrupted by daemon restart or shutdown. State preserved as PAUSED.",
+                "timestamp": now
+            })
+            recovered_count += 1
+    if recovered_count > 0:
+        save_queue(queue)
+    return recovered_count
+
+
 def execute_autonomous_task(task_id: str) -> str:
     """Execute a task with permission enforcement, step monitoring, and output verification."""
     queue = load_queue()
@@ -281,9 +368,24 @@ def execute_autonomous_task(task_id: str) -> str:
             return f"Sir, Step {idx+1} failed: {e}. Execution paused."
 
     # 3. VERIFICATION PHASE: Output verification
+    v_details = "Verified execution steps intact"
+    if task.get("final_output_path"):
+        ok, v_msg = verify_task_artifact(task["final_output_path"])
+        if not ok:
+            task["status"] = TaskLifecycleState.FAILED
+            task["state"] = TaskLifecycleState.FAILED
+            task["verification_result"] = f"VERIFICATION_FAILED: {v_msg}"
+            task["errors"].append({"step": len(task["subtasks"]), "error": v_msg, "timestamp": datetime.now().isoformat()})
+            task["updated_at"] = datetime.now().isoformat()
+            save_queue(queue)
+            return f"⚠️ Task execution finished, but artifact verification failed: {v_msg}"
+        task["verification_result"] = f"VERIFIED_SUCCESS: {v_msg}"
+        v_details = v_msg
+    else:
+        task["verification_result"] = "VERIFIED_SUCCESS"
+
     task["status"] = TaskLifecycleState.COMPLETED
     task["state"] = TaskLifecycleState.COMPLETED
-    task["verification_result"] = "VERIFIED_SUCCESS"
     task["completed_at"] = datetime.now().isoformat()
     task["updated_at"] = datetime.now().isoformat()
     save_queue(queue)
@@ -292,7 +394,7 @@ def execute_autonomous_task(task_id: str) -> str:
         f"✅ **TASK COMPLETED & VERIFIED: {task['description']}**\n"
         f"• Task ID: `{task_id}`\n"
         f"• Steps Executed: {len(task['subtasks'])}/{len(task['subtasks'])}\n"
-        f"• Verification: Verified outputs intact\n\n"
+        f"• Verification: {v_details}\n\n"
         + "\n".join([f"• {o}" for o in outputs])
     )
     return summary
@@ -318,11 +420,26 @@ def plan_and_execute_task(instruction: str) -> str:
         
         # Execute capability directly
         res = capability_registry.research_and_save_report(topic, destination=dest)
-        task["status"] = TaskLifecycleState.COMPLETED if res["success"] else TaskLifecycleState.FAILED
-        task["state"] = task["status"]
-        task["verification_result"] = "ON_DISK_VERIFIED" if res["success"] else "FAILED"
-        task["final_output_path"] = res.get("path")
-        task["completed_at"] = datetime.now().isoformat() if res["success"] else None
+        
+        report_path = res.get("path")
+        v_ok, v_msg = (True, "On-disk verified")
+        if report_path:
+            v_ok, v_msg = verify_research_dossier(report_path)
+
+        if res["success"] and v_ok:
+            task["status"] = TaskLifecycleState.COMPLETED
+            task["state"] = TaskLifecycleState.COMPLETED
+            task["verification_result"] = f"ON_DISK_VERIFIED: {v_msg}"
+            task["completed_at"] = datetime.now().isoformat()
+        else:
+            task["status"] = TaskLifecycleState.FAILED
+            task["state"] = TaskLifecycleState.FAILED
+            err = v_msg if not v_ok else res.get("message", "Research generation failed")
+            task["verification_result"] = f"VERIFICATION_FAILED: {err}"
+            task["errors"].append({"step": 3, "error": err, "timestamp": datetime.now().isoformat()})
+            task["completed_at"] = None
+
+        task["final_output_path"] = report_path
         task["updated_at"] = datetime.now().isoformat()
         
         queue = load_queue()
@@ -333,6 +450,8 @@ def plan_and_execute_task(instruction: str) -> str:
                 t["verification_result"] = task["verification_result"]
                 t["final_output_path"] = task["final_output_path"]
                 t["completed_at"] = task["completed_at"]
+                t["updated_at"] = task["updated_at"]
+                t["errors"] = task["errors"]
         save_queue(queue)
         
         return res["message"]

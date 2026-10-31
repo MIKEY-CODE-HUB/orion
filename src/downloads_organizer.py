@@ -83,13 +83,50 @@ def analyze_downloads():
 
     return summary
 
-def organize_downloads():
+def preview_downloads_cleanup(downloads_dir=None):
+    """Generate a structured dry-run execution plan without moving any files."""
+    target_dir = Path(downloads_dir) if downloads_dir else DOWNLOADS_DIR
+    if not target_dir.exists():
+        return "Downloads folder not found, Sir."
+    files = [f for f in target_dir.iterdir() if f.is_file() and not f.name.startswith(".") and not f.name.endswith(".download")]
+    if not files:
+        return "Your Downloads folder is already clean and organized, Sir. No actions needed."
+
+    category_counts = {}
+    planned_moves = []
+    for file_path in files:
+        ext = file_path.suffix.lower()
+        target_category = "Other"
+        for cat, ext_list in CATEGORIES.items():
+            if ext in ext_list:
+                target_category = cat
+                break
+        category_counts[target_category] = category_counts.get(target_category, 0) + 1
+        planned_moves.append(f"• `{file_path.name}` ➔ `{target_category}/`")
+
+    lines = [
+        f"📋 **DOWNLOADS CLEANUP DRY-RUN PREVIEW**",
+        f"Found **{len(files)}** loose files staged for reorganization:\n"
+    ]
+    for cat, count in sorted(category_counts.items()):
+        lines.append(f"• **{cat}**: {count} files")
+    lines.append("\n**Planned Operations Preview (First 5):**")
+    for m in planned_moves[:5]:
+        lines.append(m)
+    lines.append("\n*To execute, say 'organize downloads' or 'confirm organize downloads'.*")
+    return "\n".join(lines)
+
+def organize_downloads(downloads_dir=None, dry_run: bool = False):
     """Safely categorize loose files in ~/Downloads into organized subfolders."""
-    if not DOWNLOADS_DIR.exists():
+    target_dir = Path(downloads_dir) if downloads_dir else DOWNLOADS_DIR
+    if dry_run:
+        return preview_downloads_cleanup(downloads_dir=target_dir)
+
+    if not target_dir.exists():
         return "Downloads folder not found, Sir."
 
     # Identify files in root of Downloads
-    files = [f for f in DOWNLOADS_DIR.iterdir() if f.is_file() and not f.name.startswith(".") and not f.name.endswith(".download")]
+    files = [f for f in target_dir.iterdir() if f.is_file() and not f.name.startswith(".") and not f.name.endswith(".download")]
     if not files:
         return "Your Downloads folder is already clean and organized, Sir."
 

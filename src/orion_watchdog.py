@@ -46,6 +46,10 @@ MAX_CONSECUTIVE_NOTIFICATIONS = 1  # Alert once per incident
 
 def notify_owner(msg):
     try:
+        if security_audit.is_alerts_silenced():
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] [WATCHDOG] Alerts currently silenced by owner. Notification suppressed.", flush=True)
+            return
+
         if OWNER_STATE_FILE.exists():
             import json
             data = json.loads(OWNER_STATE_FILE.read_text(encoding="utf-8"))
