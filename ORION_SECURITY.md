@@ -61,3 +61,16 @@ All operations are categorized into three non-negotiable security tiers:
 * Modifying system security settings or LaunchAgent definitions.
 * Shutting down or restarting the Mac hardware.
 * Clearing security audit logs.
+
+---
+
+## 4. Self-Awareness Permission Registry & Zero-Credential Policy
+
+### 4.1 Permission Registry (`permission_manager.py`)
+* Explicit scopes tracked per action (e.g. `macos.screen_lock`, `filesystem.downloads`, `macos.launch_app`).
+* Revocation is immediate and runtime-enforced: if Sir revokes `macos.screen_lock` or `filesystem.downloads`, subsequent execution attempts are blocked on the spot with an explanatory message.
+* Expiration timers allow temporary elevation (e.g. 1-hour write access) that reverts automatically.
+
+### 4.2 Zero-Credential Exposure Policy
+* `diagnostic_engine.redact_sensitive()` automatically scrubs Telegram bot tokens, API keys, bearer tokens, and secrets from all diagnostic reports, terminal outputs, and dashboard API responses.
+* No raw credentials or tokens are persisted in `capability_registry.json`, `permissions.json`, or `task_queue.json`.

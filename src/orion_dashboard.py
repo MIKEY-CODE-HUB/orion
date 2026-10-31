@@ -25,6 +25,12 @@ import security_audit
 import downloads_organizer
 import project_manager
 import persistent_memory
+import capability_manager
+import permission_manager
+import health_monitor
+import diagnostic_engine
+import task_orchestrator
+import capability_backlog
 
 app = FastAPI(title="ORION HUD Command Centre")
 
@@ -372,6 +378,40 @@ HTML_DASHBOARD = """
         </div>
     </div>
 
+    <!-- 05 // SYSTEM SELF-AWARENESS & CAPABILITY REGISTRY PANEL -->
+    <div class="panel" style="margin-top: 20px;">
+        <div class="panel-header">
+            <span>05 // SELF-AWARENESS & CAPABILITY MATRIX</span>
+            <span id="self-awareness-status" style="color: var(--green-glow);">HEALTHY // ALL SYSTEMS NOMINAL</span>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; margin-bottom: 16px;">
+            <div style="background: rgba(0,0,0,0.3); padding: 12px; border: 1px solid var(--panel-border); border-radius: 4px;">
+                <div style="color: var(--cyan-glow); font-size: 11px; margin-bottom: 6px;">CAPABILITY AVAILABILITY</div>
+                <div id="cap-counts" style="font-size: 14px;">Loading...</div>
+            </div>
+            <div style="background: rgba(0,0,0,0.3); padding: 12px; border: 1px solid var(--panel-border); border-radius: 4px;">
+                <div style="color: var(--gold-glow); font-size: 11px; margin-bottom: 6px;">AUTHORIZATION & PERMISSIONS</div>
+                <div id="perm-counts" style="font-size: 14px;">Loading...</div>
+            </div>
+            <div style="background: rgba(0,0,0,0.3); padding: 12px; border: 1px solid var(--panel-border); border-radius: 4px;">
+                <div style="color: var(--blue-glow); font-size: 11px; margin-bottom: 6px;">ACTIVE WORKERS & TASKS</div>
+                <div id="task-counts" style="font-size: 14px;">Loading...</div>
+            </div>
+        </div>
+        <div class="btn-group" style="margin-bottom: 12px;">
+            <button onclick="filterCategory('All')">All Categories</button>
+            <button onclick="filterCategory('Voice')">Voice</button>
+            <button onclick="filterCategory('macOS Control')">macOS Control</button>
+            <button onclick="filterCategory('Intelligence')">Intelligence</button>
+            <button onclick="filterCategory('Filesystem')">Filesystem</button>
+            <button onclick="filterCategory('Security')">Security</button>
+            <button onclick="sendCommand('run a system health check')">🩺 Run Diagnostics</button>
+        </div>
+        <div id="capabilities-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; max-height: 240px; overflow-y: auto; padding: 4px;">
+            <!-- Rendered dynamically -->
+        </div>
+    </div>
+
     <script>
         function updateClock() {
             const now = new Date();
@@ -447,6 +487,45 @@ HTML_DASHBOARD = """
                 input.value = '';
             }
         }
+
+        async function fetchSelfAwareness() {
+            try {
+                const res = await fetch('/api/self_awareness');
+                const data = await res.json();
+                
+                document.getElementById('self-awareness-status').innerText = data.health.overall_status + ' // OPERATIONAL';
+                document.getElementById('cap-counts').innerText = data.capabilities.operational_count + ' Available / ' + data.capabilities.counts.DEGRADED + ' Degraded';
+                document.getElementById('perm-counts').innerText = data.permissions.granted_count + ' Granted / ' + data.permissions.revoked_count + ' Restricted';
+                document.getElementById('task-counts').innerText = data.tasks.length + ' Recorded Tasks';
+
+                window._capsByCategory = data.capabilities.by_category;
+                renderCapabilities('All');
+            } catch(e) {
+                console.error("Self awareness fetch error", e);
+            }
+        }
+        setInterval(fetchSelfAwareness, 5000);
+        fetchSelfAwareness();
+
+        function renderCapabilities(category) {
+            const container = document.getElementById('capabilities-grid');
+            if (!container || !window._capsByCategory) return;
+            container.innerHTML = '';
+            
+            for (const [cat, items] of Object.entries(window._capsByCategory)) {
+                if (category !== 'All' && cat.toLowerCase() !== category.toLowerCase()) continue;
+                for (const item of items) {
+                    const card = document.createElement('div');
+                    card.style = 'background: rgba(10,25,45,0.6); border: 1px solid rgba(0,240,255,0.15); padding: 8px; border-radius: 4px; font-size: 11px;';
+                    const color = item.status === 'AVAILABLE' ? 'var(--green-glow)' : (item.status === 'DEGRADED' ? 'var(--gold-glow)' : 'var(--red-glow)');
+                    card.innerHTML = `<div style="display: flex; justify-content: space-between; margin-bottom: 4px;"><strong>${item.name}</strong><span style="color: ${color}; font-weight: bold;">[${item.status}]</span></div><div style="color: var(--text-dim); font-size: 10px;">Cat: ${cat} | Tier: ${item.security_level}</div>`;
+                    container.appendChild(card);
+                }
+            }
+        }
+        function filterCategory(cat) {
+            renderCapabilities(cat);
+        }
     </script>
 </body>
 </html>
@@ -455,6 +534,47 @@ HTML_DASHBOARD = """
 @app.get("/", response_class=HTMLResponse)
 def get_dashboard():
     return HTML_DASHBOARD
+
+@app.get("/api/self_awareness")
+def get_self_awareness():
+    return {
+        "capabilities": capability_manager.registry.export_summary(),
+        "permissions": permission_manager.permission_manager.export_summary(),
+        "health": health_monitor.health_monitor.export_summary(),
+        "tasks": task_orchestrator.load_queue()[-10:],
+        "backlog": capability_backlog.backlog.list_items(),
+        "diagnostics": diagnostic_engine.diagnostic_engine.run_full_diagnostics()
+    }
+
+@app.get("/api/tasks/active")
+def get_active_tasks():
+    queue = task_orchestrator.load_queue()
+    active = [t for t in queue if t.get("status") in ["RUNNING", "QUEUED"]]
+    return {"active_tasks": active}
+
+@app.post("/api/permissions/grant")
+async def grant_permission(request: Request):
+    payload = await request.json()
+    scope = payload.get("scope")
+    tier = payload.get("tier", "SENSITIVE")
+    dur = payload.get("duration_seconds")
+    if not scope:
+        return JSONResponse({"error": "Missing scope"}, status_code=400)
+    success = permission_manager.permission_manager.grant(scope, tier, duration_seconds=dur)
+    return JSONResponse({"success": success, "scope": scope})
+
+@app.post("/api/permissions/revoke")
+async def revoke_permission(request: Request):
+    payload = await request.json()
+    scope = payload.get("scope")
+    if not scope:
+        return JSONResponse({"error": "Missing scope"}, status_code=400)
+    success = permission_manager.permission_manager.revoke(scope)
+    return JSONResponse({"success": success, "scope": scope})
+
+@app.post("/api/diagnostics/run")
+def run_diagnostics():
+    return diagnostic_engine.diagnostic_engine.run_full_diagnostics()
 
 @app.get("/api/telemetry")
 def get_telemetry():

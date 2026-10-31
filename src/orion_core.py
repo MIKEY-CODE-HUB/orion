@@ -26,6 +26,13 @@ import downloads_organizer
 import daily_accomplishments
 import project_manager
 import persistent_memory
+import task_orchestrator
+import daily_assistant
+import orion_session
+import capability_registry
+import permission_manager
+from permission_manager import PermissionTier
+import diagnostic_engine
 
 ENV_PATH = Path.home() / ".openjarvis/.env"
 CACHE_DIR = Path.home() / ".openjarvis/voices/cache"
@@ -120,6 +127,9 @@ def speak(text):
 # --- Mac OS System Controls ---
 def lock_mac():
     """Immediately lock Mac screen and sleep displays in one go."""
+    allowed, reason = permission_manager.permission_manager.is_authorized("macos.screen_lock", PermissionTier.CRITICAL)
+    if not allowed:
+        return f"Sir, Screen lock operation is blocked: {reason}"
     try:
         subprocess.run(["osascript", "-e", 'tell application "System Events" to key code 12 using {control down, command down}'], check=False)
         subprocess.run(["/usr/bin/pmset", "displaysleepnow"], check=False)
@@ -344,45 +354,181 @@ def get_morning_digest():
     except Exception as e:
         return f"I could not generate the digest at this moment, Sir: {e}"
 
+# --- Multi-Turn Conversational Intelligence & Hinglish Engine ---
+def conversational_intelligence(text):
+    """
+    JARVIS-grade conversational intelligence with multi-turn continuity,
+    Hinglish support, tone matching, and thoughtful discussions.
+    """
+    session = orion_session.session
+    lang = orion_session.detect_language(text)
+    history = session.get_recent_history(limit=8)
+    
+    history_lines = []
+    for h in history:
+        role = "Sir" if h["role"] == "user" else "Orion"
+        history_lines.append(f"{role}: {h['content']}")
+    history_str = "\n".join(history_lines) if history_lines else "None yet."
+
+    now_str = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
+    active_proj = session.context.get("active_project", "ZENITH")
+
+    prompt = (
+        f"You are ORION, my personal AI operating system inspired by JARVIS.\n"
+        f"I am Sir (Mikey).\n"
+        f"Current Mac local time: {now_str}.\n"
+        f"Active development project: {active_proj}.\n\n"
+        f"CONVERSATIONAL PERSONA GUIDELINES:\n"
+        f"1. Communicate like JARVIS: Intelligent, calm, composed, professional, observant, and occasionally witty.\n"
+        f"2. Never use robotic lines like 'How may I assist you?' or 'What can I do for you today?'.\n"
+        f"3. Differentiate between casual chatting, intellectual discussion, and command execution. "
+        f"If I am casually chatting about my day or work (e.g. 'pretty tiring', 'worked on Zenith'), do not try to run software. "
+        f"Instead, engage naturally, ask relevant follow-ups (e.g. 'Long day at college?', 'How is Zenith progressing? Were you able to fix the issues?').\n"
+        f"4. Multilingual & Hinglish Capability:\n"
+        f"   - Detected language of Sir's current input: {lang}.\n"
+        f"   - If Sir speaks in Hinglish or Hindi (e.g. 'Orion, aaj kaafi kaam pending hai'), respond naturally in Hinglish (e.g. 'Understood, sir. Let's prioritize it. Kaunsa kaam sabse important hai abhi?').\n"
+        f"   - If Sir speaks in English, reply in polished, natural English.\n"
+        f"   - Keep technical terms in English (backend, database, commits, WebRTC, VS Code).\n"
+        f"5. Maintain continuity: Remember references from our conversation ('that one', 'its backend', 'continue', 'the previous one').\n"
+        f"6. Keep replies concise, conversational, and direct (1-3 sentences).\n\n"
+        f"RECENT CONVERSATION HISTORY:\n"
+        f"{history_str}\n\n"
+        f"Sir's latest utterance: \"{text}\"\n"
+        f"ORION:"
+    )
+
+    try:
+        from openjarvis.core.config import load_config
+        from openjarvis.prompt.builder import SystemPromptBuilder
+        from openjarvis.agents.simple import SimpleAgent
+        
+        cfg = load_config()
+        pb = SystemPromptBuilder(
+            agent_template="",
+            memory_files_config=cfg.memory_files,
+            system_prompt_config=type(cfg.system_prompt)(prefix=prompt)
+        )
+        agent = SimpleAgent(ENGINE, "qwen3.5:4b", prompt_builder=pb)
+        res = agent.run(text)
+        reply = res.content.strip()
+        reply = re.sub(r"^(Orion|ORION):\s*", "", reply)
+        session.add_assistant_message(reply, intent="conversation")
+        return reply
+    except Exception as e:
+        if lang == "hinglish":
+            fallback = "Understood, Sir. Bataiye, pehle kis cheez par focus karein?"
+        else:
+            fallback = "Understood, Sir. How would you like to proceed with that?"
+        session.add_assistant_message(fallback, intent="conversation")
+        return fallback
+
 # --- Local Brain with One-Go Execution ---
 def ask_orion(query_text, model="qwen3.5:4b"):
-    cfg = load_config()
-    now_str = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
-    custom_prefix = (
-        f"You are Orion, loyal personal AI assistant to SIR (Mikey).\n"
-        f"Current local time: {now_str}.\n"
-        f"System: Apple M4 MacBook Pro.\n"
-        f"CRITICAL DIRECTIVE: You are an autonomous executive assistant. When Sir gives an order, execute or answer it directly and decisively in ONE GO. NEVER ask Sir for confirmation, never ask 'Shall I proceed?', and never reply with repetitive questions. Sir expects immediate results.\n"
-        f"Tone: Calm, polite, composed like Iron Man's Jarvis. Short answers only. Always address the user as Sir."
-    )
-    pb = SystemPromptBuilder(
-        agent_template="",
-        memory_files_config=cfg.memory_files,
-        system_prompt_config=type(cfg.system_prompt)(prefix=custom_prefix)
-    )
-    agent = SimpleAgent(ENGINE, model, prompt_builder=pb)
-    res = agent.run(query_text)
-    return res.content.strip()
+    try:
+        cfg = load_config()
+        now_str = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
+        custom_prefix = (
+            f"You are Orion, loyal personal AI assistant to SIR (Mikey).\n"
+            f"Current local time: {now_str}.\n"
+            f"System: Apple M4 MacBook Pro.\n"
+            f"CRITICAL DIRECTIVE: You are an autonomous executive assistant. When Sir gives an order, execute or answer it directly and decisively in ONE GO. NEVER ask Sir for confirmation, never ask 'Shall I proceed?', and never reply with repetitive questions. Sir expects immediate results.\n"
+            f"Tone: Calm, polite, composed like Iron Man's Jarvis. Short answers only. Always address the user as Sir."
+        )
+        pb = SystemPromptBuilder(
+            agent_template="",
+            memory_files_config=cfg.memory_files,
+            system_prompt_config=type(cfg.system_prompt)(prefix=custom_prefix)
+        )
+        agent = SimpleAgent(ENGINE, model, prompt_builder=pb)
+        res = agent.run(query_text)
+        return res.content.strip()
+    except Exception as e:
+        return f"Sir, I am unable to connect to my neural reasoning engine at this moment ({e})."
 
 # --- Robust Normalized Intent Dispatcher ---
 def handle_command(text):
-    """Normalized intent parser that executes Sir's command in ONE GO."""
+    """
+    Normalized intent parser that executes Sir's command in ONE GO,
+    with multi-turn conversational intelligence, Hinglish understanding,
+    and capability routing.
+    """
     raw = text.strip()
-    norm = re.sub(r"[^\w\s@\.\:\-]", " ", raw.lower())
+    session = orion_session.session
+
+    # 0. Contextual Reference Resolution ("its backend", "open it")
+    resolved_raw = session.resolve_contextual_references(raw)
+    norm = re.sub(r"[^\w\s@\.\:\-]", " ", resolved_raw.lower())
     norm = re.sub(r"\s+", " ", norm).strip()
 
-    # 1. Screen Lock & Sleep
+    # 0b. Self-Awareness, System Diagnostics & Capability Introspection
+    diag_res = diagnostic_engine.diagnostic_engine.diagnose_query(norm)
+    if diag_res:
+        session.add_user_message(raw)
+        session.add_assistant_message(diag_res, intent="self_diagnostics")
+        return diag_res
+
+    # 1. Standby Directive ("we're done for now", "be quiet", "go to standby")
+    if orion_session.is_standby_command(norm):
+        res = session.go_standby()
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="state_transition")
+        return res
+
+    # 2. Screen Lock & Sleep
     if (
         any(k in norm for k in ["lock", "close", "closse", "sleep", "shut down display"])
         and any(w in norm for w in ["mac", "screen", "display", "laptop", "device"])
     ) or norm in ["lock", "lock mac", "lock screen"]:
-        return lock_mac()
+        res = lock_mac()
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="action")
+        return res
 
-    # 1.1 Daily Accomplishments ("Orion, what did I accomplish today?")
+    # 3. Autonomous Multi-Step Research & Document Publishing with Target Destination
+    # E.g. "Orion, research the latest AI agent developments, prepare a professional report, and save it on my desktop."
+    if ("research" in norm or "report" in norm) and any(w in norm for w in ["save", "desktop", "documents", "prepare", "make"]):
+        if any(w in norm for w in ["save it", "save on", "desktop", "professional report", "dossier"]):
+            res = task_orchestrator.plan_and_execute_task(raw)
+            session.add_user_message(raw)
+            session.add_assistant_message(res, intent="task_execution")
+            return res
+
+    # 4. Project Zenith Backend Inspection ("check its backend", "inspect backend")
+    if "backend" in norm and any(w in norm for w in ["check", "inspect", "status", "look at", "examine"]):
+        res = capability_registry.inspect_project_zenith()["message"]
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="action")
+        return res
+
+    # 5. Daily Accomplishments ("Orion, what did I accomplish today?")
     if any(k in norm for k in ["accomplish", "accomplished", "what did i do today", "daily summary", "my achievements today"]):
-        return daily_accomplishments.get_daily_accomplishments()
+        res = daily_accomplishments.get_daily_accomplishments()
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="action")
+        return res
 
-    # 1.2 Downloads Organization & Audit ("Orion, organize my Downloads folder")
+    # 6. Daily Focus Schedule & Plan
+    if any(k in norm for k in ["daily schedule", "my schedule", "focus plan", "plan for today", "schedule for today", "agenda"]):
+        res = daily_assistant.generate_daily_schedule()
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="action")
+        return res
+
+    # 7. Native Reminders
+    if norm.startswith("remind me to ") or norm.startswith("remind me "):
+        rem_text = re.sub(r"^remind me (to )?", "", raw, flags=re.IGNORECASE).strip()
+        res = daily_assistant.create_apple_reminder(rem_text)
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="action")
+        return res
+
+    # 8. Autonomous Task Queue & Control
+    if any(k in norm for k in ["list tasks", "my tasks", "task queue", "active tasks", "pending tasks"]):
+        return task_orchestrator.list_tasks()
+    if any(k in norm for k in ["cancel task", "stop task", "cancel all tasks", "stop active task"]):
+        return task_orchestrator.cancel_active_tasks()
+
+    # 9. Downloads Organization & Audit ("Orion, organize my Downloads folder")
     if "download" in norm:
         if any(w in norm for w in ["organize", "clean", "tidy", "sort"]):
             return downloads_organizer.organize_downloads()
@@ -391,25 +537,25 @@ def handle_command(text):
         if any(w in norm for w in ["undo", "revert"]):
             return downloads_organizer.undo_organize()
 
-    # 1.3 Development Assistant & Projects ("Orion, open VS Code and continue working on Zenith")
-    if "zenith" in norm:
-        if any(w in norm for w in ["open", "work", "launch", "continue", "code"]):
-            return project_manager.open_project_in_vscode("ZENITH")
-        if any(w in norm for w in ["status", "commits", "branch", "info"]):
-            return project_manager.get_project_status("ZENITH")
+    # 10. Development Assistant & Explicit Project Launch
+    # Must be an explicit imperative instruction to launch VS Code
+    if "zenith" in norm and any(norm.startswith(p) or f" {p}" in norm for p in ["open zenith", "launch zenith", "continue working on zenith", "work on zenith", "open project zenith", "code on zenith", "open vs code and continue working on zenith"]):
+        return project_manager.open_project_in_vscode("ZENITH")
+    if "zenith" in norm and any(w in norm for w in ["git status", "recent commits", "branch status"]):
+        return project_manager.get_project_status("ZENITH")
 
-    # 1.4 Persistent Memory Inspection & Manipulation
+    # 11. Persistent Memory Inspection & Manipulation
     if any(k in norm for k in ["what do you remember", "list memories", "show memories", "recall memories", "my preferences"]):
         return persistent_memory.recall_facts()
     if norm.startswith("forget ") or norm.startswith("delete memory "):
         key_to_del = re.sub(r"^(forget|delete memory)\s+", "", norm).strip()
         return persistent_memory.delete_fact(key_to_del)
 
-    # 2. Open Mac / Wake state
+    # 12. Open Mac / Wake state
     if norm in ["open mac", "open the mac", "unlock mac", "wake mac"]:
         return "Your Mac is unlocked, online, and awaiting your command, Sir."
 
-    # 3. YouTube Video Playing
+    # 13. YouTube Video Playing
     if (
         any(k in norm for k in ["play video", "play song", "play track", "play on youtube", "on youtube", "play on mac", "play music"])
         or (norm.startswith("play ") and not "spotify" in norm)
@@ -420,11 +566,11 @@ def handle_command(text):
             query = "Iron Man theme"
         return play_youtube_video(query)
 
-    # 4. Media Play/Pause Controls
+    # 14. Media Play/Pause Controls
     if any(k in norm for k in ["pause video", "pause music", "pause song", "pause", "resume video", "resume music", "resume", "stop video"]):
         return toggle_media_playback()
 
-    # 5. Real Email Dispatch via Gmail
+    # 15. Real Email Dispatch via Gmail
     if (
         any(k in norm for k in ["send an email", "send email", "email to", "send mail"])
         or (norm.startswith("email ") and "@" in norm)
@@ -445,7 +591,7 @@ def handle_command(text):
             
         return send_email(to_addr, "Message from Sir Mikey (via Orion)", body)
 
-    # 6. WhatsApp Messaging
+    # 16. WhatsApp Messaging
     if "whatsapp" in norm and any(w in norm for w in ["send", "text", "message"]):
         # Extract phone or target
         phone_match = re.search(r"\+?\d{10,14}", raw)
@@ -459,7 +605,7 @@ def handle_command(text):
             msg_text = "Hello from Sir Mikey"
         return send_whatsapp_message(target, msg_text)
 
-    # 7. GitHub Commands
+    # 17. GitHub Commands
     if "github" in norm or "pull request" in norm or " pr " in f" {norm} " or "repo" in norm or "contributor" in norm:
         if "token" in norm and ("ghp_" in raw or "github_pat_" in raw):
             match = re.search(r"(ghp_\w+|github_pat_\w+)", raw)
@@ -501,7 +647,7 @@ def handle_command(text):
         if any(k in norm for k in ["list repo", "my repo", "my repositories", "repos", "repositories"]):
             return github_manager.list_repositories()
 
-    # 8. Open Website or Application (Tolerant of natural conversational phrasing)
+    # 18. Open Website or Application (Tolerant of natural conversational phrasing)
     if "open" in norm or "launch" in norm or "start" in norm:
         if "whatsapp" in norm:
             return open_application("WhatsApp")
@@ -530,36 +676,36 @@ def handle_command(text):
         target = re.sub(r"\s+(for me|please|on my mac|on mac|app|right now|now)$", "", target).strip()
         return open_website(target)
 
-    # 9. Research Document Generator
+    # 19. Research Document Generator
     if any(k in norm for k in ["prepare a research doc", "prepare research doc", "make a research doc", "create a research doc", "research doc on", "research doc", "research on", "research "]):
         topic = re.sub(r"^(prepare|make|create)?\s*(a\s*)?(research doc(ument)?\s*(on|about)?|research\s*(on|about)?)\s*", "", norm).strip()
         if not topic:
             topic = "Artificial Intelligence"
         return create_research_document(topic)
 
-    # 10. Topic Explanation
+    # 20. Topic Explanation
     if norm.startswith("explain ") or norm.startswith("what is ") or norm.startswith("tell me about "):
         topic = re.sub(r"^(explain|what is|tell me about)\s*", "", raw).strip()
         return explain_topic_concise(topic)
 
-    # 11. Time / Date
+    # 21. Time / Date
     if any(k in norm for k in ["what time", "current time", "what is the time", "what date", "today date", "which day", "time is it"]):
         now_fmt = datetime.now().strftime("%I:%M %p on %A, %B %d, %Y")
         return f"It is currently {now_fmt}, Sir."
 
-    # 12. Battery
+    # 22. Battery
     if any(k in norm for k in ["battery", "charge", "charging", "power level"]):
         return check_battery()
 
-    # 13. Emails Check
+    # 23. Emails Check
     if any(k in norm for k in ["check email", "my email", "emails", "inbox", "unread mail", "read email"]):
         return check_recent_emails(3)
 
-    # 14. Morning Briefing
+    # 24. Morning Briefing
     if any(k in norm for k in ["good morning", "what is my day like", "day digest", "morning update", "morning briefing"]):
         return get_morning_digest()
 
-    # 15. Memory
+    # 25. Memory
     if norm.startswith("remember that ") or norm.startswith("remember "):
         fact = raw.split("remember", 1)[-1].strip(" :that\n")
         if " is " in fact:
@@ -574,5 +720,7 @@ def handle_command(text):
             f.write(f"\n- {fact}")
         return f"I have committed that to memory, Sir: '{fact}'."
 
-    # 16. General Query -> Answer decisively in ONE GO
-    return ask_orion(raw)
+    # 26. Multi-Turn Conversational Intelligence & Hinglish Understanding
+    session.add_user_message(raw)
+    reply = conversational_intelligence(raw)
+    return reply

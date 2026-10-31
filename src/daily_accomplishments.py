@@ -13,15 +13,18 @@ def get_daily_accomplishments():
     accomplishments = []
 
     # 1. Documents created/modified today
-    if DOCS_DIR.exists():
-        recent_docs = []
-        for f in DOCS_DIR.iterdir():
-            if f.is_file() and not f.name.startswith("."):
-                mtime = datetime.fromtimestamp(f.stat().st_mtime)
-                if mtime.date() == today:
-                    recent_docs.append(f.name)
-        if recent_docs:
-            accomplishments.append(f"📄 **Research & Documents Created ({len(recent_docs)}):**\n" + "\n".join([f"  • `{d}`" for d in recent_docs]))
+    try:
+        if DOCS_DIR.exists():
+            recent_docs = []
+            for f in DOCS_DIR.iterdir():
+                if f.is_file() and not f.name.startswith("."):
+                    mtime = datetime.fromtimestamp(f.stat().st_mtime)
+                    if mtime.date() == today:
+                        recent_docs.append(f.name)
+            if recent_docs:
+                accomplishments.append(f"📄 **Research & Documents Created ({len(recent_docs)}):**\n" + "\n".join([f"  • `{d}`" for d in recent_docs]))
+    except PermissionError:
+        pass
 
     # 2. Git Commits made today in Orion repository
     try:
@@ -36,24 +39,27 @@ def get_daily_accomplishments():
         pass
 
     # 3. Security Guardian & Audits Today
-    audit_file = Path.home() / ".openjarvis/.state/security_audit.jsonl"
-    if audit_file.exists():
-        import json
-        auth_count = 0
-        incidents = 0
-        for line in audit_file.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                try:
-                    d = json.loads(line)
-                    t_str = d.get("timestamp", "")
-                    if t_str.startswith(str(today)):
-                        if d.get("event_type") == "AUTHENTICATION":
-                            auth_count += 1
-                        elif d.get("severity") == "CRITICAL":
-                            incidents += 1
-                except Exception:
-                    pass
-        accomplishments.append(f"🛡️ **System Protection & Audits:**\n  • {auth_count} authentication events verified\n  • {incidents} critical incidents contained")
+    try:
+        audit_file = Path.home() / ".openjarvis/.state/security_audit.jsonl"
+        if audit_file.exists():
+            import json
+            auth_count = 0
+            incidents = 0
+            for line in audit_file.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    try:
+                        d = json.loads(line)
+                        t_str = d.get("timestamp", "")
+                        if t_str.startswith(str(today)):
+                            if d.get("event_type") == "AUTHENTICATION":
+                                auth_count += 1
+                            elif d.get("severity") == "CRITICAL":
+                                incidents += 1
+                    except Exception:
+                        pass
+            accomplishments.append(f"🛡️ **System Protection & Audits:**\n  • {auth_count} authentication events verified\n  • {incidents} critical incidents contained")
+    except (PermissionError, OSError):
+        pass
 
     # 4. Synthesize summary
     if not accomplishments:

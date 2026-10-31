@@ -3,23 +3,27 @@ import subprocess
 from pathlib import Path
 import persistent_memory
 
-# Register default known projects
-persistent_memory.register_project(
-    "ZENITH",
-    "/Users/mikey/Desktop/ZENITH",
-    "Full Stack Deep Work & Live Focus Platform",
-    "Next.js, WebRTC, Socket.io, Prisma, n8n"
-)
-
-persistent_memory.register_project(
-    "ORION",
-    "/Users/mikey/orion",
-    "Master Autonomous Personal AI Operating System",
-    "Python 3.13, Swift 6, Ollama, Launchd, Telegram Bot API"
-)
+# Default project registration helper
+def ensure_default_projects():
+    try:
+        persistent_memory.register_project(
+            "ZENITH",
+            "/Users/mikey/Desktop/ZENITH",
+            "Full Stack Deep Work & Live Focus Platform",
+            "Next.js, WebRTC, Socket.io, Prisma, n8n"
+        )
+        persistent_memory.register_project(
+            "ORION",
+            "/Users/mikey/orion",
+            "Master Autonomous Personal AI Operating System",
+            "Python 3.13, Swift 6, Ollama, Launchd, Telegram Bot API"
+        )
+    except Exception:
+        pass
 
 def open_project_in_vscode(project_name="ZENITH"):
     """Launch VS Code into project directory and inspect Git status."""
+    ensure_default_projects()
     clean_name = project_name.strip().upper()
     proj = persistent_memory.get_project(clean_name)
     
@@ -78,6 +82,7 @@ def open_project_in_vscode(project_name="ZENITH"):
     return summary
 
 def get_project_status(project_name="ZENITH"):
+    ensure_default_projects()
     clean_name = project_name.strip().upper()
     proj = persistent_memory.get_project(clean_name)
     if not proj:

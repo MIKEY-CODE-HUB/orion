@@ -28,10 +28,16 @@ def get_file_hash(path, chunk_size=65536):
 
 def analyze_downloads():
     """Analyze downloads folder for count, size, categories, and duplicates."""
-    if not DOWNLOADS_DIR.exists():
-        return "Downloads folder does not exist, Sir."
-
-    files = [f for f in DOWNLOADS_DIR.iterdir() if f.is_file() and not f.name.startswith(".")]
+    try:
+        if not DOWNLOADS_DIR.exists():
+            return "Downloads folder does not exist, Sir."
+        files = [f for f in DOWNLOADS_DIR.iterdir() if f.is_file() and not f.name.startswith(".")]
+    except PermissionError:
+        return (
+            "📁 **DOWNLOADS AUDIT REPORT**\n"
+            "• **Total files:** Access restricted by macOS sandbox / permissions.\n"
+            "• Full disk access is required to audit files, Sir."
+        )
     total_size = sum(f.stat().st_size for f in files)
     total_size_mb = round(total_size / (1024 * 1024), 1)
 

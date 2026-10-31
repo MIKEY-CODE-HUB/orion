@@ -6,11 +6,16 @@ from pathlib import Path
 def ensure_single_instance(lock_name):
     """Ensure only one instance of the script runs at any time using an OS file lock."""
     lock_dir = Path.home() / ".openjarvis/.state/locks"
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    lock_file_path = lock_dir / f"{lock_name}.lock"
-    
-    # Open file for writing
-    lock_file = open(lock_file_path, "w")
+    try:
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        lock_file_path = lock_dir / f"{lock_name}.lock"
+        lock_file = open(lock_file_path, "w")
+    except (PermissionError, OSError):
+        fallback_dir = Path("/tmp/orion_locks")
+        fallback_dir.mkdir(parents=True, exist_ok=True)
+        lock_file_path = fallback_dir / f"{lock_name}.lock"
+        lock_file = open(lock_file_path, "w")
+
     try:
         # Acquire an exclusive, non-blocking lock
         fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)

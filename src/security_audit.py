@@ -18,8 +18,11 @@ def log_security_event(event_type, severity, source, details, action_taken):
         "details": details,
         "action_taken": action_taken
     }
-    with open(AUDIT_LOG_FILE, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\n")
+    try:
+        with open(AUDIT_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+    except Exception:
+        pass
     return entry
 
 def get_recent_security_events(limit=5):

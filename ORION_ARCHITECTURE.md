@@ -112,3 +112,27 @@ graph TD
 * **Process Concurrency:** Protected by kernel-level non-blocking file locks (`fcntl.flock`).
 * **Credential Vault:** Restricted 0600 environment file with zero plain-text leakage.
 * **Long-Term Memory:** User persona (`SOUL.md`, `USER.md`, `MEMORY.md`).
+
+---
+
+## 3. Self-Awareness & Capability Management Subsystem
+
+The Self-Awareness subsystem provides runtime introspection, execution tracking, and authorization verification across the entire operating system:
+
+```mermaid
+graph LR
+    CAP_REG["Capability Registry (20+ Ops)"] --> PERM_MGR["Permission Manager (3-Tier Auth)"]
+    PERM_MGR --> HEALTH_MON["Health Monitor (5s TTL Cache)"]
+    HEALTH_MON --> DIAG_ENG["Self-Diagnostics Engine"]
+    DIAG_ENG --> RECOV_MGR["Bounded Recovery Manager"]
+    RECOV_MGR --> TASK_OBS["Task Lifecycle Observer"]
+```
+
+### Core Components
+1. **Capability Registry (`capability_manager.py`):** Central catalog of all operations maintaining explicit states (`AVAILABLE`, `DEGRADED`, `UNAVAILABLE`, `NOT_IMPLEMENTED`, `PERMISSION_REQUIRED`, `CONFIGURATION_REQUIRED`, `DISABLED`).
+2. **Permission Manager (`permission_manager.py`):** Enforces 3 distinct tiers (`ROUTINE`, `SENSITIVE`, `CRITICAL`), scope expirations, and immediate runtime revocation.
+3. **Health Monitor (`health_monitor.py`):** Lightweight cached probes evaluating Ollama, CoreAudio input, ElevenLabs/say TTS, SQLite database, and voice listener lock status.
+4. **Diagnostic Engine (`diagnostic_engine.py`):** Deep introspection distinguishing `CONFIRMED_CAUSE` from `HYPOTHESIS`, redacting secrets, and answering conversational status questions.
+5. **Task Lifecycle Observer (`task_state.py` & `task_orchestrator.py`):** Tracks state transitions (`QUEUED` → `PLANNING` → `AWAITING_APPROVAL` → `RUNNING` → `VERIFYING` → `COMPLETED`), requiring independent on-disk verification before declaring success.
+6. **Recovery Manager (`recovery_manager.py`):** Implements bounded recovery (max 2 retries) with safe fallbacks and independent verification.
+7. **Capability Backlog (`capability_backlog.py`):** Persistently logs user requests for unbuilt features with request counts and notes.

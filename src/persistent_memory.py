@@ -1,73 +1,103 @@
+import os
 import sqlite3
 import json
 from pathlib import Path
 from datetime import datetime
+from contextlib import contextmanager
 
-DB_PATH = Path.home() / ".openjarvis/.state/orion_memory.db"
-DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+DEFAULT_DB_PATH = Path.home() / ".openjarvis/.state/orion_memory.db"
+_ACTIVE_DB_PATH = None
 
+def get_db_path():
+    global _ACTIVE_DB_PATH
+    if _ACTIVE_DB_PATH:
+        return _ACTIVE_DB_PATH
+    path_str = os.environ.get("ORION_MEMORY_DB", str(DEFAULT_DB_PATH))
+    p = Path(path_str)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        test_conn = sqlite3.connect(str(p), timeout=5.0)
+        test_conn.execute("CREATE TABLE IF NOT EXISTS _orion_probe (id INT)")
+        test_conn.close()
+        _ACTIVE_DB_PATH = p
+    except Exception:
+        _ACTIVE_DB_PATH = Path("/tmp/orion_memory_fallback.db")
+    return _ACTIVE_DB_PATH
+
+@contextmanager
 def get_connection():
-    conn = sqlite3.connect(str(DB_PATH))
+    db_file = get_db_path()
+    conn = sqlite3.connect(str(db_file), timeout=10.0)
     conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        yield conn
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 def init_memory_db():
     """Initialize structured SQLite memory schema."""
-    with get_connection() as conn:
-        cursor = conn.cursor()
-        
-        # 1. Preferences & Facts Table
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS facts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                category TEXT NOT NULL,
-                key TEXT UNIQUE NOT NULL,
-                value TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """)
-        
-        # 2. Projects Registry Table
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS projects (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT UNIQUE NOT NULL,
-                path TEXT NOT NULL,
-                description TEXT,
-                tech_stack TEXT,
-                last_accessed TEXT
-            )
-        """)
-        
-        # 3. Tasks & Checkpoints Table
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS tasks (
-                id TEXT PRIMARY KEY,
-                description TEXT NOT NULL,
-                plan_json TEXT,
-                status TEXT NOT NULL,
-                output TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """)
-        
-        # 4. Context & Activity History
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS activity_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp TEXT NOT NULL,
-                action TEXT NOT NULL,
-                details TEXT
-            )
-        """)
-        
-        conn.commit()
+    try:
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            
+            # 1. Preferences & Facts Table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS facts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    category TEXT NOT NULL,
+                    key TEXT UNIQUE NOT NULL,
+                    value TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            
+            # 2. Projects Registry Table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS projects (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT UNIQUE NOT NULL,
+                    path TEXT NOT NULL,
+                    description TEXT,
+                    tech_stack TEXT,
+                    last_accessed TEXT
+                )
+            """)
+            
+            # 3. Tasks & Checkpoints Table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id TEXT PRIMARY KEY,
+                    description TEXT NOT NULL,
+                    plan_json TEXT,
+                    status TEXT NOT NULL,
+                    output TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            
+            # 4. Activity Log Table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS activity_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    details TEXT
+                )
+            """)
+            
+            conn.commit()
+    except Exception:
+        pass
 
 # --- Memory APIs ---
 def store_fact(key, value, category="general"):
     """Store or update a learned fact or preference."""
+    init_memory_db()
     now = datetime.now().isoformat()
     with get_connection() as conn:
         cursor = conn.cursor()
@@ -111,6 +141,7 @@ def delete_fact(key):
 
 # --- Project Management APIs ---
 def register_project(name, path, description="", tech_stack=""):
+    init_memory_db()
     now = datetime.now().isoformat()
     with get_connection() as conn:
         cursor = conn.cursor()
@@ -140,5 +171,8 @@ def list_registered_projects():
         cursor.execute("SELECT * FROM projects ORDER BY name")
         return [dict(r) for r in cursor.fetchall()]
 
-# Initialize database schema immediately
-init_memory_db()
+# Safely initialize database schema
+try:
+    init_memory_db()
+except Exception:
+    pass

@@ -30,6 +30,11 @@
 | **TEST-17** | VS Code Zenith Project Launch | Direct path resolution to `/Users/mikey/Desktop/ZENITH`, git telemetry | **PASS** | < 200ms dispatch |
 | **TEST-18** | SQLite Persistent Memory Store | CRUD facts and project registry in `orion_memory.db` | **PASS** | Fast SQLite queries |
 | **TEST-19** | ORION Holographic Dashboard HUD | FastAPI + HTML5/CSS3 cybernetic HUD running on port 8420 | **PASS** | < 10ms JSON response |
+| **TEST-20** | Task Orchestrator Pipeline | Autonomous execution, queue checkpointing, step output verification | **PASS** | Verified on disk |
+| **TEST-21** | Daily Executive Assistant | Daily focus schedule generator and Apple Reminders integration | **PASS** | Dynamic schedule |
+| **TEST-22** | Security Guardian Test Suite | Touch ID SEP validation, prompt injection defense, immutable audit logging | **PASS** | 4/4 tests passed (0.36s) |
+| **TEST-23** | Self-Healing Watchdog Daemon | 15s polling interval, supervisor recovery and incident alerts | **PASS** | launchd monitored |
+| **TEST-24** | Master E2E Acceptance Suite | Master end-to-end acceptance across all 15 roadmap phases | **PASS** | 9/9 tests passed (1.04s) |
 
 ---
 
@@ -37,3 +42,30 @@
 * **Ollama on Apple M4 Metal:** The 10-core M4 with Metal unified memory achieves ~65 tokens/sec on `qwen3.5:4b` and ~32 tokens/sec on `qwen3.5:9b`.
 * **Zero Confirmation Latency:** By removing LLM confirmation loops from deterministic system actions (lock, open, play, send), action execution dropped from 8+ seconds of conversation to **under 100 milliseconds**.
 * **Zero Duplication:** File locks at `~/.openjarvis/.state/locks/*.lock` completely eliminated the duplicate Telegram message issue.
+
+---
+
+## 4. Phase 15 Acceptance Test Results (`test_self_awareness.py`)
+**Test Date:** 2026-10-31  
+**Runner:** Python 3.13 / `unittest`  
+**Total Tests:** 14  
+**Passed:** 14  
+**Failed:** 0  
+**Execution Duration:** 0.920s  
+
+| Test ID | Description | Result | Details |
+|---|---|---|---|
+| `TEST-01` | Implemented Capability Cataloging | `PASS` | 20 capabilities cataloged, grouped by 10 functional categories. |
+| `TEST-02` | Unimplemented Feature Rejection & Backlog | `PASS` | `playlist_modification` rejected and added to `capability_backlog.json`. |
+| `TEST-03` | Unauthorized Operation Blocking | `PASS` | Revoking `macos.screen_lock` blocked command with clear revocation reason. |
+| `TEST-04` | Service Degradation Detection | `PASS` | Degraded service detected by `health_monitor` and reflected in diagnostic report. |
+| `TEST-05` | Task Failure Explanation from Execution Log | `PASS` | Step failure and error trace correctly retrieved from execution record. |
+| `TEST-06` | Partial Task Completion Guard | `PASS` | Multi-step task with remaining steps is never marked `COMPLETED`. |
+| `TEST-07` | Verified Bounded Recovery | `PASS` | Primary failure recovered via fallback and verified with independent predicate. |
+| `TEST-08` | Honest Failed Recovery Reporting | `PASS` | Dual failure reported with exact errors; no fabricated success. |
+| `TEST-09` | Zero Credential Exposure in Diagnostics | `PASS` | Telegram tokens and API keys strictly redacted by `redact_sensitive()`. |
+| `TEST-10` | Telegram & Dashboard State Consistency | `PASS` | Identical task queue state observed across both interfaces. |
+| `TEST-11` | Capability Registry State Propagation | `PASS` | Dynamic status transitions immediately reflected on disk. |
+| `TEST-12` | Runtime Revocation Enforcement | `PASS` | Revoking permission immediately blocked subsequent downloads operation. |
+| `TEST-13` | Confirmed Cause vs Hypothesis Distinction | `PASS` | Traced failure causes marked `CONFIRMED_CAUSE`, telemetry marked `HYPOTHESIS`. |
+| `TEST-14` | Process Restart State Persistence | `PASS` | Fresh registry and task queue instances read existing records from disk. |

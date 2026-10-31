@@ -34,3 +34,15 @@
 ### 5. ElevenLabs TTS API Quotas
 * **Limitation:** Cloud-based ElevenLabs synthesis consumes monthly character allowances.
 * **Mitigation:** Orion maintains an aggressive on-disk MP3 audio cache (`~/.openjarvis/voices/cache/`). Routine phrases ("Yes, Sir?", "Locking your Mac now, Sir.", greetings, acknowledgements) are synthesized once and played with 0ms synthesis latency and zero character consumption.
+
+---
+
+### 6. Spotify Playlist Modification & External Web APIs
+* **Limitation:** Only local media key simulation (play, pause, skip) and application launching are supported for Spotify. Custom playlist track manipulation requires OAuth2 user library tokens not currently provisioned.
+* **Mitigation:** Orion honestly declines playlist modifications, explains current playback limits, and logs requests into `capability_backlog.json`.
+
+---
+
+### 7. Subshell CoreAudio Isolation & Voice Trigger Sensitivity
+* **Limitation:** When subshells run inside restricted sandboxes, CoreAudio returns zero amplitude (`RMS: 0.0`). Furthermore, hardcoding a high fixed trigger threshold (such as 0.015) can cause normal conversational voice to be missed.
+* **Mitigation:** Ambient acoustic calibration now clamps between 0.005 and 0.025 with clear console warnings if CoreAudio returns pure silence, ensuring sensitive detection of wake phrases while filtering room hum. Runs via active user session outside sandbox isolation.

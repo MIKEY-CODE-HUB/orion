@@ -62,3 +62,30 @@ Prompts `qwen3.5:9b` for a 7-section technical report, saves to `~/Documents/<To
 | `Prepare research doc on [topic]` | Writes deep research report in `~/Documents` |
 | File / Doc / Photo / Video upload | Automatically downloads to `~/Downloads/` |
 | `download <url>` | Streams web file to `~/Downloads/` |
+
+---
+
+## 5. Self-Awareness & Dashboard REST API (`http://127.0.0.1:8420`)
+
+### `GET /api/self_awareness`
+Returns the complete self-awareness matrix:
+* `capabilities`: Status count and catalog grouped by category.
+* `permissions`: Granted and revoked scopes with security tiers.
+* `health`: Component probes (Ollama, CoreAudio, TTS, SQLite, Voice Listener).
+* `tasks`: Last 10 recorded tasks with step execution status.
+* `backlog`: User-requested unbuilt features.
+* `diagnostics`: System health, root-cause analysis, and recommended remediation.
+
+### `GET /api/tasks/active`
+Returns all tasks currently in `QUEUED` or `RUNNING` status.
+
+### `POST /api/permissions/grant`
+Grants or extends authorization for a scope.
+* **Payload:** `{"scope": "filesystem.downloads", "tier": "SENSITIVE", "duration_seconds": 3600}`
+
+### `POST /api/permissions/revoke`
+Immediately revokes authorization for a scope.
+* **Payload:** `{"scope": "macos.screen_lock"}`
+
+### `POST /api/diagnostics/run`
+Triggers on-demand system diagnostic inspection and returns the full diagnostic report.

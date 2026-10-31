@@ -4,6 +4,35 @@ All notable milestones and architectural changes to Project Orion are documented
 
 ---
 
+### [2026-10-31] — Milestone 3.0: Self-Awareness & Capability Management System
+#### Added
+* **Centralized Capability Registry (`capability_manager.py`):** Cataloging all 20+ operations across 10 functional categories (`AVAILABLE`, `DEGRADED`, `UNAVAILABLE`, `NOT_IMPLEMENTED`, `PERMISSION_REQUIRED`, `CONFIGURATION_REQUIRED`, `DISABLED`).
+* **Permission Registry & Authorization Manager (`permission_manager.py`):** Explicit 3-tier security model (`ROUTINE`, `SENSITIVE`, `CRITICAL`), real-time authorization checks, scope expiration, and instant runtime revocation.
+* **Live System Health Monitor (`health_monitor.py`):** Lightweight, 5-second TTL cached probes for Ollama LLM, CoreAudio microphone, ElevenLabs/say TTS, SQLite memory, voice listener lock, and system resources.
+* **Self-Diagnostics & Introspection Engine (`diagnostic_engine.py`):** Answers conversational introspection queries, distinguishes `CONFIRMED_CAUSE` from `HYPOTHESIS`, redacts sensitive credentials, and provides the Master Self-Awareness Matrix.
+* **Persistent Task Lifecycle Observer (`task_state.py` & `task_orchestrator.py`):** Explicit states (`QUEUED` → `PLANNING` → `AWAITING_APPROVAL` → `RUNNING` → `VERIFYING` → `COMPLETED`, plus `BLOCKED`, `FAILED`, `CANCELLED`). Enforces independent on-disk verification and honest reporting of partial completion.
+* **Self-Correction & Bounded Recovery Manager (`recovery_manager.py`):** Bounded retries (max 2), safe fallback invocation, independent verification, and honest error disclosure.
+* **Capability Backlog Manager (`capability_backlog.py`):** Persistent tracking and frequency counting for user-requested unimplemented features.
+* **Holographic HUD Self-Awareness Panel (`orion_dashboard.py`):** Dedicated Panel 05 with category filter buttons, live capability cards, permission switches, and telemetry endpoints (`/api/self_awareness`, `/api/tasks/active`, `/api/permissions/grant`, `/api/permissions/revoke`, `/api/diagnostics/run`).
+* **Microphone Capture & Wake-Word Sensitivity Fix:** Tuned ambient trigger threshold from 0.015 to `max(0.005, amb * 1.6)` and added punctuation-immune wake-phrase detection (`"hello orion !!"`, `"yo orion"`, `"orion"`).
+* **Self-Awareness Acceptance Suite (`test_self_awareness.py`):** 14/14 mandatory acceptance criteria verified.
+
+---
+
+### [2026-10-31] — Milestone 2.0: Master Autonomous Personal AI (100% Phase Completion)
+#### Added
+* **Phase 11 (Unified System Integration):** Centralized atomic state bus at `~/.openjarvis/.state/` linking Voice Daemon, Telegram Remote Command Centre, and Tactical HUD.
+* **Phase 12 (Security Testing & Penetration Suite):** Automated security regression suite (`test_security_guardian.py`) passing 4/4 tests: FileVault/SIP/Touch ID posture audit, immutable JSONL audit logging, prompt injection defense, and biometric `verifySEP` Secure Enclave regex validation.
+* **Phase 13 (Self-Healing Watchdog Supervisor):** Daemon monitor (`orion_watchdog.py` + `com.openjarvis.watchdog.plist`) polling all 4 sub-services every 15 seconds, recovering crashed processes via `launchctl` with instant Telegram notification alerts.
+* **Phase 14 (Final Acceptance & Master E2E Suite):** Master end-to-end acceptance suite (`test_orion_e2e.py`) validating all 14 project phases (9/9 tests passed in 1.04s).
+* **Tactical Holographic HUD Dashboard (Phase 10):** Interactive cybernetic status display at `http://127.0.0.1:8420` streaming real-time hardware telemetry, security posture, and action dispatch.
+* **Daily Assistant & Reminders (Phase 9):** Dynamic focus schedule generator and Apple Reminders integration via AppleScript.
+* **Development Assistant (Phase 8):** Project Zenith manager resolving `/Users/mikey/Desktop/ZENITH` and launching targeted VS Code sessions.
+* **Persistent Memory Engine (Phase 7):** SQLite structured knowledge store (`orion_memory.db`) with resilient sandbox fallback.
+* **Autonomous Task Pipeline (Phase 6):** Multi-step task planner, step monitor, checkpoint queue (`task_queue.json`), and output verifier (`task_orchestrator.py`).
+
+---
+
 ### [2026-10-31] — Milestone 1.0: Autonomous Execution, Voice Resilience & GitHub Bridge
 #### Added
 * **Official Project Repository:** Initialized Git repository at `/Users/mikey/orion` on branch `main`.
