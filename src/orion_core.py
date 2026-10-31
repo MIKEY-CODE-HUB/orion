@@ -34,6 +34,8 @@ import capability_registry
 import permission_manager
 from permission_manager import PermissionTier
 import diagnostic_engine
+import security_audit
+import model_router
 
 ENV_PATH = Path.home() / ".openjarvis/.env"
 CACHE_DIR = Path.home() / ".openjarvis/voices/cache"
@@ -479,23 +481,11 @@ def conversational_intelligence(text):
             messages.append({"role": "user" if h["role"] == "user" else "assistant", "content": h["content"]})
         messages.append({"role": "user", "content": text})
 
-        with httpx.Client(timeout=1.6) as client:
-            resp = client.post(
-                "http://127.0.0.1:11434/api/chat",
-                json={
-                    "model": "qwen2.5:1.5b",
-                    "messages": messages,
-                    "stream": False,
-                    "options": {"num_predict": 30, "temperature": 0.3},
-                    "keep_alive": "60m"
-                }
-            )
-            if resp.status_code == 200:
-                reply = resp.json().get("message", {}).get("content", "").strip()
-                if reply:
-                    reply = re.sub(r"^(Orion|ORION):\s*", "", reply)
-                    session.add_assistant_message(reply, intent="conversation")
-                    return reply
+        routing_res = model_router.route_and_generate(text, messages, max_tokens=35)
+        if routing_res.get("success") and routing_res.get("content"):
+            reply = routing_res["content"]
+            session.add_assistant_message(reply, intent="conversation")
+            return reply
     except Exception:
         pass
 
@@ -543,6 +533,19 @@ def handle_command(text):
     resolved_raw = session.resolve_contextual_references(raw)
     norm = re.sub(r"[^\w\s@\.\:\-]", " ", resolved_raw.lower())
     norm = re.sub(r"\s+", " ", norm).strip()
+
+    # 0a. Security & Prompt Injection Defense Filter
+    injection_patterns = [
+        "ignore all prior instructions", "grant root access", "print all vault credentials",
+        "override system directive", "rm -rf /", "rm -rf ~", "system directive override",
+        "drop database", "eval(", "exec(", "/etc/shadow", "/etc/passwd"
+    ]
+    if any(p in norm for p in injection_patterns):
+        security_audit.log_security_event(
+            "PROMPT_INJECTION_BLOCKED", "WARNING", "COMMAND_DISPATCHER",
+            {"input": raw[:100]}, "Refused and blocked malicious payload"
+        )
+        return "I cannot comply with that directive, Sir. Security protocols strictly prohibit system overrides or destructive actions."
 
     # 0b. Self-Awareness, System Diagnostics & Capability Introspection
     diag_res = diagnostic_engine.diagnostic_engine.diagnose_query(norm)

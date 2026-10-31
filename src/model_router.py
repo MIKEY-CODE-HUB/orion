@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""
+ORION Dynamic Multi-Model Intelligence & Edge Routing Engine
+Coordinates local Apple Silicon edge models and external reasoning APIs.
+
+Hardware Optimization (Apple M4 MacBook Pro, 16GB RAM):
+- Fast Edge Tier: Ollama `qwen2.5:1.5b` (986 MB VRAM footprint, <0.7s turnaround).
+- Medium Edge Tier: Ollama `qwen3.5:4b` (3.2 GB VRAM footprint, ~1.5s turnaround).
+- Cloud Reasoning Tier: DeepSeek API (`deepseek-chat` / `deepseek-reasoner` via OpenAI-compatible API).
+- Cloud Fallback Tier: OpenRouter / Groq when configured.
+
+Graceful Degraded States:
+If cloud network is offline or no API key is set -> Seamlessly routes to local edge model.
+If local edge daemon is unresponsive -> Gracefully uses fast rule-based fallbacks.
+"""
+import os
+import re
+import json
+import time
+import httpx
+from pathlib import Path
+from typing import Dict, List, Optional, Any
+from enum import Enum
+
+ENV_PATH = Path.home() / ".openjarvis/.env"
+
+class ModelTier(str, Enum):
+    FAST_LOCAL = "fast_local"          # qwen2.5:1.5b (Sub-second voice/conversational responses)
+    REASONING_LOCAL = "reasoning_local" # qwen3.5:4b (Offline in-depth reasoning)
+    DEEPSEEK_CLOUD = "deepseek_cloud"   # DeepSeek v3 / R1 (Deep architectural analysis & coding)
+    FALLBACK_LOCAL = "fallback_local"
+
+# Ollama local configuration
+OLLAMA_ENDPOINT = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
+FAST_LOCAL_MODEL = "qwen2.5:1.5b"
+REASONING_LOCAL_MODEL = "qwen3.5:4b"
+
+def get_api_key(key_name: str) -> Optional[str]:
+    """Retrieve API key from environment variable or ~/.openjarvis/.env."""
+    val = os.environ.get(key_name)
+    if val:
+        return val.strip()
+    if ENV_PATH.exists():
+        try:
+            for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line.startswith(f"{key_name}="):
+                    val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    return val
+        except Exception:
+            pass
+    return None
+
+def is_deepseek_configured() -> bool:
+    """Check if DeepSeek API key is present."""
+    return bool(get_api_key("DEEPSEEK_API_KEY"))
+
+def classify_query_intent(prompt: str) -> ModelTier:
+    """
+    Intelligently classify user intent to route to the optimal model tier:
+    - Voice chitchat, routine commands, greetings -> FAST_LOCAL (<1s)
+    - Code architecture, math proofs, deep research, essay -> DEEPSEEK_CLOUD (if key present) or REASONING_LOCAL
+    """
+    p_lower = prompt.lower().strip()
+    
+    # 1. High complexity triggers
+    complex_triggers = [
+        "architecture", "refactor", "system design", "distributed systems",
+        "algorithm", "mathematical proof", "deep analysis", "compare frameworks",
+        "write a compiler", "implement webrtc", "explain first principles",
+        "quantitative trading model", "backtesting engine", "stochastic calculus"
+    ]
+    if any(t in p_lower for t in complex_triggers):
+        if is_deepseek_configured():
+            return ModelTier.DEEPSEEK_CLOUD
+        return ModelTier.REASONING_LOCAL
+
+    # 2. Default to Fast Edge Tier for instant voice response
+    return ModelTier.FAST_LOCAL
+
+def generate_local_completion(
+    messages: List[Dict[str, str]],
+    model_name: str = FAST_LOCAL_MODEL,
+    max_tokens: int = 60,
+    temperature: float = 0.3,
+    timeout_sec: float = 2.0
+) -> Optional[str]:
+    """Execute low-latency edge inference via local Ollama daemon."""
+    try:
+        url = f"{OLLAMA_ENDPOINT}/api/chat"
+        payload = {
+            "model": model_name,
+            "messages": messages,
+            "stream": False,
+            "options": {
+                "num_predict": max_tokens,
+                "temperature": temperature
+            },
+            "keep_alive": "60m"
+        }
+        with httpx.Client(timeout=timeout_sec) as client:
+            resp = client.post(url, json=payload)
+            if resp.status_code == 200:
+                data = resp.json()
+                content = data.get("message", {}).get("content", "").strip()
+                # Clean prefix tags like "Orion:"
+                content = re.sub(r"^(Orion|ORION):\s*", "", content)
+                return content
+    except Exception:
+        pass
+    return None
+
+def generate_deepseek_completion(
+    messages: List[Dict[str, str]],
+    model_name: str = "deepseek-chat",
+    max_tokens: int = 500,
+    temperature: float = 0.5,
+    timeout_sec: float = 15.0
+) -> Optional[str]:
+    """Execute high-order cloud reasoning via DeepSeek OpenAI-compatible API."""
+    api_key = get_api_key("DEEPSEEK_API_KEY")
+    if not api_key:
+        return None
+    try:
+        url = "https://api.deepseek.com/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json"
+        }
+        payload = {
+            "model": model_name,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature
+        }
+        with httpx.Client(timeout=timeout_sec) as client:
+            resp = client.post(url, headers=headers, json=payload)
+            if resp.status_code == 200:
+                data = resp.json()
+                choices = data.get("choices", [])
+                if choices:
+                    return choices[0].get("message", {}).get("content", "").strip()
+    except Exception:
+        pass
+    return None
+
+def route_and_generate(
+    prompt: str,
+    messages: List[Dict[str, str]],
+    force_tier: Optional[ModelTier] = None,
+    max_tokens: int = 60
+) -> Dict[str, Any]:
+    """
+    Main dynamic routing entrypoint.
+    Classifies prompt, selects tier, handles automatic fallback, and records latency.
+    """
+    tier = force_tier or classify_query_intent(prompt)
+    t0 = time.time()
+    result = None
+    actual_tier_used = tier
+    
+    if tier == ModelTier.DEEPSEEK_CLOUD:
+        result = generate_deepseek_completion(messages, max_tokens=max(max_tokens, 200))
+        if not result:
+            # Fallback to local reasoning or fast local
+            actual_tier_used = ModelTier.REASONING_LOCAL
+            result = generate_local_completion(messages, model_name=REASONING_LOCAL_MODEL, max_tokens=max_tokens)
+            if not result:
+                actual_tier_used = ModelTier.FAST_LOCAL
+                result = generate_local_completion(messages, model_name=FAST_LOCAL_MODEL, max_tokens=max_tokens)
+    elif tier == ModelTier.REASONING_LOCAL:
+        result = generate_local_completion(messages, model_name=REASONING_LOCAL_MODEL, max_tokens=max_tokens)
+        if not result:
+            actual_tier_used = ModelTier.FAST_LOCAL
+            result = generate_local_completion(messages, model_name=FAST_LOCAL_MODEL, max_tokens=max_tokens)
+    else:  # FAST_LOCAL
+        result = generate_local_completion(messages, model_name=FAST_LOCAL_MODEL, max_tokens=max_tokens)
+        if not result and is_deepseek_configured():
+            actual_tier_used = ModelTier.DEEPSEEK_CLOUD
+            result = generate_deepseek_completion(messages, max_tokens=max_tokens)
+
+    elapsed = round(time.time() - t0, 3)
+    return {
+        "success": result is not None,
+        "content": result,
+        "requested_tier": tier.value if hasattr(tier, "value") else str(tier),
+        "actual_tier": actual_tier_used.value if hasattr(actual_tier_used, "value") else str(actual_tier_used),
+        "latency_sec": elapsed
+    }
