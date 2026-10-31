@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from datetime import datetime
 from contextlib import contextmanager
+from typing import Any
 
 DEFAULT_DB_PATH = Path.home() / ".openjarvis/.state/orion_memory.db"
 _ACTIVE_DB_PATH = None
@@ -273,6 +274,32 @@ def list_registered_projects():
         return [dict(r) for r in cursor.fetchall()]
 
 list_projects = list_registered_projects
+
+# --- Activity Logging APIs ---
+def log_activity(action: str, details: Any = None):
+    """Log an operational activity or model inference event into SQLite memory."""
+    init_memory_db()
+    now = datetime.now().isoformat()
+    det_str = json.dumps(details) if isinstance(details, (dict, list)) else (str(details) if details is not None else "")
+    try:
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("INSERT INTO activity_log (timestamp, action, details) VALUES (?, ?, ?)", (now, action, det_str))
+            conn.commit()
+    except Exception:
+        pass
+
+def get_recent_activity(limit: int = 10):
+    """Retrieve recent activity log entries from SQLite memory."""
+    init_memory_db()
+    try:
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM activity_log ORDER BY id DESC LIMIT ?", (limit,))
+            rows = cursor.fetchall()
+            return [dict(r) for r in rows]
+    except Exception:
+        return []
 
 # Safely initialize database schema
 try:

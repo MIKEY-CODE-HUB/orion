@@ -75,5 +75,33 @@ class TestPhase4ModelRouting(unittest.TestCase):
         self.assertIsInstance(configured, bool)
         print(f"[PHASE 4 - TEST 04 PASS] DeepSeek readiness detected: {configured}.")
 
+    def test_05_verbal_cue_announcements(self):
+        """Verify verbal cues trigger for high-order cloud reasoning operations."""
+        cloud_cue = model_router.get_routing_announcement(ModelTier.DEEPSEEK_CLOUD)
+        self.assertEqual(cloud_cue, "Engaging deep reasoning, Sir...")
+
+        reasoner_cue = model_router.get_routing_announcement(ModelTier.DEEPSEEK_REASONER)
+        self.assertEqual(reasoner_cue, "Engaging deep reasoning, Sir...")
+
+        local_reason_cue = model_router.get_routing_announcement(ModelTier.REASONING_LOCAL)
+        self.assertEqual(local_reason_cue, "Analyzing systems context, Sir...")
+
+        fast_cue = model_router.get_routing_announcement(ModelTier.FAST_LOCAL)
+        self.assertIsNone(fast_cue)
+        print("[PHASE 4 - TEST 05 PASS] Verbal cue announcement hooks verified.")
+
+    def test_06_activity_log_telemetry(self):
+        """Verify model routing logs structured telemetry into SQLite activity_log."""
+        import persistent_memory
+        messages = [{"role": "user", "content": "Sample telemetry query"}]
+        res = model_router.route_and_generate("Sample telemetry query", messages, max_tokens=10)
+        
+        recent = persistent_memory.get_recent_activity(limit=5)
+        self.assertTrue(len(recent) > 0)
+        latest = recent[0]
+        self.assertEqual(latest["action"], "MODEL_INFERENCE")
+        self.assertIn("latency_sec", latest["details"])
+        print(f"[PHASE 4 - TEST 06 PASS] Model telemetry recorded in SQLite activity_log: {latest['action']}.")
+
 if __name__ == "__main__":
     unittest.main()

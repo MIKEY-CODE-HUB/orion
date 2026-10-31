@@ -22,18 +22,33 @@ from pathlib import Path
 from typing import Dict, List, Optional, Any
 from enum import Enum
 
+try:
+    import persistent_memory
+except ImportError:
+    persistent_memory = None
+
 ENV_PATH = Path.home() / ".openjarvis/.env"
 
 class ModelTier(str, Enum):
-    FAST_LOCAL = "fast_local"          # qwen2.5:1.5b (Sub-second voice/conversational responses)
-    REASONING_LOCAL = "reasoning_local" # qwen3.5:4b (Offline in-depth reasoning)
-    DEEPSEEK_CLOUD = "deepseek_cloud"   # DeepSeek v3 / R1 (Deep architectural analysis & coding)
+    FAST_LOCAL = "fast_local"                # qwen2.5:1.5b (Sub-second voice/conversational responses)
+    REASONING_LOCAL = "reasoning_local"       # qwen3.5:4b (Offline in-depth reasoning)
+    DEEPSEEK_CLOUD = "deepseek_cloud"         # DeepSeek v3 / general cloud reasoning
+    DEEPSEEK_REASONER = "deepseek_reasoner"   # DeepSeek R1 (Deep architectural analysis & math proofs)
+    DEEPSEEK_CHAT = "deepseek_chat"           # DeepSeek v3 chat alias
     FALLBACK_LOCAL = "fallback_local"
 
 # Ollama local configuration
 OLLAMA_ENDPOINT = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
 FAST_LOCAL_MODEL = "qwen2.5:1.5b"
 REASONING_LOCAL_MODEL = "qwen3.5:4b"
+
+def get_routing_announcement(tier: ModelTier) -> Optional[str]:
+    """Provide verbal cue before higher-latency reasoning operations."""
+    if tier in [ModelTier.DEEPSEEK_CLOUD, ModelTier.DEEPSEEK_REASONER, ModelTier.DEEPSEEK_CHAT]:
+        return "Engaging deep reasoning, Sir..."
+    elif tier == ModelTier.REASONING_LOCAL:
+        return "Analyzing systems context, Sir..."
+    return None
 
 def get_api_key(key_name: str) -> Optional[str]:
     """Retrieve API key from environment variable or ~/.openjarvis/.env."""
@@ -139,7 +154,14 @@ def generate_deepseek_completion(
                 data = resp.json()
                 choices = data.get("choices", [])
                 if choices:
-                    return choices[0].get("message", {}).get("content", "").strip()
+                    msg = choices[0].get("message", {})
+                    # For deepseek-reasoner, both reasoning_content and content may exist
+                    content = msg.get("content", "")
+                    reasoning = msg.get("reasoning_content", "")
+                    if content and content.strip():
+                        return content.strip()
+                    elif reasoning and reasoning.strip():
+                        return reasoning.strip()
     except Exception:
         pass
     return None
@@ -159,8 +181,12 @@ def route_and_generate(
     result = None
     actual_tier_used = tier
     
-    if tier == ModelTier.DEEPSEEK_CLOUD:
-        result = generate_deepseek_completion(messages, max_tokens=max(max_tokens, 200))
+    if tier in [ModelTier.DEEPSEEK_CLOUD, ModelTier.DEEPSEEK_REASONER, ModelTier.DEEPSEEK_CHAT]:
+        model_target = "deepseek-reasoner" if tier == ModelTier.DEEPSEEK_REASONER else "deepseek-chat"
+        result = generate_deepseek_completion(messages, model_name=model_target, max_tokens=max(max_tokens, 200))
+        if not result and model_target == "deepseek-reasoner":
+            # Fallback to deepseek-chat
+            result = generate_deepseek_completion(messages, model_name="deepseek-chat", max_tokens=max(max_tokens, 200))
         if not result:
             # Fallback to local reasoning or fast local
             actual_tier_used = ModelTier.REASONING_LOCAL
@@ -180,6 +206,20 @@ def route_and_generate(
             result = generate_deepseek_completion(messages, max_tokens=max_tokens)
 
     elapsed = round(time.time() - t0, 3)
+
+    # Telemetry logging into SQLite persistent memory
+    if persistent_memory:
+        try:
+            persistent_memory.log_activity("MODEL_INFERENCE", {
+                "prompt": prompt[:100],
+                "requested_tier": tier.value if hasattr(tier, "value") else str(tier),
+                "actual_tier": actual_tier_used.value if hasattr(actual_tier_used, "value") else str(actual_tier_used),
+                "latency_sec": elapsed,
+                "success": result is not None
+            })
+        except Exception:
+            pass
+
     return {
         "success": result is not None,
         "content": result,
