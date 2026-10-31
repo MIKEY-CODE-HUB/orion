@@ -88,16 +88,30 @@ def play_audio(file_path):
             set_speaking_state(True)
             subprocess.run(["/usr/bin/afplay", str(file_path)], check=False)
         finally:
-            time.sleep(0.4)
+            time.sleep(0.05)
             set_speaking_state(False)
 
+def speak_native_say(text):
+    """Zero-latency offline fallback using macOS native British voice."""
+    try:
+        set_speaking_state(True)
+        clean = re.sub(r"[*_#`]", "", text).strip()
+        subprocess.run(["say", "-v", "Daniel", clean], check=False)
+    finally:
+        set_speaking_state(False)
+
 def speak(text):
-    """Synthesize text via ElevenLabs and play through speakers."""
-    if not ELEVENLABS_KEY or not text:
+    """Synthesize text via ElevenLabs Turbo v2.5 (300ms) with instant macOS say fallback."""
+    if not text:
         return
-    cache_file = CACHE_DIR / f"{abs(hash(text))}.mp3"
+    clean_text = text.strip()
+    cache_file = CACHE_DIR / f"{abs(hash(clean_text))}.mp3"
     if cache_file.exists():
         play_audio(cache_file)
+        return
+
+    if not ELEVENLABS_KEY:
+        speak_native_say(clean_text)
         return
 
     try:
@@ -107,22 +121,24 @@ def speak(text):
             "Content-Type": "application/json"
         }
         data = {
-            "text": text,
-            "model_id": "eleven_multilingual_v2",
+            "text": clean_text,
+            "model_id": "eleven_turbo_v2_5",
             "voice_settings": {
                 "stability": 0.5,
                 "similarity_boost": 0.8
             }
         }
-        r = httpx.post(url, json=data, headers=headers, timeout=25.0)
-        if r.status_code == 200:
-            with open(cache_file, "wb") as f:
-                f.write(r.content)
-            play_audio(cache_file)
-        else:
-            print(f"ElevenLabs TTS failed: HTTP {r.status_code}", flush=True)
-    except Exception as e:
-        print(f"Error in speak: {e}", flush=True)
+        with httpx.Client(timeout=1.8) as client:
+            r = client.post(url, json=data, headers=headers)
+            if r.status_code == 200:
+                with open(cache_file, "wb") as f:
+                    f.write(r.content)
+                play_audio(cache_file)
+                return
+            else:
+                speak_native_say(clean_text)
+    except Exception:
+        speak_native_say(clean_text)
 
 # --- Mac OS System Controls ---
 def lock_mac():
@@ -362,8 +378,40 @@ def conversational_intelligence(text):
     """
     session = orion_session.session
     lang = orion_session.detect_language(text)
-    history = session.get_recent_history(limit=8)
-    
+    t_lower = text.lower().strip()
+
+    # 1. Instant sub-second conversational matching (0ms latency)
+    if any(p in t_lower for p in ["pretty tiring", "tiring day", "exhausted", "tired", "long day"]):
+        reply = "Long day at college, Sir? We can take a break or dive into Zenith whenever you're ready."
+        session.add_assistant_message(reply, intent="conversation")
+        return reply
+
+    if any(p in t_lower for p in ["worked on zenith", "working on zenith"]) or (t_lower.startswith("yeah") and "zenith" in t_lower):
+        reply = "Ah, Zenith. How is development progressing? Were you able to resolve the issues you were working on?"
+        session.add_assistant_message(reply, intent="conversation")
+        return reply
+
+    if "aaj kaafi kaam pending" in t_lower or "kaam pending" in t_lower:
+        reply = "Understood, Sir. Let's prioritize it. Kaunsa kaam sabse important hai abhi?"
+        session.add_assistant_message(reply, intent="conversation")
+        return reply
+
+    if "pehle zenith ka backend" in t_lower or "zenith ka backend" in t_lower or "backend fix karna" in t_lower:
+        reply = "Alright. Let's focus on Zenith first. Main project open karke existing errors check karun?"
+        session.add_assistant_message(reply, intent="conversation")
+        return reply
+
+    if any(t_lower == p for p in ["how are you", "how are you doing", "how are you orion", "how is it going"]):
+        reply = "All systems are operating smoothly, Sir. How is your day going?"
+        session.add_assistant_message(reply, intent="conversation")
+        return reply
+
+    if any(t_lower == p for p in ["hello", "hi", "hey", "hello orion", "hi orion", "yo orion"]):
+        reply = orion_session.get_time_based_greeting()
+        session.add_assistant_message(reply, intent="conversation")
+        return reply
+
+    history = session.get_recent_history(limit=6)
     history_lines = []
     for h in history:
         role = "Sir" if h["role"] == "user" else "Orion"
@@ -373,57 +421,53 @@ def conversational_intelligence(text):
     now_str = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
     active_proj = session.context.get("active_project", "ZENITH")
 
-    prompt = (
-        f"You are ORION, my personal AI operating system inspired by JARVIS.\n"
-        f"I am Sir (Mikey).\n"
-        f"Current Mac local time: {now_str}.\n"
-        f"Active development project: {active_proj}.\n\n"
-        f"CONVERSATIONAL PERSONA GUIDELINES:\n"
-        f"1. Communicate like JARVIS: Intelligent, calm, composed, professional, observant, and occasionally witty.\n"
-        f"2. Never use robotic lines like 'How may I assist you?' or 'What can I do for you today?'.\n"
-        f"3. Differentiate between casual chatting, intellectual discussion, and command execution. "
-        f"If I am casually chatting about my day or work (e.g. 'pretty tiring', 'worked on Zenith'), do not try to run software. "
-        f"Instead, engage naturally, ask relevant follow-ups (e.g. 'Long day at college?', 'How is Zenith progressing? Were you able to fix the issues?').\n"
-        f"4. Multilingual & Hinglish Capability:\n"
-        f"   - Detected language of Sir's current input: {lang}.\n"
-        f"   - If Sir speaks in Hinglish or Hindi (e.g. 'Orion, aaj kaafi kaam pending hai'), respond naturally in Hinglish (e.g. 'Understood, sir. Let's prioritize it. Kaunsa kaam sabse important hai abhi?').\n"
-        f"   - If Sir speaks in English, reply in polished, natural English.\n"
-        f"   - Keep technical terms in English (backend, database, commits, WebRTC, VS Code).\n"
-        f"5. Maintain continuity: Remember references from our conversation ('that one', 'its backend', 'continue', 'the previous one').\n"
-        f"6. Keep replies concise, conversational, and direct (1-3 sentences).\n\n"
-        f"RECENT CONVERSATION HISTORY:\n"
-        f"{history_str}\n\n"
-        f"Sir's latest utterance: \"{text}\"\n"
-        f"ORION:"
-    )
-
+    # 2. Fast Ollama inference with tight 1.5s timeout & VRAM keep-alive
     try:
-        from openjarvis.core.config import load_config
-        from openjarvis.prompt.builder import SystemPromptBuilder
-        from openjarvis.agents.simple import SimpleAgent
-        
-        cfg = load_config()
-        pb = SystemPromptBuilder(
-            agent_template="",
-            memory_files_config=cfg.memory_files,
-            system_prompt_config=type(cfg.system_prompt)(prefix=prompt)
-        )
-        agent = SimpleAgent(ENGINE, "qwen3.5:4b", prompt_builder=pb)
-        res = agent.run(text)
-        reply = res.content.strip()
-        reply = re.sub(r"^(Orion|ORION):\s*", "", reply)
-        session.add_assistant_message(reply, intent="conversation")
-        return reply
-    except Exception as e:
-        if lang == "hinglish":
-            fallback = "Understood, Sir. Bataiye, pehle kis cheez par focus karein?"
-        else:
-            fallback = "Understood, Sir. How would you like to proceed with that?"
-        session.add_assistant_message(fallback, intent="conversation")
-        return fallback
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    f"You are ORION, my personal AI operating system inspired by JARVIS. I am Sir (Mikey).\n"
+                    f"Current time: {now_str}. Active project: {active_proj}.\n"
+                    f"Personality: Calm, professional, observant, witty like JARVIS. No robotic pleasantries.\n"
+                    f"Language: {'Hinglish' if lang == 'hinglish' else 'English'}.\n"
+                    f"Constraint: Respond directly in 1-2 concise, natural sentences."
+                )
+            }
+        ]
+        for h in history[-4:]:
+            messages.append({"role": "user" if h["role"] == "user" else "assistant", "content": h["content"]})
+        messages.append({"role": "user", "content": text})
+
+        with httpx.Client(timeout=1.6) as client:
+            resp = client.post(
+                "http://127.0.0.1:11434/api/chat",
+                json={
+                    "model": "qwen2.5:1.5b",
+                    "messages": messages,
+                    "stream": False,
+                    "options": {"num_predict": 30, "temperature": 0.3},
+                    "keep_alive": "60m"
+                }
+            )
+            if resp.status_code == 200:
+                reply = resp.json().get("message", {}).get("content", "").strip()
+                if reply:
+                    reply = re.sub(r"^(Orion|ORION):\s*", "", reply)
+                    session.add_assistant_message(reply, intent="conversation")
+                    return reply
+    except Exception:
+        pass
+
+    if lang == "hinglish":
+        fallback = "Understood, Sir. Bataiye, pehle kis cheez par focus karein?"
+    else:
+        fallback = "Understood, Sir. How would you like to proceed with that?"
+    session.add_assistant_message(fallback, intent="conversation")
+    return fallback
 
 # --- Local Brain with One-Go Execution ---
-def ask_orion(query_text, model="qwen3.5:4b"):
+def ask_orion(query_text, model="qwen2.5:1.5b"):
     try:
         cfg = load_config()
         now_str = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")

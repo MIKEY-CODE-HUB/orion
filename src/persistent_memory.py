@@ -16,12 +16,20 @@ def get_db_path():
     p = Path(path_str)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
+        if p.exists() and not os.access(str(p), os.W_OK):
+            raise PermissionError(f"Database file {p} is read-only")
+        if not p.exists() and not os.access(str(p.parent), os.W_OK):
+            raise PermissionError(f"Directory {p.parent} is read-only")
         test_conn = sqlite3.connect(str(p), timeout=5.0)
         test_conn.execute("CREATE TABLE IF NOT EXISTS _orion_probe (id INT)")
+        test_conn.execute("INSERT INTO _orion_probe VALUES (1)")
+        test_conn.execute("DELETE FROM _orion_probe WHERE id=1")
+        test_conn.commit()
         test_conn.close()
         _ACTIVE_DB_PATH = p
     except Exception:
-        _ACTIVE_DB_PATH = Path("/tmp/orion_memory_fallback.db")
+        fallback = Path("/tmp/orion_memory_fallback.db")
+        _ACTIVE_DB_PATH = fallback
     return _ACTIVE_DB_PATH
 
 @contextmanager

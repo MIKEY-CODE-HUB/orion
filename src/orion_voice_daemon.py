@@ -34,16 +34,16 @@ import orion_session
 lock = ensure_single_instance("voice_daemon")
 
 SAMPLE_RATE = 16000
-CHUNK_DURATION = 0.4  # seconds
+CHUNK_DURATION = 0.1  # 100ms chunks for rapid 1-2s conversational responsiveness
 CHUNK_SIZE = int(SAMPLE_RATE * CHUNK_DURATION)
 
 recognizer = sr.Recognizer()
 
 print("=" * 65, flush=True)
 print(f"  ORION AUTONOMOUS VOICE SYSTEM ONLINE (PID: {os.getpid()})", flush=True)
-print("  Wake Phrases: 'Hello Orion', 'Yo Orion'", flush=True)
+print("  Wake Phrases: 'Hello Orion', 'Yo Orion', 'Hey Orion', 'Orion'", flush=True)
 print("  Standby Phrases: 'We're done for now', 'Be quiet', 'Go to standby'", flush=True)
-print("  Mode: Continuous Conversational State Machine", flush=True)
+print("  Mode: Ultra-Low Latency Continuous Conversational Listener", flush=True)
 print("=" * 65, flush=True)
 
 def transcribe_pcm(pcm_bytes):
@@ -70,7 +70,7 @@ def calibrate_ambient_noise(stream):
     """Calibrate dynamic acoustic room threshold."""
     print("Calibrating ambient acoustics...", flush=True)
     samples = []
-    for _ in range(4):
+    for _ in range(8):
         data, _ = stream.read(CHUNK_SIZE)
         samples.append(np.sqrt(np.mean(data**2)))
     amb = float(np.mean(samples))
@@ -86,6 +86,7 @@ def interrupt_speech_if_needed():
     """Interrupt Orion TTS playback if user speaks while audio is playing."""
     try:
         subprocess.run(["pkill", "-f", "afplay"], check=False)
+        subprocess.run(["pkill", "-f", "say"], check=False)
         orion_core.set_speaking_state(False)
     except Exception:
         pass
@@ -98,9 +99,9 @@ def main_loop():
     
     with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=CHUNK_SIZE) as stream:
         speech_thresh = calibrate_ambient_noise(stream)
-        pre_buffer = deque(maxlen=3)  # Store ~1.2s pre-speech ring buffer
+        pre_buffer = deque(maxlen=4)  # ~400ms pre-speech buffer
         
-        print("\n[ORION STATE: STANDBY] Listening for 'Hello Orion' or 'Yo Orion'...", flush=True)
+        print("\n[ORION STATE: STANDBY] Listening for 'Hello Orion', 'Yo Orion', or 'Orion'...", flush=True)
 
         while True:
             try:
@@ -114,7 +115,7 @@ def main_loop():
                         interrupt_speech_if_needed()
                         pre_buffer.clear()
                     else:
-                        time.sleep(0.1)
+                        time.sleep(0.05)
                         pre_buffer.clear()
                         continue
 
@@ -126,8 +127,9 @@ def main_loop():
                     # Speech began: collect utterance chunks
                     utterance = list(pre_buffer) + [chunk]
                     silent_chunks = 0
-                    max_chunks = 18  # ~7.2 seconds max utterance
+                    max_chunks = 70  # ~7.0 seconds max utterance
 
+                    # Fast 300ms silence gap detection (3 chunks * 100ms)
                     while silent_chunks < 3 and len(utterance) < max_chunks:
                         if orion_core.is_orion_speaking():
                             utterance = []
