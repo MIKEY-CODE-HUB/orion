@@ -52,7 +52,18 @@
 
 ---
 
-## 5. Voice Turnaround Latency & Response Speed Optimization
+## 6. Voice Standby & Keyboard Hotkey Acceptance Suite (`test_voice_hotkey.py`)
+**Test Date:** 2026-10-31  
+**Runner:** Python 3.13 / `unittest`  
+**Status:** `ALL 5/5 ACCEPTANCE TESTS PASSED` in 0.042s
+
+| Test Case | Description | Result |
+|---|---|---|
+| `test_01_speech_normalization` | Contractions ("we're done", "i'm done", "that's all") normalized to standard forms | **PASS** |
+| `test_02_standby_command_recognition` | 21 distinct standby & sign-off voice directives verified (English + Hinglish) | **PASS** |
+| `test_03_wake_phrase_recognition` | Wake directives ("hello orion", "sign on", "wake up") correctly detected | **PASS** |
+| `test_04_hotkey_toggle_state_machine` | `Tab + O` hotkey cycles between `STANDBY` and `ACTIVE_CONVERSATION` | **PASS** |
+| `test_05_interrupt_speech` | Audio playback process interruption executed cleanly | **PASS** |
 **Optimization Date:** 2026-10-31  
 **Target:** Response strictly delivered within 1 to 2 seconds from end-of-speech.
 

@@ -4,6 +4,16 @@ All notable milestones and architectural changes to Project Orion are documented
 
 ---
 
+### [2026-10-31] — Milestone 3.2: Keyboard Hotkey (Tab + O), CLI Controller & Voice Sign-Off
+#### Added
+* **Global Keyboard Hotkey (`Tab + O`) Controller (`orion_hotkey.py`):** Asynchronous macOS event polling via CoreGraphics `CGEventSourceKeyState` (keys 48 and 31). Instantly toggles ORION between Sign On (`ACTIVE_CONVERSATION`) and Sign Off (`STANDBY`) anywhere on macOS with debounce protection.
+* **Master CLI Control Binary (`/Users/mikey/.local/bin/orion`):** Terminal commands `orion sign on`, `orion sign off`, `orion toggle`, and `orion status` for instant lifecycle control.
+* **Comprehensive Voice Sign-Off & Standby Engine (`orion_session.py`):** Replaced strict pattern matches with normalized speech recognition expanding contractions (`we're done` -> `we are done`). Added full vocabulary: `"we're done"`, `"sign off"`, `"shut down"`, `"stand down"`, `"go to sleep"`, `"good night"`, `"bye orion"`, and Hinglish `"bas aaj ke liye itna hi"`.
+* **Instant Speech Interruption (`orion_core.interrupt_speech`):** Immediate termination of ongoing audio synthesis (`afplay` / `say`) whenever a sign-off or hotkey toggle is triggered.
+* **Deterministic MD5 Audio Caching:** Upgraded audio cache hashing from randomized process-dependent `hash()` to deterministic MD5 digests, ensuring instant playback (<10ms) across process restarts.
+
+---
+
 ### [2026-10-31] — Milestone 3.1: Ultra-Low Latency Conversational Turnaround (1-2s Target)
 #### Optimized
 * **Speech Endpointing Silence Gap (1.2s -> 0.3s):** Re-engineered audio chunk sampling from 400ms down to 100ms (`CHUNK_DURATION = 0.1`) with a 3-chunk silence boundary (`300ms`), capturing natural conversational pauses without awkward lag.
