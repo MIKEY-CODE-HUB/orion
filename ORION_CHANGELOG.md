@@ -4,6 +4,39 @@ All notable milestones and architectural changes to Project Orion are documented
 
 ---
 
+### [2026-10-31] — Milestone 4.0: Master Specification Upgrades, Decoupled Architecture, Multi-Model Router, Antigravity Bridge & Socratic Pedagogy
+#### Added & Fixed
+* **Telegram Bot Alert Throttling & 'It's Me' Identity Affirmation:**
+  * Terminated stale background process causing 16s watchdog alert spam.
+  * Added 30-minute quiet cooldown (`ALERT_COOLDOWN = 1800`) and `MAX_CONSECUTIVE_NOTIFICATIONS = 1` in `orion_watchdog.py`.
+  * Added natural language affirmation parser in `telegram_bot.py` for *"it's me"*, *"its me"*, *"it was me"*, *"yes it's me"*, *"i did it"*, *"im here"*, and *"haan main hi tha"*, instantly writing `CONFIRMED_BY_OWNER`, silencing all warnings, and standing down.
+* **Core Decoupling & Project Independence (Phase 1):**
+  * Removed all hardcoded Project Zenith references from core dispatchers, session defaults, capability registers, and orchestrator.
+  * Implemented dynamic multi-project management via SQLite in `persistent_memory.py` and `project_manager.py` (`ZENITH`, `ORION`, `PODSELF`, `MANGAFLOW`, `PORTFOLIO`).
+  * Upgraded `capability_registry.inspect_project` to dynamically inspect any registered codebase (manifests, branches, git commits).
+* **Private Owner Profile & Structured Personal Memory (Phase 2):**
+  * Seeded complete Master Specification Part 2 personal context into SQLite: DOB (26 April 2004), Newton School of Technology (NST), B.Tech CSE & AI, SDE/Quant goals (25+ LPA, JPMorgan), INTJ-T profile, and polymath ambitions.
+  * Implemented token-efficient system prompt injection (`get_system_prompt_context()`) providing silent context without repeating canned phrases.
+* **Dynamic Multi-Model Edge & Cloud Reasoning Router (Phase 3):**
+  * Created `model_router.py` tailored for the Apple Silicon M4 with 16GB RAM:
+    * Fast Edge Tier: `qwen2.5:1.5b` (986 MB VRAM footprint) responding in **0.14s – 0.69s** for sub-second voice chitchat and commands.
+    * Local Reasoning Tier: `qwen3.5:4b` (3.2 GB VRAM footprint) for offline in-depth reasoning.
+    * Cloud Reasoning Tier: DeepSeek API (`deepseek-chat` / `deepseek-reasoner` via OpenAI-compatible endpoint).
+  * Hardened prompt injection defense in `orion_core.py`, immediately intercepting malicious shell payloads (`rm -rf`, `grant root access`) before LLM or session history poisoning.
+* **Antigravity CLI Delegation Bridge (Phase 4):**
+  * Implemented `antigravity_bridge.py` linking directly to `/Users/mikey/.local/bin/agy` for autonomous software engineering tasks (scaffolding, refactoring, test suites).
+  * Wired non-interactive execution with `--print`, `--print-timeout`, and workspace targeting (`--add-dir`).
+* **Real-Time Web Research & Source Citations (Phase 4):**
+  * Created `web_researcher.py` delivering live DuckDuckGo web search with direct target URL decoding.
+  * Autonomous compilation of cited research dossiers saved to Desktop/Documents with disk verification.
+* **Socratic Sparring & Adaptive Pedagogy Engine (Phase 5):**
+  * Implemented `sparring_engine.py` with Socratic reasoning pipeline that challenges weak assumptions and presents counter-perspectives from First Principles.
+  * Implemented Universal Learning Engine strictly adhering to Sir's **WHAT -> WHY -> INTUITION** hierarchical framework.
+* **Master Acceptance Sign-Off (Phase 6):**
+  * 55/55 unit and integration tests passing (100% success rate across all 9 suites in 20.7s).
+
+---
+
 ### [2026-10-31] — Milestone 3.2: Keyboard Hotkey (Tab + O), CLI Controller & Voice Sign-Off
 #### Added
 * **Global Keyboard Hotkey (`Tab + O`) Controller (`orion_hotkey.py`):** Asynchronous macOS event polling via CoreGraphics `CGEventSourceKeyState` (keys 48 and 31). Instantly toggles ORION between Sign On (`ACTIVE_CONVERSATION`) and Sign Off (`STANDBY`) anywhere on macOS with debounce protection.

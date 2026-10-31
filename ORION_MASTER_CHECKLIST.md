@@ -150,3 +150,15 @@
 - [x] **15.7 Capability Backlog System (`capability_backlog.py`)** — `VERIFIED` (Persistent tracking for requested unimplemented features)
 - [x] **15.8 Holographic HUD Self-Awareness Panel (`orion_dashboard.py`)** — `VERIFIED` (Panel 05 with live category matrix, health telemetry, and permission switches)
 - [x] **15.9 Acceptance Test Suite (`test_self_awareness.py`)** — `VERIFIED` (14/14 mandatory acceptance tests passed in 0.92s)
+
+---
+
+## Phase 16: Master Specification Upgrade & Intelligence Systems
+- [x] **16.1 Telegram Watchdog Alert Throttling & 'It's Me' Affirmation** — `VERIFIED` (Killed stale process, 30m quiet cooldown, NLP recognition for "it's me", "it was me", "i did it")
+- [x] **16.2 Core Decoupling & Multi-Project Independence** — `VERIFIED` (SQLite project registry, generic workspace inspector, zero hardcoding of Zenith)
+- [x] **16.3 Private Owner Profile & Structured Memory Store** — `VERIFIED` (Identity, Career, SDE/Quant goals, INTJ profile, token-efficient injection)
+- [x] **16.4 Multi-Model Dynamic Edge & Cloud Reasoning Router (`model_router.py`)** — `VERIFIED` (Fast Edge 0.14s latency, M4 16GB RAM budget, DeepSeek cloud readiness)
+- [x] **16.5 Antigravity CLI Delegation Bridge (`antigravity_bridge.py`)** — `VERIFIED` (`/Users/mikey/.local/bin/agy` integration with non-interactive execution)
+- [x] **16.6 Real-Time Web Research & Source Citations (`web_researcher.py`)** — `VERIFIED` (Live web extraction, direct URLs, disk verification)
+- [x] **16.7 Socratic Intellectual Sparring & Adaptive Pedagogy (`sparring_engine.py`)** — `VERIFIED` (Assumption challenging, WHAT -> WHY -> INTUITION framework)
+- [x] **16.8 Master Regression Suite Passing** — `VERIFIED` (55/55 tests across 9 test suites passing in 20.7s)

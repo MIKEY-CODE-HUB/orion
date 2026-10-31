@@ -136,3 +136,35 @@ graph LR
 5. **Task Lifecycle Observer (`task_state.py` & `task_orchestrator.py`):** Tracks state transitions (`QUEUED` → `PLANNING` → `AWAITING_APPROVAL` → `RUNNING` → `VERIFYING` → `COMPLETED`), requiring independent on-disk verification before declaring success.
 6. **Recovery Manager (`recovery_manager.py`):** Implements bounded recovery (max 2 retries) with safe fallbacks and independent verification.
 7. **Capability Backlog (`capability_backlog.py`):** Persistently logs user requests for unbuilt features with request counts and notes.
+
+---
+
+## 4. Master Specification Upgrade Architecture (Phases 1 – 5)
+
+### 4.1 Dynamic Project Independence (Part 21 Rule)
+* **Decoupled Architecture:** Removed all hardcoded personal project assumptions (e.g. Zenith) from core routing.
+* **Dynamic SQLite Registry:** Workspaces are registered in `persistent_memory.py` (`projects` table).
+* **Multi-Project Workspace Inspector:** Dynamically inspects git branch, commits, module layout, and package manifests for `ZENITH`, `ORION`, `PODSELF`, `MANGAFLOW`, `PORTFOLIO`, or any new project workspace.
+
+### 4.2 Private Owner Profile & Structured Memory Store (Part 2)
+* **Categorized Facts Schema:** Identity, Career Targets (25+ LPA, JPMorgan), Pedagogy, and Communication preferences stored in SQLite memory.
+* **Token-Efficient Prompt Injection:** `get_system_prompt_context()` injects personal context into LLMs without blowing context windows or repeating canned phrases.
+
+### 4.3 Multi-Model Edge & Cloud Reasoning Router (`model_router.py`)
+* **Hardware Optimized for M4 Mac (16GB RAM):**
+  * Fast Edge Tier: `qwen2.5:1.5b` (986 MB VRAM footprint, ~0.15s – 0.69s latency for sub-second voice chitchat).
+  * Local Reasoning Tier: `qwen3.5:4b` (3.2 GB VRAM footprint, offline architecture analysis).
+  * Cloud Reasoning Tier: DeepSeek API (`deepseek-chat` / `deepseek-reasoner` via OpenAI-compatible endpoint).
+* **Graceful Degradation:** Automatic failover between cloud, local models, and rule-based fallbacks.
+
+### 4.4 Antigravity CLI Delegation Bridge (`antigravity_bridge.py`)
+* **Agentic Software Engineering:** Delegates complex code scaffolding, refactoring, and test generation to Google Antigravity CLI (`/Users/mikey/.local/bin/agy`).
+* **Non-Interactive Execution:** Runs with `--print`, `--print-timeout`, and `--dangerously-skip-permissions` with workspace scoping via `--add-dir`.
+
+### 4.5 Real-Time Web Research & Citation Engine (`web_researcher.py`)
+* **Live Search with Citations:** Real-time web search extracting clean source URLs, titles, and snippets via resilient HTTP client.
+* **Verified Research Publishing:** Generates structured dossiers saved to Desktop/Documents with primary source citations and disk size verification.
+
+### 4.6 Socratic Sparring & Adaptive Pedagogy (`sparring_engine.py`)
+* **Socratic Reasoning Pipeline:** Respectfully challenges weak assumptions, identifies implicit premises, and provides counterexamples from First Principles.
+* **Universal Learning Framework:** Strictly explains technical and scientific topics adhering to Sir's **WHAT -> WHY -> INTUITION** hierarchy.
