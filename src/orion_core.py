@@ -11,6 +11,7 @@ import urllib.parse
 from datetime import datetime
 from email.header import decode_header
 from pathlib import Path
+import hashlib
 import httpx
 
 from openjarvis.core.config import load_config
@@ -82,6 +83,15 @@ def is_orion_speaking():
         return False
 
 # --- Voice Synthesis & Sound ---
+def interrupt_speech():
+    """Immediately stop all current audio output and reset speaking state."""
+    try:
+        subprocess.run(["pkill", "-f", "afplay"], check=False)
+        subprocess.run(["pkill", "-f", "say"], check=False)
+        set_speaking_state(False)
+    except Exception:
+        pass
+
 def play_audio(file_path):
     if Path(file_path).exists():
         try:
@@ -105,10 +115,19 @@ def speak(text):
     if not text:
         return
     clean_text = text.strip()
-    cache_file = CACHE_DIR / f"{abs(hash(clean_text))}.mp3"
-    if cache_file.exists():
-        play_audio(cache_file)
+    h_md5 = hashlib.md5(clean_text.encode("utf-8")).hexdigest()
+    h_legacy = str(abs(hash(clean_text)))
+    cache_file_md5 = CACHE_DIR / f"{h_md5}.mp3"
+    cache_file_legacy = CACHE_DIR / f"{h_legacy}.mp3"
+
+    if cache_file_md5.exists():
+        play_audio(cache_file_md5)
         return
+    if cache_file_legacy.exists():
+        play_audio(cache_file_legacy)
+        return
+
+    cache_file = cache_file_md5
 
     if not ELEVENLABS_KEY:
         speak_native_say(clean_text)
@@ -380,6 +399,13 @@ def conversational_intelligence(text):
     lang = orion_session.detect_language(text)
     t_lower = text.lower().strip()
 
+    # 0. Check for explicit standby / sign-off request
+    if orion_session.is_standby_command(text):
+        interrupt_speech()
+        reply = session.go_standby()
+        session.add_assistant_message(reply, intent="state_transition")
+        return reply
+
     # 1. Instant sub-second conversational matching (0ms latency)
     if any(p in t_lower for p in ["pretty tiring", "tiring day", "exhausted", "tired", "long day"]):
         reply = "Long day at college, Sir? We can take a break or dive into Zenith whenever you're ready."
@@ -511,8 +537,9 @@ def handle_command(text):
         session.add_assistant_message(diag_res, intent="self_diagnostics")
         return diag_res
 
-    # 1. Standby Directive ("we're done for now", "be quiet", "go to standby")
-    if orion_session.is_standby_command(norm):
+    # 1. Standby Directive ("we're done", "sign off", "go to standby", "shut down")
+    if orion_session.is_standby_command(norm) or orion_session.is_standby_command(raw):
+        interrupt_speech()
         res = session.go_standby()
         session.add_user_message(raw)
         session.add_assistant_message(res, intent="state_transition")

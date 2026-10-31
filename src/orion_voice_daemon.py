@@ -29,6 +29,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from singleton import ensure_single_instance
 import orion_core
 import orion_session
+import orion_hotkey
 
 # Ensure strictly one voice daemon runs
 lock = ensure_single_instance("voice_daemon")
@@ -41,9 +42,9 @@ recognizer = sr.Recognizer()
 
 print("=" * 65, flush=True)
 print(f"  ORION AUTONOMOUS VOICE SYSTEM ONLINE (PID: {os.getpid()})", flush=True)
-print("  Wake Phrases: 'Hello Orion', 'Yo Orion', 'Hey Orion', 'Orion'", flush=True)
-print("  Standby Phrases: 'We're done for now', 'Be quiet', 'Go to standby'", flush=True)
-print("  Mode: Ultra-Low Latency Continuous Conversational Listener", flush=True)
+print("  Wake Controls: Voice ('Hello Orion', 'Yo Orion', 'Sign on') | Keyboard (Tab + O)", flush=True)
+print("  Standby Controls: Voice ('We're done', 'Sign off', 'Shut down') | Keyboard (Tab + O)", flush=True)
+print("  Mode: Ultra-Low Latency Continuous Voice + Hotkey State Machine", flush=True)
 print("=" * 65, flush=True)
 
 def transcribe_pcm(pcm_bytes):
@@ -97,14 +98,20 @@ def main_loop():
     session.state = orion_session.SessionState.STANDBY
     session.save()
     
+    # Start global Tab + O keyboard hotkey monitor in background thread
+    orion_hotkey.start_hotkey_monitor()
+    
     with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=CHUNK_SIZE) as stream:
         speech_thresh = calibrate_ambient_noise(stream)
         pre_buffer = deque(maxlen=4)  # ~400ms pre-speech buffer
         
-        print("\n[ORION STATE: STANDBY] Listening for 'Hello Orion', 'Yo Orion', or 'Orion'...", flush=True)
+        print("\n[ORION STATE: STANDBY] Listening for 'Hello Orion', 'Sign On', or press Tab+O to wake...", flush=True)
 
         while True:
             try:
+                # Reload session state in case keyboard Tab+O hotkey or CLI toggled it
+                session.load()
+
                 # If Orion is currently speaking, do acoustic cancellation
                 if orion_core.is_orion_speaking():
                     chunk, _ = stream.read(CHUNK_SIZE)
@@ -158,50 +165,75 @@ def main_loop():
 
                         # --- STATE MACHINE PROCESSING ---
 
-                        # 1. STANDBY STATE: Wait for wake phrase only
+                        # 1. STANDBY STATE: Wait for wake phrase or hotkey
                         if session.state == orion_session.SessionState.STANDBY:
+                            # A. Did user speak a standby command while already in standby?
+                            if orion_session.is_standby_command(text):
+                                print(f"[{time_stamp}] [STANDBY] Already standing by.", flush=True)
+                                ack = "I am already on standby, Sir."
+                                print(f"  Orion: {ack}", flush=True)
+                                orion_core.speak(ack)
+                                continue
+
+                            # B. Check for wake phrase ("Hello Orion", "Sign On", "Wake up")
                             is_wake, remainder = orion_session.is_wake_phrase(text)
                             if is_wake:
+                                # Did they say "Orion sign off" or "Orion shut down"?
+                                if remainder and orion_session.is_standby_command(remainder):
+                                    print(f"[{time_stamp}] [STANDBY] Received sign-off directive with wake prefix.", flush=True)
+                                    ack = "I am already on standby, Sir."
+                                    print(f"  Orion: {ack}", flush=True)
+                                    orion_core.speak(ack)
+                                    continue
+
                                 print(f"[{time_stamp}] [STATE CHANGE] STANDBY -> ACTIVE_CONVERSATION", flush=True)
                                 greeting = session.activate()
                                 
                                 if remainder:
-                                    # User combined wake phrase with command: "Hello Orion open VS Code"
                                     print(f"  Direct Execution with Wake: '{remainder}'", flush=True)
                                     reply = orion_core.handle_command(remainder)
                                     print(f"  Orion: {reply}", flush=True)
                                     orion_core.speak(reply)
                                 else:
-                                    # User spoke wake phrase alone: "Hello Orion"
                                     print(f"  Orion Greeting: {greeting}", flush=True)
                                     orion_core.speak(greeting)
                                 
-                                print("  [ACTIVE SESSION OPEN] Continuing continuous listening...", flush=True)
+                                print("  [ACTIVE SESSION OPEN] Continuous conversation active. Say 'we're done' or press Tab+O to sign off...", flush=True)
                             else:
                                 # In standby: Ignore ordinary room chatter completely
                                 pass
 
                         # 2. ACTIVE CONVERSATION STATE: Continuous listening
                         elif session.state == orion_session.SessionState.ACTIVE_CONVERSATION:
-                            # Check for explicit Standby Directive
+                            # A. Check for explicit Standby Directive ("we're done", "sign off", "shut down", etc.)
                             if orion_session.is_standby_command(text):
                                 print(f"[{time_stamp}] [STATE CHANGE] ACTIVE_CONVERSATION -> STANDBY", flush=True)
+                                interrupt_speech_if_needed()
                                 ack = session.go_standby()
                                 print(f"  Orion: {ack}", flush=True)
                                 orion_core.speak(ack)
-                                print("\n[ORION STATE: STANDBY] Listening for 'Hello Orion' or 'Yo Orion'...", flush=True)
-                            
-                            # Check if user repeated wake phrase ("Hello Orion") while already active
-                            elif orion_session.is_wake_phrase(text)[0]:
-                                _, remainder = orion_session.is_wake_phrase(text)
-                                if remainder:
+                                print("\n[ORION STATE: STANDBY] Listening for 'Hello Orion', 'Sign On', or press Tab+O to wake...", flush=True)
+                                continue
+
+                            # B. Check if user repeated wake phrase ("Hello Orion" or "Orion sign off")
+                            is_wake, remainder = orion_session.is_wake_phrase(text)
+                            if is_wake:
+                                if remainder and orion_session.is_standby_command(remainder):
+                                    print(f"[{time_stamp}] [STATE CHANGE] ACTIVE_CONVERSATION -> STANDBY", flush=True)
+                                    interrupt_speech_if_needed()
+                                    ack = session.go_standby()
+                                    print(f"  Orion: {ack}", flush=True)
+                                    orion_core.speak(ack)
+                                    print("\n[ORION STATE: STANDBY] Listening for 'Hello Orion', 'Sign On', or press Tab+O to wake...", flush=True)
+                                    continue
+                                elif remainder:
                                     reply = orion_core.handle_command(remainder)
                                     print(f"  Orion: {reply}", flush=True)
                                     orion_core.speak(reply)
                                 else:
                                     orion_core.speak("Yes, Sir? I'm listening.")
 
-                            # Regular conversational input or command execution (NO wake word needed!)
+                            # C. Regular conversational input or command execution (NO wake word needed!)
                             else:
                                 print(f"  Processing Active Utterance: '{text}'", flush=True)
                                 reply = orion_core.handle_command(text)

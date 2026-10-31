@@ -12,7 +12,27 @@ from datetime import datetime
 from pathlib import Path
 
 STATE_DIR = Path.home() / ".openjarvis/.state"
-SESSION_FILE = STATE_DIR / "active_session.json"
+DEFAULT_SESSION_FILE = STATE_DIR / "active_session.json"
+FALLBACK_SESSION_FILE = Path("/tmp/orion_active_session.json")
+_ACTIVE_SESSION_FILE = None
+
+def get_session_file():
+    global _ACTIVE_SESSION_FILE
+    if _ACTIVE_SESSION_FILE:
+        return _ACTIVE_SESSION_FILE
+    p = Path(os.environ.get("ORION_SESSION_FILE", str(DEFAULT_SESSION_FILE)))
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.exists() and not os.access(str(p), os.W_OK):
+            raise PermissionError("Session file is read-only")
+        if not p.exists() and not os.access(str(p.parent), os.W_OK):
+            raise PermissionError("Session dir is read-only")
+        with open(p, "a") as f:
+            pass
+        _ACTIVE_SESSION_FILE = p
+    except Exception:
+        _ACTIVE_SESSION_FILE = FALLBACK_SESSION_FILE
+    return _ACTIVE_SESSION_FILE
 
 class SessionState:
     STANDBY = "STANDBY"
@@ -62,44 +82,143 @@ def get_time_based_greeting():
         # Late night: 9:00 PM - 4:59 AM
         return "Still up, sir? ORION is online. How can I help?"
 
+def normalize_speech(text):
+    """Normalize colloquial speech and expand contractions for robust pattern matching."""
+    if not text:
+        return ""
+    t = text.lower()
+    t = t.replace("we're", "we are").replace("we’re", "we are")
+    t = t.replace("i'm", "i am").replace("i’m", "i am")
+    t = t.replace("that's", "that is").replace("that’s", "that is")
+    t = re.sub(r"\bwere\b", "we are", t)
+    t = re.sub(r"\bim\b", "i am", t)
+    t = re.sub(r"\bthats\b", "that is", t)
+    t = re.sub(r"[^\w\s]", " ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t
+
 def is_wake_phrase(text):
-    """Check if utterance matches explicit activation phrases (Hello Orion, Yo Orion, Orion)."""
-    norm = re.sub(r"[^\w\s]", "", text.lower()).strip()
-    wake_phrases = ["hello orion", "yo orion", "hey orion", "hi orion", "ok orion", "okay orion"]
+    """Check if utterance matches explicit activation phrases (Hello Orion, Yo Orion, Orion, Sign On, Wake Up)."""
+    if not text:
+        return False, ""
+    norm = normalize_speech(text)
+
+    wake_phrases = [
+        "hello orion", "hey orion", "hi orion", "yo orion", "ok orion", "okay orion",
+        "wake up orion", "wake up", "wake orion",
+        "sign on orion", "sign on", "sign in orion", "sign in",
+        "start listening", "listen to me", "activate orion", "activate",
+        "orion utho", "utho orion", "sun rahe ho"
+    ]
     for wp in wake_phrases:
         if wp in norm:
-            # Return True and remaining text after wake phrase
             parts = norm.split(wp, 1)
             remainder = parts[-1].strip()
             return True, remainder
-    # Also support calling 'orion' directly as standalone or prefix
+
+    # Standalone 'orion' or prefix 'orion ...'
     if norm == "orion":
         return True, ""
     if norm.startswith("orion "):
         return True, norm[6:].strip()
+
     return False, ""
 
 def is_standby_command(text):
-    """Check if utterance matches an explicit directive to return to standby."""
-    norm = re.sub(r"[^\w\s]", "", text.lower()).strip()
+    """
+    Check if utterance matches an explicit directive to return to standby or sign off.
+    Handles contractions ('we're done' -> 'we are done'), 'sign off', Hinglish, and polite variations.
+    """
+    if not text:
+        return False
+    norm = normalize_speech(text)
+
+    # 1. Clean common vocative tokens
+    clean = norm
+    for prefix in ["orion ", "hey orion ", "hello orion ", "ok orion ", "yo orion ", "jarvis "]:
+        if clean.startswith(prefix):
+            clean = clean[len(prefix):].strip()
+    for suffix in [" orion", " jarvis"]:
+        if clean.endswith(suffix):
+            clean = clean[:-len(suffix)].strip()
+
     standby_patterns = [
-        "be quiet until i call you again",
-        "be quiet",
-        "were done for now",
-        "we are done for now",
-        "thats all for now",
-        "that is all for now",
+        # Done variations
+        "we are done",
+        "we done",
+        "i am done",
+        "done for now",
+        "done for today",
+        "done now",
+        "finished",
+        "that is all",
+        "that is it",
+
+        # Sign off variations
+        "sign off",
+        "signing off",
+        "signout",
+        "sign out",
+        "signing out",
+        "log off",
+        "logging off",
+        "power down",
+
+        # Standby variations
         "go to standby",
-        "stop listening",
-        "you can sleep now",
-        "goodnight orion",
-        "good night orion",
-        "goodnight",
-        "sleep now",
+        "enter standby",
         "standby mode",
-        "enter standby"
+        "standby",
+        "stand down",
+        "take a rest",
+        "take rest",
+
+        # Sleep & Silence variations
+        "you can sleep now",
+        "go to sleep",
+        "sleep now",
+        "sleep",
+        "goodnight",
+        "good night",
+        "stop listening",
+        "stop talking",
+        "be quiet",
+        "quiet",
+        "silence",
+        "shut up",
+
+        # Shut down
+        "shut down",
+        "shutdown",
+        "shutting down",
+
+        # Goodbyes
+        "bye",
+        "goodbye",
+        "see you later",
+        "catch you later",
+
+        # Hinglish & Hindi
+        "bas aaj ke liye itna hi",
+        "aaj ke liye bas",
+        "bas itna hi",
+        "bas karo",
+        "alvida",
+        "so jao",
+        "band karo",
+        "shant ho jao",
+        "kaam khatam"
     ]
-    return any(p in norm for p in standby_patterns)
+
+    for p in standby_patterns:
+        if p == clean or p == norm:
+            return True
+        if f" {p} " in f" {clean} " or clean.startswith(f"{p} ") or clean.endswith(f" {p}"):
+            return True
+        if f" {p} " in f" {norm} " or norm.startswith(f"{p} ") or norm.endswith(f" {p}"):
+            return True
+
+    return False
 
 class ConversationSession:
     def __init__(self):
@@ -118,8 +237,9 @@ class ConversationSession:
 
     def load(self):
         try:
-            if SESSION_FILE.exists():
-                data = json.loads(SESSION_FILE.read_text(encoding="utf-8"))
+            s_file = get_session_file()
+            if s_file.exists():
+                data = json.loads(s_file.read_text(encoding="utf-8"))
                 self.state = data.get("state", SessionState.STANDBY)
                 self.history = data.get("history", [])
                 self.context = data.get("context", self.context)
@@ -130,7 +250,8 @@ class ConversationSession:
 
     def save(self):
         try:
-            SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+            s_file = get_session_file()
+            s_file.parent.mkdir(parents=True, exist_ok=True)
             data = {
                 "state": self.state,
                 "history": self.history[-25:],  # Keep rolling last 25 turns
@@ -138,7 +259,7 @@ class ConversationSession:
                 "session_start": self.session_start,
                 "last_interaction": self.last_interaction
             }
-            SESSION_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            s_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
         except Exception:
             pass
 
@@ -155,7 +276,7 @@ class ConversationSession:
         self.state = SessionState.STANDBY
         self.last_interaction = time.time()
         self.save()
-        return "Understood, sir. I'll remain on standby until you call me again."
+        return "Understood, Sir. Standing by."
 
     def add_user_message(self, text):
         lang = detect_language(text)
