@@ -59,8 +59,82 @@ def get_env_keys():
 
 ENV = get_env_keys()
 ELEVENLABS_KEY = ENV.get("ELEVENLABS_API_KEY", "")
-VOICE_ID = "JBFqnCBsd6RMkjVDRZzb"  # George (British, calm & polite Jarvis style)
+VOICE_ID = ENV.get("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")  # George by default
+NATIVE_VOICE = ENV.get("ORION_NATIVE_VOICE", "Daniel")
 ENGINE = EngineRegistry.get("ollama")()
+
+AVAILABLE_ELEVENLABS_VOICES = {
+    "george": ("JBFqnCBsd6RMkjVDRZzb", "British, calm, polite, classic Jarvis"),
+    "adam": ("pNInz6obpgDQGcFmaJgB", "Deep, confident American male"),
+    "brian": ("nPczCjzI2devNBz1zQrb", "Deep, resonant, articulate narrator"),
+    "daniel": ("onwK4e9ZLuTAKqWW03F9", "British, authoritative, professional"),
+    "rachel": ("21m00Tcm4TlvDq8ikWAM", "Calm, articulate American female"),
+    "charlotte": ("XB0fDUnXU5powFXDhCwa", "Sophisticated British female"),
+    "antoni": ("ErXwobaYiN019PkySvjV", "Well-rounded, warm male"),
+    "callum": ("N2lVS1w4EtoT3dr4eOWO", "Intense, dramatic male"),
+    "charlie": ("IKne3meq5aSn9XLyUdCD", "Casual, natural Australian male")
+}
+
+AVAILABLE_NATIVE_VOICES = {
+    "daniel": "British English male (crisp & polite)",
+    "rishi": "Indian English male",
+    "samantha": "American English female (Siri style)",
+    "karen": "Australian English female",
+    "fred": "Classic synthesizer voice"
+}
+
+def _save_env_var(key, value):
+    """Persist key-value setting to ~/.openjarvis/.env."""
+    try:
+        lines = []
+        if ENV_PATH.exists():
+            lines = ENV_PATH.read_text(encoding="utf-8").splitlines()
+        found = False
+        new_lines = []
+        for line in lines:
+            if line.strip().startswith(f"{key}="):
+                new_lines.append(f"{key}={value}")
+                found = True
+            else:
+                new_lines.append(line)
+        if not found:
+            new_lines.append(f"{key}={value}")
+        ENV_PATH.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+def update_voice_setting(target_voice, is_native=False):
+    """Switch active ElevenLabs neural voice or macOS native voice."""
+    global VOICE_ID, NATIVE_VOICE
+    t = target_voice.strip().lower()
+
+    if is_native:
+        if t in AVAILABLE_NATIVE_VOICES:
+            NATIVE_VOICE = t.capitalize() if t != "daniel" else "Daniel"
+            _save_env_var("ORION_NATIVE_VOICE", NATIVE_VOICE)
+            return f"Native offline voice updated to {NATIVE_VOICE} ({AVAILABLE_NATIVE_VOICES[t]}), Sir."
+
+    # Check ElevenLabs named voice match
+    if t in AVAILABLE_ELEVENLABS_VOICES and not is_native:
+        vid, desc = AVAILABLE_ELEVENLABS_VOICES[t]
+        VOICE_ID = vid
+        _save_env_var("ELEVENLABS_VOICE_ID", vid)
+        return f"Voice updated to {t.capitalize()} ({desc}), Sir. How does this sound?"
+
+    # Check native voice match if not explicitly ElevenLabs
+    if t in AVAILABLE_NATIVE_VOICES:
+        NATIVE_VOICE = t.capitalize() if t != "daniel" else "Daniel"
+        _save_env_var("ORION_NATIVE_VOICE", NATIVE_VOICE)
+        return f"Native offline voice updated to {NATIVE_VOICE} ({AVAILABLE_NATIVE_VOICES[t]}), Sir."
+
+    # Check direct ElevenLabs Voice ID string (e.g. custom cloned voice)
+    if len(target_voice.strip()) >= 15:
+        vid = target_voice.strip()
+        VOICE_ID = vid
+        _save_env_var("ELEVENLABS_VOICE_ID", vid)
+        return f"Custom ElevenLabs Voice ID updated to {vid}, Sir."
+
+    return None
 
 # --- Acoustic Echo Prevention Flag ---
 def set_speaking_state(is_speaking):
@@ -106,11 +180,11 @@ def play_audio(file_path):
             set_speaking_state(False)
 
 def speak_native_say(text):
-    """Zero-latency offline fallback using macOS native British voice."""
+    """Zero-latency offline fallback using macOS native voice."""
     try:
         set_speaking_state(True)
         clean = re.sub(r"[*_#`]", "", text).strip()
-        subprocess.run(["say", "-v", "Daniel", clean], check=False)
+        subprocess.run(["say", "-v", NATIVE_VOICE, clean], check=False)
     finally:
         set_speaking_state(False)
 
@@ -564,6 +638,53 @@ def handle_command(text):
         session.add_user_message(raw)
         session.add_assistant_message(res, intent="state_transition")
         return res
+
+    # 1b. Voice Switching & Query Intent
+    if "voice" in norm and any(w in norm for w in ["change", "switch", "set", "update", "list", "available", "what", "show", "options", "which", "use"]):
+        if any(w in norm for w in ["list", "what", "available", "which", "show", "options"]):
+            e_list = "\n".join([f"- **{k.capitalize()}**: {v[1]}" for k, v in AVAILABLE_ELEVENLABS_VOICES.items()])
+            n_list = "\n".join([f"- **{k.capitalize()}**: {v}" for k, v in AVAILABLE_NATIVE_VOICES.items()])
+            res = (
+                f"Sir, here are your available voice options:\n\n"
+                f"**Neural Voices (ElevenLabs):**\n{e_list}\n\n"
+                f"**Native macOS Voices:**\n{n_list}\n\n"
+                f"Active neural voice: **{VOICE_ID}**, Native voice: **{NATIVE_VOICE}**.\n"
+                f"To switch, simply say: *'Change voice to Adam'* or *'Change native voice to Samantha'*."
+            )
+            session.add_user_message(raw)
+            session.add_assistant_message(res, intent="voice_configuration")
+            return res
+
+        is_native_req = any(w in norm for w in ["native", "offline", "say", "mac"])
+        if is_native_req:
+            for target in AVAILABLE_NATIVE_VOICES.keys():
+                if target in norm:
+                    res = update_voice_setting(target, is_native=True)
+                    session.add_user_message(raw)
+                    session.add_assistant_message(res, intent="voice_configuration")
+                    return res
+
+        for target in AVAILABLE_ELEVENLABS_VOICES.keys():
+            if target in norm:
+                res = update_voice_setting(target, is_native=False)
+                session.add_user_message(raw)
+                session.add_assistant_message(res, intent="voice_configuration")
+                return res
+
+        for target in AVAILABLE_NATIVE_VOICES.keys():
+            if target in norm:
+                res = update_voice_setting(target, is_native=True)
+                session.add_user_message(raw)
+                session.add_assistant_message(res, intent="voice_configuration")
+                return res
+
+        parts = raw.split()
+        for p in parts:
+            if len(p) >= 15 and p.isalnum():
+                res = update_voice_setting(p)
+                session.add_user_message(raw)
+                session.add_assistant_message(res, intent="voice_configuration")
+                return res
 
     # 2. Screen Lock & Sleep
     if (
