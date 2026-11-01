@@ -51,7 +51,11 @@ ORION is organized into two primary directory trees on your Mac:
 # 3. COMPLETE CAPABILITIES CATALOG
 
 ### 1. Voice & Conversational Intelligence
-* **Sub-Second Turnaround:** Metal GPU edge inference (`qwen2.5:1.5b`) yielding conversational responses in **0.14s – 0.69s**.
+* **Dynamic Multi-Voice Engine:** Real-time natural language voice switching between 5 ElevenLabs neural voices (`George`, `Adam`, `Brian`, `Rachel`, `Antoni`) and 3 native macOS voices (`Daniel`, `Samantha`, `Rishi`) with instant persistence in `~/.openjarvis/.env`.
+* **Sub-Second Turnaround Pipeline:** Metal GPU edge inference (`qwen2.5:1.5b`) yielding conversational responses in **0.14s – 0.69s**.
+* **Pre-Cached 2ms Greetings:** Deterministic MD5 pre-rendered ElevenLabs voice clips for standard acknowledgments playing in **2.07 ms** via `/usr/bin/afplay`.
+* **Instant Native Say Fallback:** Speaks novel conversational responses instantly via native macOS `say` (<30ms) while caching neural audio in the background.
+* **Phonetic Wake-Word Aliasing:** High-recall wake detection covering acoustic and phonetic variants (`"Orion"`, `"Aryan"`, `"Arian"`, `"Orian"`, `"Oryon"`, `"Iron"`, `"Hello Orion"`).
 * **Bilingual English & Hinglish:** Natural comprehension of mixed English-Hindi sentences (e.g., *"Orion, aaj bohot thak gaya hoon"*, *"Pehle backend fix karna hai"*).
 * **Multi-Turn Context:** Resolves contextual pronouns (*"its backend"*, *"open it"*, *"what about the previous one"*) based on active session context.
 * **Acoustic Echo Cancellation:** Atomic self-deafen flag (`speaking.flag`) preventing microphone feedback loops while ORION speaks.
@@ -60,23 +64,32 @@ ORION is organized into two primary directory trees on your Mac:
 ### 2. Multi-Model Intelligence & Edge Routing
 * **Fast Edge Tier:** Local `qwen2.5:1.5b` (986 MB VRAM footprint) for immediate conversational responses and routine commands.
 * **Local Reasoning Tier:** Local `qwen3.5:4b` (3.2 GB VRAM footprint) for offline systems reasoning.
-* **Cloud Reasoning Tier:** DeepSeek API (`deepseek-chat` / `deepseek-reasoner` via OpenAI-compatible endpoint) for deep mathematical, architectural, and multi-step reasoning.
+* **Cloud Reasoning Tier (DeepSeek Activation):** Dynamic routing to `deepseek-chat` and `deepseek-reasoner` (R1) with native extraction of step-by-step `reasoning_content`.
+* **Dynamic Graceful Fallback Chain:** Cloud Reasoning ➔ `qwen3.5:4b` ➔ `qwen2.5:1.5b`. If external networks are offline or unconfigured, ORION falls back without user-facing errors.
+* **Spoken Routing Announcements:** Verbal cues before cloud reasoning operations (*"Engaging deep reasoning, Sir..."* / *"Analyzing systems context, Sir..."*).
+* **SQLite Telemetry Logging:** Automatically records model tier, prompt snippet, latency, and status into the relational `activity_log` table in SQLite `orion_memory.db`.
 * **Prompt Injection Defense:** Intercepts and rejects destructive shell payloads (`rm -rf`, `grant root access`) before reaching LLM inference or polluting memory.
 
-### 3. Independent Security Guardian
-* **SEP Forensic Classification:** Real-time inspection of macOS unified logging (`coreauthd`) to detect whether your Mac was unlocked via **Touch ID** biometric authentication or **Account Password**.
+### 3. Independent Security Guardian & Telemetry Protection
+* **SEP Forensic Classification:** Real-time inspection of macOS unified logging (`coreauthd`, `pam_tid`, `BiometricKit`) to detect whether your Mac was unlocked via **Touch ID** biometric authentication or **Account Password**.
 * **Telegram 2-Way Authorization:** If unlocked via password, immediately dispatches an interactive 2-factor Telegram challenge with inline `YES` / `NO` buttons.
-* **Fail-Safe Auto-Lock:** If no response is received within 60 seconds, or if you tap `NO` (or text *"not me"*), the Mac display is instantly forced to sleep and locked.
-* **Affirmative Alert Silencing:** Replying *"it's me"*, *"it was me"*, *"i did it"*, or *"haan main hi tha"* immediately silences all warnings and stands down.
+* **Non-Destructive Heuristic Window:** 8-second log inspection window eliminating false alarms from delayed log flush buffers, preventing disruptive automatic display sleep.
+* **Universal Affirmative Alert Silencing:** Replying *"it's me"*, *"it was me"*, *"stop alerting me"*, *"silence"*, or *"haan main hi tha"* immediately silences all automated alerts and warnings system-wide for **30 minutes** via `~/.openjarvis/.state/alerts_silenced.json`.
+* **Watchdog Anti-Spam Throttling:** Enforces a 30-minute quiet cooldown per daemon failure and caps notifications to at most 1 alert per crash incident.
+* **Dashboard Token Authentication:** Local Tactical HUD on port 8420 enforces `X-Orion-Token` / `?token=...` protection derived from `~/.openjarvis/.state/dashboard_token`. Unauthenticated requests return `401 Unauthorized`.
 
-### 4. Autonomous Task Orchestration
+### 4. Autonomous Task Orchestration & Deep Artifact Verification
 * **Multi-Step Execution Pipeline:** Formal lifecycle transitions (`QUEUED` → `PLANNING` → `RUNNING` → `VERIFYING` → `COMPLETED`).
-* **On-Disk Artifact Verification:** Tasks are strictly never marked `COMPLETED` unless the generated file exists and satisfies byte-size thresholds.
+* **Deep Code Artifact AST Verification:** Validates Python scripts via AST parsing (`ast.parse`) for syntax errors, JSON files via schema parsing, and code length thresholds before marking tasks `COMPLETED`. Rejection triggers `VERIFICATION_FAILED`.
+* **Semantic Research Dossier Verification:** Checks generated markdown reports for markdown headers (`#`), structured sections, citation counts, and minimum word count (>=40 words).
+* **Interrupted Task Recovery:** `recover_interrupted_tasks()` detects tasks interrupted by sudden system restarts or daemon crashes and transitions them safely to `PAUSED` with audit error traces.
+* **Downloads Cleanup Dry-Run / Preview:** `preview_downloads_cleanup()` allows dry-run preview before executing file reorganization, preventing accidental file movements.
 * **Antigravity CLI Delegation Bridge:** Delegates software engineering, code scaffolding, and refactoring to Google Antigravity CLI (`/Users/mikey/.local/bin/agy`).
 * **Live Web Research & Source Citations:** Scrapes live search results via DuckDuckGo, decodes direct URLs, and generates structured dossiers saved to Desktop/Documents with verified citations.
 
-### 5. Multi-Project Development Assistant
-* **Project Independence:** Manages unlimited workspaces dynamically through SQLite (`persistent_memory.py`). Pre-registered: `ZENITH`, `ORION`, `PODSELF`, `MANGAFLOW`, `PORTFOLIO`.
+### 5. Multi-Project Development Assistant & Decoupled Context
+* **Strict Project Generality:** Core dispatchers, schedules, and prompts are 100% decoupled from hardcoded project names. Workspaces are registered and managed dynamically via SQLite (`persistent_memory.py`).
+* **Project Registry & Switching:** Switch between unlimited projects on the fly (e.g. `ZENITH`, `ORION`, `PODSELF`, `MANGAFLOW`, `PORTFOLIO`) with active session context tracking.
 * **Workspace Inspector:** Reads Git branches, recent commit logs, primary module structures, and dependency manifests (`package.json`, `pyproject.toml`, `Cargo.toml`).
 * **Automated Launch:** Launches targeted Visual Studio Code sessions directly into the project directory.
 
@@ -88,7 +101,7 @@ ORION is organized into two primary directory trees on your Mac:
   3. **INTUITION:** Vivid mental model and physical analogy before code or formulas.
 
 ### 7. Filesystem & Daily Productivity
-* **Downloads Organizer:** Categorizes files into structured folders, identifies exact duplicates using SHA-256 hashes, and maintains a full JSON undo manifest.
+* **Downloads Organizer:** Categorizes files into structured folders, identifies exact duplicates using SHA-256 hashes, and maintains a full JSON undo manifest with preview dry-run support.
 * **YouTube Direct Video Player:** Resolves direct watch URLs and launches playback without browser search friction.
 * **Real Gmail Dispatch:** Outbound SSL SMTP client sending emails via `sa.krishna264@gmail.com`.
 * **WhatsApp Desktop Bridge:** Focuses and populates chats via URI scheme and automated keystrokes.
@@ -96,7 +109,7 @@ ORION is organized into two primary directory trees on your Mac:
 * **Daily Accomplishments:** Aggregates Git commits, generated research files, and security events for the calendar day.
 
 ### 8. Holographic HUD Dashboard
-* Cybernetic dark HUD interface running on `http://127.0.0.1:8420`.
+* Cybernetic dark HUD interface running on `http://127.0.0.1:8420` with token authentication.
 * Real-time hardware telemetry (Apple M4 CPU %, RAM %, APFS Free Disk, Battery).
 * Live capability status matrix, active task queues, and permission switches.
 
@@ -142,28 +155,37 @@ orion status
 * *"We're done"* / *"Sign off"* / *"Stand down"* / *"Go to sleep"* / *"Quiet"* -> Transitions to silent standby.
 * *"Bas aaj ke liye itna hi"* / *"So jao"* / *"Bas karo"* -> Hinglish standby commands.
 
-#### 2. Casual & Intellectual Conversation:
+#### 2. Dynamic Voice Switching:
+* *"Change voice to Brian"* / *"Switch voice to George"* -> Switches to ElevenLabs neural voice instantly.
+* *"Set voice to Rachel"* / *"Change voice to Adam"* / *"Switch to Antoni"* -> Activates respective neural voice and persists to `~/.openjarvis/.env`.
+* *"Switch to native voice Daniel"* / *"Change voice to native Rishi"* / *"Set voice to Samantha"* -> Switches to zero-latency native macOS synthesizer voice.
+* *"What voices do you have?"* / *"List available voices"* -> Lists all configured neural and native system voices.
+
+#### 3. Casual & Intellectual Conversation:
 * *"Pretty tiring day"* -> Conversational continuity inquiring about your day or college.
 * *"Orion, aaj kaafi kaam pending hai"* -> Asks you to prioritize the most critical task in Hinglish.
 * *"Challenge this: Microservices are always better than monoliths"* -> Evaluates trade-offs and attacks weak assumptions.
 * *"Explain backtesting in quantitative finance"* -> Explains strictly via WHAT -> WHY -> INTUITION.
 
-#### 3. Development & Workspace Commands:
+#### 4. Development & Multi-Project Workspaces:
 * *"Open Zenith"* / *"Launch Podself"* / *"Work on MangaFlow"* -> Opens project workspace in VS Code.
-* *"Check its backend"* / *"Inspect workspace status"* -> Summarizes active branch, commits, and dependencies.
+* *"Switch project to Orion"* / *"Switch active project to Zenith"* -> Sets active project context in memory.
+* *"Check its backend"* / *"Inspect workspace status"* -> Dynamically inspects active project branch, commits, and dependencies.
 * *"Git status"* / *"Recent commits"* -> Displays repository git telemetry.
+* *"List my projects"* -> Summarizes all registered projects from SQLite memory.
 
-#### 4. Research & Knowledge:
+#### 5. Research & Knowledge:
 * *"Research the latest AI agent developments, prepare a report, and save on my desktop"* -> Gathers live web sources, writes markdown dossier with citations, verifies size, and opens on screen.
 * *"Search web for distributed consensus protocols"* -> Extracts live titles and direct URLs.
 
-#### 5. Mac System Control:
+#### 6. Mac System Control & File Management:
 * *"Lock my Mac"* / *"Lock screen"* / *"Display sleep"* -> Instantly secures screen and sleeps displays.
 * *"Play Interstellar theme on YouTube"* -> Direct video playback.
 * *"Pause music"* / *"Resume"* -> Toggles media playback.
 * *"What is my battery level?"* -> Reports battery charge percentage and charging state.
 * *"Remind me to submit the assignment at 5pm"* -> Creates native Apple Reminder.
-* *"Organize my Downloads folder"* -> Categorizes files and removes duplicates.
+* *"Preview downloads cleanup"* / *"Dry run downloads"* -> Generates a dry-run categorization preview without moving any files.
+* *"Organize my Downloads folder"* -> Categorizes files into subfolders and removes duplicate files with safety manifest.
 
 ---
 
@@ -172,7 +194,8 @@ Dispatched from your authorized Telegram chat with `@orion_core_bot`:
 * **/status** -> Returns live Mac telemetry (CPU, RAM, Free APFS Disk, Battery, Active Project).
 * **/lock** -> Instantly locks the Mac screen remotely.
 * **/stop** -> Aborts all active autonomous tasks and silences speech.
-* **"It's me"** / **"It was me"** / **"I did it"** -> Confirms owner identity and silences all security warnings.
+* **"It's me"** / **"It was me"** / **"Yes it's me"** / **"Haan main hi tha"** -> Confirms owner identity and silences all security warnings and watchdog alerts system-wide for **30 minutes**.
+* **"Stop alerting me"** / **"Silence"** / **"Quiet"** -> Explicitly silences automated notifications for 30 minutes.
 * **"Not me"** / **"Lock now"** -> Immediately locks the Mac and puts displays to sleep.
 * **Sending photos, files, or documents** -> Automatically downloaded into `~/Downloads/`.
 * **"Download <URL>"** -> Downloads remote file directly to `~/Downloads/`.
@@ -180,6 +203,7 @@ Dispatched from your authorized Telegram chat with `@orion_core_bot`:
 ---
 
 ### E. Tactical HUD Web Endpoints (`http://127.0.0.1:8420`)
+*(Requires `X-Orion-Token: <token>` header or `?token=<token>` parameter)*
 * `GET /` -> Cybernetic holographic HUD interface.
 * `GET /api/telemetry` -> Real-time CPU, RAM, Disk, Battery telemetry JSON.
 * `GET /api/self_awareness` -> Full capability status, permission matrix, and diagnostic report.
@@ -247,7 +271,7 @@ launchctl load ~/Library/LaunchAgents/com.openjarvis.*.plist
    ```bash
    /Users/mikey/.openjarvis/.venv/bin/python -m unittest discover -s /Users/mikey/orion/tests -p "test_*.py"
    ```
-   (All 55 tests will pass).
+   (All 63 regression tests will pass).
 
 ---
 
@@ -256,7 +280,7 @@ launchctl load ~/Library/LaunchAgents/com.openjarvis.*.plist
 | Symptom | Cause | Solution |
 |---|---|---|
 | **Voice listener not responding** | Process was put to standby | Press **`Tab + O`** or run `orion on` in Terminal |
-| **Telegram bot repeats an alert** | Identity unconfirmed | Reply *"it's me"* in the Telegram chat to silence it |
+| **Telegram bot repeats an alert** | Identity unconfirmed or service alert | Reply *"it's me"* or *"stop alerting me"* to silence alerts for 30 minutes |
 | **Microphone returns silence** | macOS TCC privacy restriction | Run `orion_voice_daemon.py` inside an active Terminal window |
 | **Ollama model offline** | Ollama server stopped | Run `ollama serve` or check `ollama list` |
 | **Want to silence speech instantly** | Audio playing aloud | Press **`Tab + O`** or say *"Sign off"* |

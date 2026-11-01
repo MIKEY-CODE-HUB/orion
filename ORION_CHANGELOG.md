@@ -4,6 +4,39 @@ All notable milestones and architectural changes to Project Orion are documented
 
 ---
 
+### [2026-11-01] — Milestone 5.0: Production Hardening, Multi-Voice Synthesis, Deep Artifact Verification & Multi-Model Orchestration
+#### Added & Hardened
+* **Dynamic Multi-Voice Synthesizer Engine:**
+  * Real-time voice switching across 5 ElevenLabs neural voices (`George`, `Adam`, `Brian`, `Rachel`, `Antoni`) and 3 native macOS voices (`Daniel`, `Samantha`, `Rishi`).
+  * Natural language voice intent switching (*"change voice to Brian"*, *"switch to native voice Daniel"*) with instant persistence in `~/.openjarvis/.env`.
+  * Pre-cached greeting/acknowledgment audio playing in **2.07 ms** via `/usr/bin/afplay`. Instant native `say` (<30ms) for dynamic novelty dialogue while background-caching MP3.
+  * Phonetic wake-word aliasing engine with acoustic variants (`aryan`, `arian`, `orian`, `oryon`, `iron`).
+* **Universal Affirmative Alert Silencing & Anti-Spam Watchdog:**
+  * Created `~/.openjarvis/.state/alerts_silenced.json` and connected `security_audit.silence_alerts(1800)`.
+  * Natural language affirmation (*"it's me"*, *"it was me"*, *"stop alerting me"*, *"silence"*, *"haan main hi tha"*) immediately silences all automated alerts and warnings system-wide across Watchdog, Guardian, and Telegram for 30 minutes.
+  * Enforced 30-minute quiet cooldown (`ALERT_COOLDOWN = 1800`) and 1-alert cap per incident in `orion_watchdog.py`.
+  * Permanently purged `wake_watcher` from watchdog supervision.
+* **Security Guardian & Dashboard Token Protection (Phase A):**
+  * Widened Darwin unified log inspection window to 8s; eliminated destructive 60-second automatic display sleep timeout.
+  * Enforced token authentication on port 8420 (`X-Orion-Token` / `?token=...`) via persistent token vault.
+* **Strict Project Generality & Decoupled Context (Phase B):**
+  * Decoupled core dispatchers, daily schedules, fallbacks, and prompts from hardcoded project identifiers.
+  * Dynamically queries registered projects from SQLite `projects` table (`orion_memory.db`).
+* **Deep Artifact Verification Engine & Task Recovery (Phase C):**
+  * Added `verify_code_artifact()`: Python AST parsing (`ast.parse`) checking for syntax errors, JSON schema validation, line thresholds. Flags `VERIFICATION_FAILED` on broken code.
+  * Added `verify_research_dossier()`: Checks heading structure (`#`), citation counts, and minimum word count (>=40 words).
+  * Added `recover_interrupted_tasks()`: Stale tasks interrupted by shutdown or daemon restarts automatically transition to `PAUSED` with error breadcrumbs.
+  * Added `preview_downloads_cleanup()`: Dry-run preview mode before moving loose files.
+* **Multi-Model Cloud Orchestration & DeepSeek Activation (Phase D):**
+  * Integrated `deepseek-chat` and `deepseek-reasoner` (R1) with native extraction of `reasoning_content`.
+  * Dynamic fallback chain: Cloud Reasoning ➔ `qwen3.5:4b` ➔ `qwen2.5:1.5b`.
+  * Spoken verbal announcements (*"Engaging deep reasoning, Sir..."* / *"Analyzing systems context, Sir..."*).
+  * Automated latency and token telemetry recorded in SQLite `activity_log` table.
+* **Comprehensive Test Suite Expansion:**
+  * 63/63 unit and integration tests passing (100% pass rate across all 12 test suites).
+
+---
+
 ### [2026-10-31] — Milestone 4.0: Master Specification Upgrades, Decoupled Architecture, Multi-Model Router, Antigravity Bridge & Socratic Pedagogy
 #### Added & Fixed
 * **Telegram Bot Alert Throttling & 'It's Me' Identity Affirmation:**

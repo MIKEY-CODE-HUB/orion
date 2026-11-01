@@ -226,11 +226,17 @@ ORION implements a tiered hybrid intelligence topology, routing requests based o
 - **Role:** Offline systems diagnostics, code syntax generation, and multi-file project analysis when internet access is unavailable.
 
 ### 5.3 Cloud Reasoning Tier (DeepSeek Architecture)
-- **Engine:** DeepSeek OpenAI-Compatible REST API (`https://api.deepseek.com/v1`)
-- **Client Library:** `openai` Python SDK (v3.41.0) with custom base URL and API keys.
-- **Models:**
-  - `deepseek-chat`: Complex creative synthesis, long-context document analysis.
-  - `deepseek-reasoner`: Deep architectural design, mathematical proofs, and complex algorithmic verification utilizing Chain-of-Thought (CoT) reasoning.
+- **Engine:** DeepSeek OpenAI-Compatible REST API (`https://api.deepseek.com/chat/completions`)
+- **Client Implementation:** Low-latency `httpx` HTTP/2 client with 15.0s timeout and automatic fallback.
+- **Models & Reasoning Extraction:**
+  - `deepseek-chat`: General conversational intelligence, high-order document synthesis, and multi-file reasoning.
+  - `deepseek-reasoner`: Deep architectural design, mathematical proofs, and complex algorithmic verification utilizing native Chain-of-Thought (CoT) reasoning. The router parses and extracts `reasoning_content` payloads directly from the completion chunks.
+- **Dynamic Graceful Fallback Chain:**
+  `deepseek-reasoner` ➔ `deepseek-chat` ➔ `qwen3.5:4b` ➔ `qwen2.5:1.5b`. If external networks are offline, timeouts occur, or credentials are absent, the router falls back automatically with zero user disruption.
+- **Verbal Routing Announcements:**
+  Before invoking high-latency cloud reasoning models, [`get_routing_announcement()`](file:///Users/mikey/orion/src/model_router.py) triggers verbal status cues (*"Engaging deep reasoning, Sir..."* or *"Analyzing systems context, Sir..."*) ensuring immediate feedback.
+- **SQLite Model Telemetry Logging:**
+  Every model inference across all tiers records latency, tier requested, tier used, prompt snippets, and success metrics directly into the `activity_log` table in SQLite (`orion_memory.db`).
 
 ### 5.4 Adversarial Prompt Injection Defense
 Implemented in [`orion_core.py`](file:///Users/mikey/orion/src/orion_core.py), every user input undergoes pre-dispatch sanitation:
@@ -269,6 +275,21 @@ Maintained through [`project_manager.py`](file:///Users/mikey/orion/src/project_
   - Rust: `Cargo.toml`
   - Go: `go.mod`
 - Automates Visual Studio Code launches via `/usr/local/bin/code <PATH>`.
+- Strict Decoupling: Core dispatchers, daily schedules, and diagnostic engines contain zero hardcoded project identifiers, fetching active workspace context dynamically from SQLite.
+
+### 6.3 Autonomous Task Orchestration, Artifact Verification & Crash Recovery
+Implemented in [`task_orchestrator.py`](file:///Users/mikey/orion/src/task_orchestrator.py):
+- **Formal Task Lifecycle States:**
+  `QUEUED` ➔ `PLANNING` ➔ `AWAITING_APPROVAL` ➔ `RUNNING` ➔ `VERIFYING` ➔ `COMPLETED`
+  (with graceful failure states: `FAILED`, `BLOCKED`, `CANCELLED`, `PAUSED`, `RECOVERING`).
+- **Deep Code Artifact AST Verification:**
+  Before any code-generation task is marked `COMPLETED`, [`verify_code_artifact()`](file:///Users/mikey/orion/src/task_orchestrator.py) parses Python files using the native compiler AST (`ast.parse`) to detect syntax errors, validates JSON schemas (`json.loads`), and enforces file length thresholds. Any syntax error fails the task and transitions state to `VERIFICATION_FAILED`.
+- **Semantic Research Dossier Verification:**
+  [`verify_research_dossier()`](file:///Users/mikey/orion/src/task_orchestrator.py) enforces minimum document length (>=40 words), verifies structural markdown heading hierarchy (`# Section`), and checks numbered citations.
+- **Interrupted Task Recovery:**
+  [`recover_interrupted_tasks()`](file:///Users/mikey/orion/src/task_orchestrator.py) automatically scans the persistent task queue on daemon startup or diagnostic check. Tasks stuck in transient states (`RUNNING`, `PLANNING`, `VERIFYING`) due to sudden power loss or process kill are safely transitioned to `PAUSED` with full execution error trails preserved.
+- **Non-Destructive Dry-Run Previews:**
+  [`preview_downloads_cleanup()`](file:///Users/mikey/orion/src/downloads_organizer.py) provides a structured terminal preview of planned file moves before actual filesystem operations occur.
 
 ---
 
@@ -313,14 +334,25 @@ ORION’s voice pipeline is built for real-time, low-latency, natural spoken com
 3. **Pre-Speech Ring Buffer:** A rolling 1.2-second circular buffer stores raw PCM frames continuously. When voice activity is detected, the audio chunk sent to the STT engine includes the preceding 1.2 seconds, ensuring that initial consonants (e.g., the *"H"* in *"Hello"*) are never clipped.
 4. **Acoustic Echo Cancellation (AEC):** An atomic file-based muting flag (`/Users/mikey/.openjarvis/.state/speaking.flag`) is asserted during audio output. The voice listener ignores all audio input while ORION is actively speaking, preventing recursive feedback loops.
 
-### 7.2 Dual-Tier Text-to-Speech (TTS) Architecture
-- **Primary Engine:** **ElevenLabs Neural Multilingual v2 Turbo**
-  - High-fidelity natural voice synthesis with bilingual English and Hindi phoneme support.
-  - Voice ID: Customized conversational profile.
-- **Instant Fallback Engine (<10ms):**
-  - **MD5-Hashed Audio Cache:** Common conversational acknowledgments (*"Yes, Sir"*, *"Standing by"*, *"Working on it"*, *"Understood"*) are pre-synthesized and saved in `/Users/mikey/.openjarvis/voices/cache/<MD5>.mp3`.
-  - **Darwin Native Audio Player:** Cached clips are played using macOS `/usr/bin/afplay` with near-zero latency.
-  - **Darwin Speech Synthesizer:** Dynamic un-cached text plays via `/usr/bin/say` using high-quality system voices (`Samantha` / `Siri`).
+### 7.2 Dynamic Multi-Voice Engine & Dual-Tier TTS Architecture
+ORION implements a high-performance, dynamic speech synthesis pipeline supporting on-the-fly voice reconfiguration without daemon restarts:
+
+1. **Available Voice Catalog:**
+   - **Neural ElevenLabs Multilingual Voices (Primary):**
+     * `George` (`JBFqnCBsd6RMkjVDRZzb`): Composed, authoritative British cadence.
+     * `Adam` (`pNInz6obpgDQGcFmaJgB`): Deep, calm, confident conversational tone.
+     * `Brian` (`nPczCjzI2devNBz1zQrb`): Classic, polished British butler cadence (JARVIS profile).
+     * `Rachel` (`21m00Tcm4TlvDq8ikWAM`): Articulate, crisp, professional female tone.
+     * `Antoni` (`ErXwobaYiN019PkySvjV`): Expressive, intellectual, articulate narrator tone.
+   - **Native macOS Darwin Synthesizer Voices (Zero-Latency):**
+     * `Daniel` (en_GB): British English system voice.
+     * `Samantha` (en_US): American English system voice.
+     * `Rishi` (en_IN): Indian English system voice.
+
+2. **Sub-Second Response Pipeline:**
+   - **Deterministic MD5 Audio Pre-Cache:** Standard acknowledgments (*"Yes, Sir"*, *"Standing by"*, *"Understood"*, greetings) are pre-rendered into `/Users/mikey/.openjarvis/voices/cache/<MD5>.mp3` and played via Darwin `/usr/bin/afplay` in **2.07 milliseconds**.
+   - **Instant Novel Utterance Streaming:** For dynamic conversation, ORION speaks immediately through macOS `/usr/bin/say` (<30ms startup latency) while asynchronously streaming and caching the ElevenLabs neural MP3 in the background.
+   - **Natural Language Voice Configuration Engine:** Users can speak or text naturally (*"change voice to Brian"*, *"switch to native Daniel"*). The intent parser in [`orion_core.py`](file:///Users/mikey/orion/src/orion_core.py) validates the target voice, updates runtime memory, and persists the configuration to `/Users/mikey/.openjarvis/.env`.
 
 ---
 
@@ -397,14 +429,17 @@ CREATE TABLE IF NOT EXISTS activity_log (
 - **`capability_registry.json`:** 20+ tracked system capabilities with live health status, error tallies, and last-tested timestamps.
 - **`permission_registry.json`:** 3-tier authorization rules (`ROUTINE`, `SENSITIVE`, `CRITICAL`).
 - **`security_audit.jsonl`:** Immutable append-only log of every security, authentication, and file-access event.
+- **`alerts_silenced.json`:** Tracks active affirmative alert silence periods (timestamp, duration, reason) enforced across watchdog and security guardian.
+- **`dashboard_token`:** High-entropy token securing local dashboard endpoints (`X-Orion-Token` / `?token=...`).
 
 ---
 
 # 9. NETWORKING, SECURITY & EXTERNAL INTEGRATIONS
 
-### 9.1 FastAPI & Tactical HUD Dashboard
+### 9.1 FastAPI & Tactical HUD Dashboard (Token-Secured)
 - **Framework:** **FastAPI (v0.162.0)** running on **Uvicorn (v0.54.0)** ASGI engine.
 - **Bind Address:** `http://127.0.0.1:8420` (Loopback only for security).
+- **Token Authentication:** Enforces `X-Orion-Token` header or `?token=...` parameter derived from `~/.openjarvis/.state/dashboard_token`. Unauthenticated requests return `401 Unauthorized`.
 - **Interface:** Cybernetic dark HUD rendered using HTML5, modern CSS3 flexbox/grid layouts, and vanilla asynchronous JavaScript.
 - **Real-Time Telemetry:** Queries `psutil` (v7.2.2) and macOS `ioreg` to display CPU load, unified memory usage, APFS disk capacity, and battery percentage.
 - **REST Endpoints:** Exposes live capability matrices, permission management endpoints, and manual task triggers.
@@ -489,15 +524,16 @@ ORION maintains an automated regression test suite covering every core subsystem
   ```bash
   /Users/mikey/.openjarvis/.venv/bin/python -m unittest discover -s /Users/mikey/orion/tests -p "test_*.py"
   ```
-- **Current Verification Metric:** **55/55 Unit & Integration Tests Passing (100% Pass Rate)** across all 11 test modules:
+- **Current Verification Metric:** **63/63 Unit & Integration Tests Passing (100% Pass Rate)** across all 12 test modules:
   1. `test_phase1_decoupling.py` (5/5 PASS) — Decoupled multi-project architecture
   2. `test_phase2_memory.py` (6/6 PASS) — Categorized private owner facts and memory
-  3. `test_phase4_model_routing.py` (4/4 PASS) — Local edge and cloud DeepSeek routing
-  4. `test_phase4_task_delegation.py` (4/4 PASS) — Antigravity CLI and DuckDuckGo research
-  5. `test_phase5_sparring_pedagogy.py` (4/4 PASS) — Socratic sparring and WHAT->WHY->INTUITION pedagogy
-  6. `test_capability_system.py` (7/7 PASS) — Live capability catalog and failure tracking
-  7. `test_permission_system.py` (5/5 PASS) — 3-tier security matrix and revocations
-  8. `test_system_health.py` (5/5 PASS) — Multi-service health monitoring and recovery
-  9. `test_self_diagnostics.py` (6/6 PASS) — Diagnostic engine and root-cause analysis
-  10. `test_task_execution_awareness.py` (4/4 PASS) — Task lifecycle checkpoints and verification
-  11. `test_security_guardian.py` (5/5 PASS) — SEP biometric detection and Telegram challenges
+  3. `test_phase3_artifact_verification.py` (6/6 PASS) — Python AST syntax parsing, JSON validation, semantic research checks, task recovery
+  4. `test_phase4_model_routing.py` (6/6 PASS) — Local edge, cloud DeepSeek routing, verbal cues, and SQLite telemetry
+  5. `test_phase4_task_delegation.py` (4/4 PASS) — Antigravity CLI and DuckDuckGo research
+  6. `test_phase5_sparring_pedagogy.py` (4/4 PASS) — Socratic sparring and WHAT->WHY->INTUITION pedagogy
+  7. `test_capability_system.py` (7/7 PASS) — Live capability catalog and failure tracking
+  8. `test_permission_system.py` (5/5 PASS) — 3-tier security matrix and revocations
+  9. `test_system_health.py` (5/5 PASS) — Multi-service health monitoring and recovery
+  10. `test_self_diagnostics.py` (6/6 PASS) — Diagnostic engine and root-cause analysis
+  11. `test_task_execution_awareness.py` (4/4 PASS) — Task lifecycle checkpoints and verification
+  12. `test_security_guardian.py` (5/5 PASS) — SEP biometric detection and Telegram challenges

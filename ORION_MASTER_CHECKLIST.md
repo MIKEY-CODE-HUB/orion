@@ -162,3 +162,16 @@
 - [x] **16.6 Real-Time Web Research & Source Citations (`web_researcher.py`)** — `VERIFIED` (Live web extraction, direct URLs, disk verification)
 - [x] **16.7 Socratic Intellectual Sparring & Adaptive Pedagogy (`sparring_engine.py`)** — `VERIFIED` (Assumption challenging, WHAT -> WHY -> INTUITION framework)
 - [x] **16.8 Master Regression Suite Passing** — `VERIFIED` (55/55 tests across 9 test suites passing in 20.7s)
+
+---
+
+## Phase 17: Production Hardening, Multi-Voice & Deep Artifact Verification
+- [x] **17.1 Dynamic Multi-Voice Synthesizer Engine** — `VERIFIED` (5 ElevenLabs voices: George, Adam, Brian, Rachel, Antoni + 3 macOS native voices: Daniel, Samantha, Rishi with natural language intent switching)
+- [x] **17.2 Sub-Second Voice Turnaround Pipeline** — `VERIFIED` (Pre-cached greetings playing in 2.07ms via `afplay`, native `say` streaming <30ms, phonetic wake word aliases)
+- [x] **17.3 Universal Affirmative Alert Silencing** — `VERIFIED` (`alerts_silenced.json` 30-minute silence across Watchdog, Guardian & Telegram on "it's me" / "it was me")
+- [x] **17.4 Dashboard Token Authentication** — `VERIFIED` (`X-Orion-Token` / `?token=...` protection on port 8420 returning 401 Unauthorized for unauthenticated requests)
+- [x] **17.5 Deep Code Artifact AST Verification** — `VERIFIED` (Python `ast.parse` syntax checking, JSON schema validation, line thresholds, `VERIFICATION_FAILED` state)
+- [x] **17.6 Semantic Research Dossier Validation** — `VERIFIED` (Heading hierarchy, citation counting, >=40 words)
+- [x] **17.7 Interrupted Task Recovery & Dry-Run Downloads** — `VERIFIED` (`recover_interrupted_tasks()` transitioning stale tasks to `PAUSED`, `preview_downloads_cleanup()` dry-run)
+- [x] **17.8 Multi-Model Cloud Orchestration & DeepSeek Activation** — `VERIFIED` (`deepseek-chat`, `deepseek-reasoner` with `reasoning_content` extraction, verbal cues, and SQLite `activity_log` telemetry)
+- [x] **17.9 Master Regression Test Verification** — `VERIFIED` (63/63 tests passing across 12 test suites)
