@@ -14,7 +14,8 @@ from datetime import datetime
 from pathlib import Path
 
 import secrets
-from fastapi import FastAPI, Request
+import asyncio
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 import psutil
 
@@ -444,45 +445,82 @@ HTML_DASHBOARD = """
             feed.scrollTop = feed.scrollHeight;
         }
 
+        function applyTelemetry(data) {
+            if (!data) return;
+            // CPU
+            if (data.cpu_percent !== undefined) {
+                document.getElementById('cpu-val').innerText = data.cpu_percent + '%';
+                document.getElementById('cpu-num').innerText = data.cpu_percent + '%';
+                document.getElementById('cpu-bar').style.width = data.cpu_percent + '%';
+            }
+            // RAM
+            if (data.ram_percent !== undefined) {
+                document.getElementById('ram-val').innerText = data.ram_percent + '% (' + data.ram_used_gb + ' / ' + data.ram_total_gb + ' GB)';
+                document.getElementById('ram-bar').style.width = data.ram_percent + '%';
+            }
+            // Disk
+            if (data.disk_free_gb !== undefined) {
+                document.getElementById('disk-val').innerText = data.disk_free_gb + ' GB free of ' + data.disk_total_gb + ' GB';
+                document.getElementById('disk-bar').style.width = (100 - (data.disk_free_gb / data.disk_total_gb * 100)) + '%';
+            }
+            // Battery
+            if (data.battery) {
+                document.getElementById('batt-val').innerText = data.battery || 'AC Power';
+            }
+            // Security
+            if (data.security) {
+                document.getElementById('sec-filevault').innerText = data.security.filevault || '--';
+                document.getElementById('sec-touchid').innerText = data.security.touch_id || '--';
+                document.getElementById('sec-sip').innerText = data.security.sip || '--';
+                document.getElementById('sec-firewall').innerText = data.security.firewall || '--';
+                document.getElementById('sec-lastunlock').innerText = data.security.last_unlock_method || 'Touch ID (SEP Verified)';
+            }
+            // Dynamic Project Workspaces
+            if (data.active_project) {
+                document.getElementById('proj-active').innerText = data.active_project;
+                document.getElementById('proj-count').innerText = data.project_count + ' Registered';
+                document.getElementById('proj-name').innerText = data.active_project;
+                document.getElementById('proj-tech').innerText = data.active_project_tech || 'Dynamic';
+                document.getElementById('proj-path').innerText = data.active_project_path || '--';
+            }
+        }
+
+        let wsConnected = false;
+        function initWebSocket() {
+            try {
+                const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+                const ws = new WebSocket(`${proto}//${window.location.host}/ws/telemetry?token=${ORION_TOKEN}`);
+                ws.onopen = function() {
+                    wsConnected = true;
+                    appendLog(new Date().toLocaleTimeString(), "Telemetry WebSocket Connected", "log-info");
+                };
+                ws.onmessage = function(ev) {
+                    try {
+                        const data = JSON.parse(ev.data);
+                        applyTelemetry(data);
+                    } catch(e) {}
+                };
+                ws.onclose = function() {
+                    wsConnected = false;
+                    setTimeout(initWebSocket, 4000);
+                };
+                ws.onerror = function() {
+                    wsConnected = false;
+                };
+            } catch(e) {
+                wsConnected = false;
+            }
+        }
+        initWebSocket();
+
         async function fetchTelemetry() {
+            if (wsConnected) return; // WebSocket is handling live telemetry
             try {
                 const res = await fetch('/api/telemetry', {
                     headers: {'X-Orion-Token': ORION_TOKEN}
                 });
                 const data = await res.json();
-                
-                // CPU
-                document.getElementById('cpu-val').innerText = data.cpu_percent + '%';
-                document.getElementById('cpu-num').innerText = data.cpu_percent + '%';
-                document.getElementById('cpu-bar').style.width = data.cpu_percent + '%';
-
-                // RAM
-                document.getElementById('ram-val').innerText = data.ram_percent + '% (' + data.ram_used_gb + ' / ' + data.ram_total_gb + ' GB)';
-                document.getElementById('ram-bar').style.width = data.ram_percent + '%';
-
-                // Disk
-                document.getElementById('disk-val').innerText = data.disk_free_gb + ' GB free of ' + data.disk_total_gb + ' GB';
-                document.getElementById('disk-bar').style.width = (100 - (data.disk_free_gb / data.disk_total_gb * 100)) + '%';
-
-                // Battery
-                document.getElementById('batt-val').innerText = data.battery || 'AC Power';
-
-                // Security
-                document.getElementById('sec-filevault').innerText = data.security.filevault;
-                document.getElementById('sec-touchid').innerText = data.security.touch_id;
-                document.getElementById('sec-sip').innerText = data.security.sip;
-                document.getElementById('sec-firewall').innerText = data.security.firewall;
-                document.getElementById('sec-lastunlock').innerText = data.security.last_unlock_method || 'Touch ID (SEP Verified)';
-
-                // Dynamic Project Workspaces
-                if (data.active_project) {
-                    document.getElementById('proj-active').innerText = data.active_project;
-                    document.getElementById('proj-count').innerText = data.project_count + ' Registered';
-                    document.getElementById('proj-name').innerText = data.active_project;
-                    document.getElementById('proj-tech').innerText = data.active_project_tech || 'Dynamic';
-                    document.getElementById('proj-path').innerText = data.active_project_path || '--';
-                }
-
+                applyTelemetry(data);
             } catch (e) {
                 console.error("Telemetry error", e);
             }
@@ -652,6 +690,21 @@ def get_telemetry():
         "active_project_tech": active_proj.get("tech_stack", "Dynamic Stack"),
         "active_project_path": active_proj.get("path", str(Path.home()))
     }
+
+@app.websocket("/ws/telemetry")
+async def websocket_telemetry(websocket: WebSocket):
+    token = websocket.query_params.get("token") or websocket.headers.get("x-orion-token")
+    if token != DASHBOARD_TOKEN:
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    try:
+        while True:
+            telemetry = get_telemetry()
+            await websocket.send_json(telemetry)
+            await asyncio.sleep(2.0)
+    except (WebSocketDisconnect, Exception):
+        pass
 
 @app.post("/api/action")
 async def execute_action(request: Request):

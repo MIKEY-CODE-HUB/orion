@@ -10,8 +10,10 @@ import sys
 import unittest
 from pathlib import Path
 
-# Add scripts directory to path
-sys.path.insert(0, str(Path.home() / ".openjarvis/scripts"))
+# Add src and scripts directory to path
+SRC_DIR = Path(__file__).resolve().parent.parent / "src"
+sys.path.insert(0, str(SRC_DIR))
+sys.path.insert(1, str(Path.home() / ".openjarvis/scripts"))
 import sparring_engine
 import orion_core
 

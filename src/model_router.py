@@ -131,8 +131,9 @@ def generate_deepseek_completion(
     max_tokens: int = 500,
     temperature: float = 0.5,
     timeout_sec: float = 15.0
-) -> Optional[str]:
-    """Execute high-order cloud reasoning via DeepSeek OpenAI-compatible API."""
+) -> Optional[Dict[str, Any]]:
+    """Execute high-order cloud reasoning via DeepSeek OpenAI-compatible API.
+    Returns dict with 'content', 'reasoning_content', and 'usage' if successful, or None."""
     api_key = get_api_key("DEEPSEEK_API_KEY")
     if not api_key:
         return None
@@ -155,16 +156,56 @@ def generate_deepseek_completion(
                 choices = data.get("choices", [])
                 if choices:
                     msg = choices[0].get("message", {})
-                    # For deepseek-reasoner, both reasoning_content and content may exist
                     content = msg.get("content", "")
                     reasoning = msg.get("reasoning_content", "")
-                    if content and content.strip():
-                        return content.strip()
-                    elif reasoning and reasoning.strip():
-                        return reasoning.strip()
+                    usage = data.get("usage", {})
+                    primary = (content or reasoning or "").strip()
+                    if primary:
+                        return {
+                            "content": content.strip() if content else "",
+                            "reasoning_content": reasoning.strip() if reasoning else "",
+                            "primary_text": primary,
+                            "usage": usage
+                        }
     except Exception:
         pass
     return None
+
+def stream_deepseek_completion(
+    messages: List[Dict[str, str]],
+    model_name: str = "deepseek-chat",
+    max_tokens: int = 500,
+    timeout_sec: float = 20.0
+):
+    """Stream token chunks from DeepSeek API in real-time."""
+    api_key = get_api_key("DEEPSEEK_API_KEY")
+    if not api_key:
+        return
+    try:
+        url = "https://api.deepseek.com/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json"
+        }
+        payload = {
+            "model": model_name,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "stream": True
+        }
+        with httpx.Client(timeout=timeout_sec) as client:
+            with client.stream("POST", url, headers=headers, json=payload) as response:
+                for line in response.iter_lines():
+                    if line.startswith("data: ") and line != "data: [DONE]":
+                        try:
+                            chunk = json.loads(line[6:])
+                            delta = chunk.get("choices", [{}])[0].get("delta", {})
+                            if "content" in delta and delta["content"]:
+                                yield delta["content"]
+                        except Exception:
+                            continue
+    except Exception:
+        return
 
 def route_and_generate(
     prompt: str,
@@ -179,14 +220,22 @@ def route_and_generate(
     tier = force_tier or classify_query_intent(prompt)
     t0 = time.time()
     result = None
+    reasoning_content = None
     actual_tier_used = tier
     
     if tier in [ModelTier.DEEPSEEK_CLOUD, ModelTier.DEEPSEEK_REASONER, ModelTier.DEEPSEEK_CHAT]:
         model_target = "deepseek-reasoner" if tier == ModelTier.DEEPSEEK_REASONER else "deepseek-chat"
-        result = generate_deepseek_completion(messages, model_name=model_target, max_tokens=max(max_tokens, 200))
-        if not result and model_target == "deepseek-reasoner":
+        ds_res = generate_deepseek_completion(messages, model_name=model_target, max_tokens=max(max_tokens, 200))
+        if ds_res:
+            result = ds_res.get("primary_text")
+            reasoning_content = ds_res.get("reasoning_content")
+        elif model_target == "deepseek-reasoner":
             # Fallback to deepseek-chat
-            result = generate_deepseek_completion(messages, model_name="deepseek-chat", max_tokens=max(max_tokens, 200))
+            ds_res = generate_deepseek_completion(messages, model_name="deepseek-chat", max_tokens=max(max_tokens, 200))
+            if ds_res:
+                result = ds_res.get("primary_text")
+                reasoning_content = ds_res.get("reasoning_content")
+                actual_tier_used = ModelTier.DEEPSEEK_CLOUD
         if not result:
             # Fallback to local reasoning or fast local
             actual_tier_used = ModelTier.REASONING_LOCAL
@@ -203,7 +252,10 @@ def route_and_generate(
         result = generate_local_completion(messages, model_name=FAST_LOCAL_MODEL, max_tokens=max_tokens)
         if not result and is_deepseek_configured():
             actual_tier_used = ModelTier.DEEPSEEK_CLOUD
-            result = generate_deepseek_completion(messages, max_tokens=max_tokens)
+            ds_res = generate_deepseek_completion(messages, max_tokens=max_tokens)
+            if ds_res:
+                result = ds_res.get("primary_text")
+                reasoning_content = ds_res.get("reasoning_content")
 
     elapsed = round(time.time() - t0, 3)
 
@@ -215,6 +267,7 @@ def route_and_generate(
                 "requested_tier": tier.value if hasattr(tier, "value") else str(tier),
                 "actual_tier": actual_tier_used.value if hasattr(actual_tier_used, "value") else str(actual_tier_used),
                 "latency_sec": elapsed,
+                "has_reasoning": reasoning_content is not None,
                 "success": result is not None
             })
         except Exception:
@@ -223,6 +276,7 @@ def route_and_generate(
     return {
         "success": result is not None,
         "content": result,
+        "reasoning_content": reasoning_content,
         "requested_tier": tier.value if hasattr(tier, "value") else str(tier),
         "actual_tier": actual_tier_used.value if hasattr(actual_tier_used, "value") else str(actual_tier_used),
         "latency_sec": elapsed

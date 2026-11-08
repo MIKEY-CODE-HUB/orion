@@ -12,8 +12,10 @@ import unittest
 import time
 from pathlib import Path
 
-# Add scripts directory to path
-sys.path.insert(0, str(Path.home() / ".openjarvis/scripts"))
+# Add src and scripts directory to path
+SRC_DIR = Path(__file__).parent.parent / "src"
+sys.path.insert(0, str(SRC_DIR))
+sys.path.insert(1, str(Path.home() / ".openjarvis/scripts"))
 import model_router
 from model_router import ModelTier
 import orion_core

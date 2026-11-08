@@ -24,9 +24,10 @@ import time
 from pathlib import Path
 from datetime import datetime
 
-# Add scripts directory to path
-SCRIPTS_DIR = Path.home() / ".openjarvis/scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
+# Add src and scripts directory to path
+SRC_DIR = Path(__file__).resolve().parent.parent / "src"
+sys.path.insert(0, str(SRC_DIR))
+sys.path.insert(1, str(Path.home() / ".openjarvis/scripts"))
 
 import capability_manager
 from capability_manager import CapabilityStatus, SecurityLevel, CapabilityRegistry

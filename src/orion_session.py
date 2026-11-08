@@ -256,6 +256,11 @@ class ConversationSession:
                 self.context = data.get("context", self.context)
                 self.session_start = data.get("session_start", time.time())
                 self.last_interaction = data.get("last_interaction", time.time())
+                # Auto-transition stale active conversation to STANDBY after 5 minutes of inactivity
+                if self.state == SessionState.ACTIVE_CONVERSATION:
+                    if time.time() - self.last_interaction > 300:
+                        self.state = SessionState.STANDBY
+                        self.save()
         except Exception:
             pass
 

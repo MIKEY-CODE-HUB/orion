@@ -14,8 +14,10 @@ import tempfile
 import json
 from pathlib import Path
 
-# Add scripts directory to path
-sys.path.insert(0, str(Path.home() / ".openjarvis/scripts"))
+# Add src and scripts directory to path
+SRC_DIR = Path(__file__).resolve().parent.parent / "src"
+sys.path.insert(0, str(SRC_DIR))
+sys.path.insert(1, str(Path.home() / ".openjarvis/scripts"))
 import persistent_memory
 import project_manager
 import capability_registry

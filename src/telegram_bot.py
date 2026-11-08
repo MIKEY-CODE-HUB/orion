@@ -101,7 +101,14 @@ def handle_callback_query(cb):
 
     if data.startswith("auth_yes:"):
         cid = data.split("auth_yes:", 1)[-1]
-        CHALLENGE_FILE.write_text(json.dumps({"status": "CONFIRMED_BY_OWNER", "cid": cid, "time": time.time()}))
+        CHALLENGE_FILE.write_text(json.dumps({
+            "status": "CONFIRMED_BY_OWNER",
+            "challenge_id": cid,
+            "cid": cid,
+            "time": time.time()
+        }))
+        # Silence alerts for 30 minutes
+        security_audit.silence_alerts(1800, reason="Owner inline button confirmation")
         security_audit.log_security_event(
             "AUTH_CHALLENGE", "INFO", "TELEGRAM",
             {"challenge_id": cid, "resolution": "CONFIRMED_BY_OWNER"},
@@ -117,7 +124,12 @@ def handle_callback_query(cb):
 
     elif data.startswith("auth_no:"):
         cid = data.split("auth_no:", 1)[-1]
-        CHALLENGE_FILE.write_text(json.dumps({"status": "REJECTED_LOCK_IMMEDIATELY", "cid": cid, "time": time.time()}))
+        CHALLENGE_FILE.write_text(json.dumps({
+            "status": "REJECTED_LOCK_IMMEDIATELY",
+            "challenge_id": cid,
+            "cid": cid,
+            "time": time.time()
+        }))
         # Immediately lock Mac!
         orion_core.lock_mac()
         security_audit.log_security_event(

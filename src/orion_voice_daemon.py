@@ -106,6 +106,7 @@ def main_loop():
         speech_thresh = calibrate_ambient_noise(stream)
         pre_buffer = deque(maxlen=4)  # ~320ms pre-speech buffer
         idle_chunks = 0
+        zero_audio_chunks = 0
         
         print("\n[ORION STATE: STANDBY] Listening for 'Hello Orion', 'Sign On', or press Tab+O to wake...", flush=True)
 
@@ -131,8 +132,20 @@ def main_loop():
                 chunk, _ = stream.read(CHUNK_SIZE)
                 rms = np.sqrt(np.mean(chunk**2))
 
+                # Track persistent zero-audio symptom caused by macOS TCC background restrictions
+                if rms < 0.00005:
+                    zero_audio_chunks += 1
+                    if zero_audio_chunks == 150:  # ~12 seconds of pure zero audio
+                        if session.state == orion_session.SessionState.ACTIVE_CONVERSATION:
+                            print("  [AUDIO DIAGNOSTIC] CoreAudio is feeding zero amplitude (RMS: 0.0).", flush=True)
+                            print("  macOS TCC privacy policy denies microphone access to headless launchd services.", flush=True)
+                            print("  To restore voice hearing, launch interactively in a Terminal window.", flush=True)
+                        zero_audio_chunks = 0
+                else:
+                    zero_audio_chunks = 0
+
                 # Background adaptation: gently track quiet ambient levels
-                if rms < speech_thresh:
+                if rms < speech_thresh and rms >= 0.00005:
                     idle_chunks += 1
                     if idle_chunks > 120:  # ~10 seconds of quiet
                         idle_chunks = 0

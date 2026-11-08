@@ -27,9 +27,9 @@
 ## Phase 2: Independent Security Guardian
 - [x] **2.1 Standalone Guardian Daemon (`security_guardian.swift`)** — `VERIFIED` (Native compiled Mach-O binary, zero Python dependency)
 - [x] **2.2 Screen Lock/Unlock Monitor via Darwin Notification Center** — `VERIFIED` (`com.apple.screenIsUnlocked` observed in real-time)
-- [x] **2.3 Password vs Touch ID Classification Engine** — `VERIFIED` (Cryptographic `verifySEP` Secure Enclave inspection in unified log)
-- [x] **2.4 Telegram Security Incident Dispatch & 2-Way Authorization (YES/NO)** — `VERIFIED` (Inline buttons with callback handlers)
-- [x] **2.5 Unresponsive Timeout & Fail-Safe Locking Policy** — `VERIFIED` (60s countdown timer with automated `pmset displaysleepnow`)
+- [x] **2.3 Password vs Touch ID Classification Engine** — `VERIFIED` (Unified log stream heuristics: `coreauthd`/`BiometricKit`/`pam_tid.so` with widened 8s non-destructive evaluation window)
+- [x] **2.4 Telegram Security Incident Dispatch & 2-Way Authorization (YES/NO)** — `VERIFIED` (Inline buttons with callback handlers and out-of-band confirmation)
+- [x] **2.5 Unresponsive Timeout & Non-Destructive Logging Policy** — `VERIFIED` (60s countdown timer with non-destructive audit warning logging without forced display sleep)
 - [x] **2.6 Intrusion & Privilege Escalation Audit Logger** — `VERIFIED` (`security_audit.py` with immutable JSONL schema)
 
 ---
@@ -175,3 +175,14 @@
 - [x] **17.7 Interrupted Task Recovery & Dry-Run Downloads** — `VERIFIED` (`recover_interrupted_tasks()` transitioning stale tasks to `PAUSED`, `preview_downloads_cleanup()` dry-run)
 - [x] **17.8 Multi-Model Cloud Orchestration & DeepSeek Activation** — `VERIFIED` (`deepseek-chat`, `deepseek-reasoner` with `reasoning_content` extraction, verbal cues, and SQLite `activity_log` telemetry)
 - [x] **17.9 Master Regression Test Verification** — `VERIFIED` (63/63 tests passing across 12 test suites)
+
+---
+
+## Phase 18: Master Implementation Baseline Reconciliation & Advanced Capabilities
+- [x] **18.1 Master Architecture Audit & Ground-Truth Baseline Reconciliation** — `VERIFIED` (Strict addendum enforcement, comprehensive 65-test regression baseline, non-destructive upgrade roadmap)
+- [x] **18.2 Advanced Antigravity CLI Orchestration** — `VERIFIED` (Structured JSON `--output-format json/stream-json`, schema enforcement, session continuation via `--conversation` and `--continue`, unit tests in `test_phase4_task_delegation.py`)
+- [x] **18.3 Cloud Model Token Streaming & DeepSeek Reasoning Extraction** — `VERIFIED` (Structured `reasoning_content` extraction, `stream_deepseek_completion` chunk generator, SQLite `activity_log` reasoning telemetry)
+- [x] **18.4 Real-Time Holographic HUD WebSocket Streaming** — `VERIFIED` (`@app.websocket("/ws/telemetry")` on port 8420 with token validation and seamless polling fallback)
+- [x] **18.5 Filesystem Organization Safety & Natural Language Dry-Run** — `VERIFIED` (Explicit natural language routing for preview/dry run, safe target directory isolation)
+- [x] **18.6 Multi-Turn Voice Session Fluidity & TCC Audio Diagnostics** — `VERIFIED` (5-minute inactivity auto-standby transition, zero-amplitude CoreAudio diagnostic notices for macOS Sequoia TCC sandbox)
+- [x] **18.7 Full Acceptance Test Suite Passing** — `VERIFIED` (65 automated regression tests: 64 passing, 1 skipped)

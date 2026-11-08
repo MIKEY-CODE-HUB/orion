@@ -43,11 +43,18 @@ def is_antigravity_available() -> bool:
 def delegate_task(
     task_description: str,
     workspace_path: Optional[str] = None,
-    timeout_sec: int = 15
+    timeout_sec: int = 15,
+    output_format: str = "text",
+    conversation_id: Optional[str] = None,
+    continue_last: bool = False,
+    model: Optional[str] = None,
+    effort: Optional[str] = None,
+    json_schema: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Delegate a software engineering task to the Antigravity CLI.
     Runs non-interactively using `--print`.
+    Supports structured output (text, json, stream-json), session continuation, and schema enforcement.
     """
     bin_path = find_agy_binary()
     if not bin_path:
@@ -59,11 +66,18 @@ def delegate_task(
         }
 
     if os.environ.get("ORION_TEST_MODE") == "1":
+        simulated_output = "Simulated Antigravity execution artifact verified."
+        parsed = None
+        if output_format == "json":
+            parsed = {"status": "success", "artifact": simulated_output}
+            simulated_output = json.dumps(parsed)
         return {
             "success": True,
             "status": "COMPLETED",
             "message": "Task completed via Antigravity CLI in 0.05s (Test Mode).",
-            "output": "Simulated Antigravity execution artifact verified.",
+            "output": simulated_output,
+            "parsed_json": parsed,
+            "conversation_id": conversation_id or "test-conv-001",
             "latency_sec": 0.05
         }
 
@@ -73,6 +87,24 @@ def delegate_task(
         "--print-timeout", f"{timeout_sec}s",
         "--dangerously-skip-permissions"
     ]
+
+    if output_format in ["json", "stream-json"]:
+        cmd.extend(["--output-format", output_format])
+
+    if conversation_id:
+        cmd.extend(["--conversation", str(conversation_id)])
+    elif continue_last:
+        cmd.append("--continue")
+
+    if model:
+        cmd.extend(["--model", str(model)])
+
+    if effort:
+        cmd.extend(["--effort", str(effort)])
+
+    if json_schema:
+        cmd.extend(["--json-schema", str(json_schema)])
+
     if workspace_path and Path(workspace_path).exists():
         cmd.extend(["--add-dir", str(workspace_path)])
 
@@ -89,15 +121,21 @@ def delegate_task(
         err = proc.stderr.strip()
 
         if proc.returncode == 0 and out:
+            parsed = None
+            if output_format == "json":
+                try:
+                    parsed = json.loads(out)
+                except Exception:
+                    pass
             return {
                 "success": True,
                 "status": "COMPLETED",
                 "message": f"Task completed via Antigravity CLI in {elapsed}s.",
                 "output": out,
+                "parsed_json": parsed,
                 "latency_sec": elapsed
             }
         else:
-            # Fallback or error report
             return {
                 "success": False,
                 "status": "FAILED",
@@ -120,3 +158,32 @@ def delegate_task(
             "message": f"Failed to execute Antigravity CLI: {e}",
             "output": None
         }
+
+def resume_conversation(
+    conversation_id: str,
+    prompt: str,
+    workspace_path: Optional[str] = None,
+    timeout_sec: int = 15
+) -> Dict[str, Any]:
+    """Resume an existing Antigravity multi-turn agentic conversation by ID."""
+    return delegate_task(
+        task_description=prompt,
+        workspace_path=workspace_path,
+        timeout_sec=timeout_sec,
+        conversation_id=conversation_id
+    )
+
+def delegate_structured_task(
+    task_description: str,
+    schema: Dict[str, Any],
+    workspace_path: Optional[str] = None,
+    timeout_sec: int = 20
+) -> Dict[str, Any]:
+    """Delegate a task with strict JSON schema output enforcement."""
+    return delegate_task(
+        task_description=task_description,
+        workspace_path=workspace_path,
+        timeout_sec=timeout_sec,
+        output_format="json",
+        json_schema=json.dumps(schema)
+    )

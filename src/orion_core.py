@@ -752,6 +752,8 @@ def handle_command(text):
 
     # 9. Downloads Organization & Audit ("Orion, organize my Downloads folder")
     if "download" in norm:
+        if any(w in norm for w in ["preview", "dry run", "dryrun", "plan", "simulate"]):
+            return downloads_organizer.preview_downloads_cleanup()
         if any(w in norm for w in ["organize", "clean", "tidy", "sort"]):
             return downloads_organizer.organize_downloads()
         if any(w in norm for w in ["audit", "analyze", "check", "scan", "report"]):

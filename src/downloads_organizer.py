@@ -148,7 +148,7 @@ def organize_downloads(downloads_dir=None, dry_run: bool = False):
                 break
 
         # Don't move files that are already inside folders
-        cat_dir = DOWNLOADS_DIR / target_category
+        cat_dir = target_dir / target_category
         cat_dir.mkdir(parents=True, exist_ok=True)
 
         target_path = cat_dir / file_path.name
