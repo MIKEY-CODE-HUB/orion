@@ -99,3 +99,45 @@ Add an `idempotency_key` field to `TaskExecutionRecord`:
 ### Consequences
 - **Positive:** Enforces idempotency across repeated requests; safe CLI and UI re-triggers.
 - **Negative:** Tasks that are intentionally intended to run again on the same path require a distinct timestamp or forced refresh parameter.
+
+---
+
+## ADR 006: Provider-Neutral Model Adapter with Deterministic Offline Fallback
+
+### Context
+Milestone M2 requires model abstraction to decouple Orion from specific LLM engines (Ollama or cloud APIs) while supporting structured tool calling and preventing unhandled crashes when external endpoints or local sockets are restricted.
+
+### Decision
+Implement `UnifiedModelAdapter` in `src/model_adapter.py` supporting `OllamaModelProvider`, `OpenAICompatibleProvider`, and a `DeterministicMockProvider`. The adapter executes a priority fallback chain (Cloud -> Local Edge -> Mock Fallback) and logs telemetry to SQLite.
+
+### Consequences
+- **Positive:** Zero unhandled crashes during offline or sandboxed test runs; seamless transition between local Qwen models and cloud frontier models; structured JSON schemas for tool calling.
+- **Negative:** Mock provider replies are deterministic and template-based when no live engine is reachable.
+
+---
+
+## ADR 007: Scoped Persistent Memory Namespaces with Sensitivity and Validity
+
+### Context
+Orion requires memory separation across global user preferences, project-specific architectures, and ephemeral session states, with sensitivity filtering (PUBLIC, INTERNAL, CONFIDENTIAL) and deprecation without data destruction.
+
+### Decision
+Add the `scoped_memories` table to SQLite (`persistent_memory.py`) and high-level manager `src/memory_namespaces.py`. Memory entries contain `id`, `owner_scope`, `kind`, `content`, `provenance`, `validity`, `sensitivity`, and `metadata`. Active queries filter out `DEPRECATED` memories, while search and context injection enforce word/token budgets.
+
+### Consequences
+- **Positive:** Project memories remain strictly isolated from global preferences; sensitive data can be filtered before prompt injection; full auditability of memory provenance.
+- **Negative:** Complex multi-entity graph queries still require SQL joins; suitable for key-value and text memory without needing heavy vector databases for M2.
+
+---
+
+## ADR 008: Specialist Agent Roster and Capability Confinement
+
+### Context
+Invariant #4 mandates that agents operate in scoped workspaces and cannot self-expand permissions. A subagent must not execute operations outside its approved capability roster or violate parent task policy bounds.
+
+### Decision
+Implement `DelegationEngine` in `src/task_delegation.py` defining specialist agent profiles (`agent_filesystem_worker`, `agent_researcher`, `agent_engineer`, `agent_general_assistant`). Delegated subtasks (`DelegatedSubtask`) must match the agent's allowed capabilities and inherit parent filesystem policies. Unauthorized capability calls or path boundary violations are immediately transitioned to `BLOCKED`.
+
+### Consequences
+- **Positive:** Defense-in-depth security boundary; complete containment of autonomous agent actuators; child subtasks link back to parent tasks with verifiable execution receipts.
+- **Negative:** New agent roles must be explicitly declared and registered with their allowed capabilities before delegating work to them.

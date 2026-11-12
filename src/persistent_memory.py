@@ -98,6 +98,24 @@ def init_memory_db():
                     details TEXT
                 )
             """)
+
+            # 5. Scoped Memories Table (Milestone M2)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS scoped_memories (
+                    id TEXT PRIMARY KEY,
+                    owner_scope TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    provenance TEXT,
+                    validity TEXT NOT NULL DEFAULT 'ACTIVE',
+                    sensitivity TEXT NOT NULL DEFAULT 'INTERNAL',
+                    metadata_json TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_scope ON scoped_memories (owner_scope)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_kind ON scoped_memories (kind)")
             
             conn.commit()
 
@@ -300,6 +318,142 @@ def get_recent_activity(limit: int = 10):
             return [dict(r) for r in rows]
     except Exception:
         return []
+
+# --- Scoped Memory APIs (Milestone M2) ---
+def save_scoped_memory(
+    owner_scope: str,
+    kind: str,
+    content: str,
+    provenance: str = "USER_PROMPT",
+    sensitivity: str = "INTERNAL",
+    metadata: Any = None,
+    memory_id: Any = None
+) -> dict:
+    """Persist or update a scoped memory record (GLOBAL, PROJECT:<id>, SESSION:<id>)."""
+    import uuid
+    init_memory_db()
+    m_id = str(memory_id) if memory_id else f"mem_{uuid.uuid4().hex[:10]}"
+    now = datetime.now().isoformat()
+    meta_json = json.dumps(metadata) if metadata else "{}"
+
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO scoped_memories (id, owner_scope, kind, content, provenance, validity, sensitivity, metadata_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                content = excluded.content,
+                validity = excluded.validity,
+                sensitivity = excluded.sensitivity,
+                metadata_json = excluded.metadata_json,
+                updated_at = excluded.updated_at
+        """, (m_id, owner_scope, kind, content, provenance, sensitivity, meta_json, now, now))
+        conn.commit()
+
+    return {
+        "id": m_id,
+        "owner_scope": owner_scope,
+        "kind": kind,
+        "content": content,
+        "provenance": provenance,
+        "validity": "ACTIVE",
+        "sensitivity": sensitivity,
+        "metadata": metadata or {},
+        "created_at": now,
+        "updated_at": now
+    }
+
+def get_scoped_memory(memory_id: str) -> Any:
+    init_memory_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM scoped_memories WHERE id = ?", (memory_id,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        try:
+            d["metadata"] = json.loads(d.get("metadata_json") or "{}")
+        except Exception:
+            d["metadata"] = {}
+        return d
+
+def list_scoped_memories(
+    owner_scope: Any = None,
+    kind: Any = None,
+    sensitivity: Any = None,
+    validity: str = "ACTIVE",
+    limit: int = 50
+) -> list:
+    init_memory_db()
+    query = "SELECT * FROM scoped_memories WHERE validity = ?"
+    params = [validity]
+    if owner_scope:
+        query += " AND owner_scope = ?"
+        params.append(owner_scope)
+    if kind:
+        query += " AND kind = ?"
+        params.append(kind)
+    if sensitivity:
+        query += " AND sensitivity = ?"
+        params.append(sensitivity)
+    query += " ORDER BY updated_at DESC LIMIT ?"
+    params.append(limit)
+
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(query, params)
+        rows = cursor.fetchall()
+        result = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["metadata"] = json.loads(d.get("metadata_json") or "{}")
+            except Exception:
+                d["metadata"] = {}
+            result.append(d)
+        return result
+
+def search_scoped_memories(query: str, owner_scope: Any = None, limit: int = 10) -> list:
+    init_memory_db()
+    sql = "SELECT * FROM scoped_memories WHERE validity = 'ACTIVE' AND content LIKE ?"
+    params = [f"%{query}%"]
+    if owner_scope:
+        sql += " AND owner_scope = ?"
+        params.append(owner_scope)
+    sql += " ORDER BY updated_at DESC LIMIT ?"
+    params.append(limit)
+
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(sql, params)
+        rows = cursor.fetchall()
+        result = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["metadata"] = json.loads(d.get("metadata_json") or "{}")
+            except Exception:
+                d["metadata"] = {}
+            result.append(d)
+        return result
+
+def deprecate_scoped_memory(memory_id: str) -> bool:
+    init_memory_db()
+    now = datetime.now().isoformat()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE scoped_memories SET validity = 'DEPRECATED', updated_at = ? WHERE id = ?", (now, memory_id))
+        conn.commit()
+        return cursor.rowcount > 0
+
+def delete_scoped_memory(memory_id: str) -> bool:
+    init_memory_db()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM scoped_memories WHERE id = ?", (memory_id,))
+        conn.commit()
+        return cursor.rowcount > 0
 
 # Safely initialize database schema
 try:
