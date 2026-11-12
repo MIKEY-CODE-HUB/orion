@@ -705,6 +705,13 @@ def handle_command(text):
             session.add_assistant_message(res, intent="task_execution")
             return res
 
+    # 3b. M1 Vertical Slice: Policy-Bound Folder Inspection & Verified Structure Summary
+    if ("inspect" in norm or "summary" in norm) and ("folder" in norm or "structure summary" in norm or "approved orion project" in norm):
+        res = task_orchestrator.plan_and_execute_task(raw)
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="folder_inspection")
+        return res
+
     # 4. Multi-Project Workspace / Backend Inspection
     if ("backend" in norm or "workspace" in norm or "codebase" in norm) and any(w in norm for w in ["check", "inspect", "status", "look at", "examine"]):
         target_proj = None

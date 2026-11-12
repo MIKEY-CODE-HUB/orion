@@ -302,12 +302,55 @@ def live_web_search(query, max_results=5):
         "sources": results
     }
 
+# --- Capability 8: Policy-Bound Project Folder Inspection (M1) ---
+def inspect_project_folder(folder_path=None, max_depth=2, include_hidden=False):
+    """
+    Policy-enforced read-only folder inspection capability.
+    Emits typed receipt, validates boundaries, and performs independent verification.
+    """
+    import folder_inspector
+    from folder_inspector import InspectFolderInput, format_structure_summary, verify_folder_inspection_receipt
+
+    target = folder_path
+    if not target:
+        # Default to Orion project repo path
+        target = str(Path(__file__).resolve().parent.parent)
+
+    inp = InspectFolderInput(folder_path=str(target), max_depth=max_depth, include_hidden=include_hidden)
+    ok, receipt, msg = folder_inspector.folder_inspector.inspect_folder(inp)
+    if not ok:
+        return {
+            "success": False,
+            "receipt": None,
+            "verification_result": f"POLICY_OR_IO_ERROR: {msg}",
+            "message": f"Folder inspection denied or failed: {msg}"
+        }
+
+    # Verify receipt on disk
+    v_ok, v_msg = verify_folder_inspection_receipt(receipt)
+    if not v_ok:
+        return {
+            "success": False,
+            "receipt": receipt.to_dict(),
+            "verification_result": f"VERIFICATION_FAILED: {v_msg}",
+            "message": f"Folder inspection completed but failed verification: {v_msg}"
+        }
+
+    summary = format_structure_summary(receipt, v_msg)
+    return {
+        "success": True,
+        "receipt": receipt.to_dict(),
+        "verification_result": f"VERIFIED_SUCCESS: {v_msg}",
+        "message": summary
+    }
+
 # Registry Mapping
 CAPABILITIES = {
     "research_report": research_and_save_report,
     "manage_app": manage_application,
     "inspect_project": inspect_project,
     "inspect_zenith": inspect_project_zenith,
+    "inspect_project_folder": inspect_project_folder,
     "organize_downloads": audit_and_clean_downloads,
     "lock_system": lock_system,
     "antigravity_delegate": delegate_antigravity,
