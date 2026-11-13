@@ -594,6 +594,18 @@ CONSOLE_HTML = """<!DOCTYPE html>
                     <div>• GitHub Workflow: <span style="color: var(--text-primary);">Draft PRs Only (No Forced Push)</span></div>
                 </div>
             </div>
+
+            <!-- Multilingual Language Intelligence -->
+            <div class="card" style="padding: 12px; margin-top: 12px;">
+                <div class="section-label" style="margin-bottom: 8px;">Multilingual Language Intelligence</div>
+                <div style="font-family: var(--font-mono); font-size: 11px; line-height: 1.6; color: var(--text-muted);">
+                    <div>• Default Language: <span style="color: var(--cyan-core);" id="lang-default-label">Hinglish (Natural Code-Switching)</span></div>
+                    <div>• Reply Mode: <span style="color: var(--ice-blue);" id="lang-replymode-label">Auto Match (Dynamic per Utterance)</span></div>
+                    <div>• Active Session: <span style="color: var(--status-success);" id="lang-session-label">Hinglish</span></div>
+                    <div>• Translation: <span style="color: var(--gold-primary);">On-Demand (Code/URLs Protected)</span></div>
+                    <div>• Security Defense: <span style="color: var(--text-primary);">Multilingual Prompt Injection Gate</span></div>
+                </div>
+            </div>
         </section>
     </main>
 
@@ -1438,6 +1450,20 @@ WORKBENCH_HTML = """<!DOCTYPE html>
                         <div>• CLI Governance: <span style="color: var(--status-success);" id="m6-wb-cli">Antigravity Restricted (No --dangerously-skip-permissions)</span></div>
                         <div>• QA Verification Gate: <span style="color: var(--gold-primary);" id="m6-wb-qa">Independent Test & Security Sign-Off</span></div>
                         <div>• GitHub Deliverables: <span style="color: var(--text-primary);" id="m6-wb-gh">Draft PRs & Cryptographic Action Receipts</span></div>
+                    </div>
+                </div>
+
+                <!-- Multilingual Language Intelligence -->
+                <div class="demo-panel" style="margin-top: 14px;">
+                    <span class="section-title">Multilingual Language Intelligence</span>
+                    <p style="font-size: 11px; color: var(--text-muted);">Hinglish default, per-utterance auto-matching, and on-demand translation:</p>
+                    
+                    <div style="font-family: var(--font-mono); font-size: 11px; line-height: 1.8; color: var(--text-primary); margin-top: 4px;">
+                        <div>• Default Language: <span style="color: var(--cyan-core);">Hinglish (Natural Code-Switching)</span></div>
+                        <div>• Dynamic Reply Mode: <span style="color: var(--ice-blue);">AUTO_MATCH (Utterance Synchronized)</span></div>
+                        <div>• Translation Guard: <span style="color: var(--status-success);">Code, Tokens & URLs Preserved</span></div>
+                        <div>• Supported Providers: <span style="color: var(--gold-primary);">Google STT (en-IN, hi-IN, es, fr, de, ja, ta) + ElevenLabs / macOS say</span></div>
+                        <div>• Prompt Injection Defense: <span style="color: var(--text-primary);">Multilingual Pattern Filter Active</span></div>
                     </div>
                 </div>
             </section>
