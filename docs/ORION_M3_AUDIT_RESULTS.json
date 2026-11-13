@@ -2,13 +2,13 @@
   "Full Regression Suite Execution": {
     "status": "PASS",
     "details": {
-      "tests_run": 104,
-      "passed": 103,
+      "tests_run": 111,
+      "passed": 110,
       "skipped": 1,
       "failed": 0,
-      "summary": "104 tests executed, 103 passed, 1 skipped, 0 failed"
+      "summary": "111 tests executed, 110 passed, 1 skipped, 0 failed"
     },
-    "latency_sec": 22.821
+    "latency_sec": 21.751
   },
   "Real Model Provider Probe": {
     "status": "PASS",
@@ -17,13 +17,13 @@
       "model": "qwen2.5:1.5b",
       "status": "AVAILABLE",
       "reply": "LIVE_PROBE_CONFIRMED",
-      "latency_sec": 0.209,
+      "latency_sec": 0.218,
       "tokens": {
         "prompt_tokens": 38,
         "completion_tokens": 7
       }
     },
-    "latency_sec": 0.21
+    "latency_sec": 0.218
   },
   "Live Antigravity CLI Worktree Delegation": {
     "status": "PASS",
@@ -32,20 +32,20 @@
       "branch": "m3-audit-ephemeral-wt",
       "cli_success": true,
       "cli_output": "M3_AUDIT_DELEGATION_SUCCESS",
-      "latency_sec": 11.99,
-      "receipt_verification": "Verified Antigravity exit code 0 (11.99s, 27 chars)",
+      "latency_sec": 12.61,
+      "receipt_verification": "VERIFIED_TASK_SUCCESS: Task-specific output token verified in stdout (PROCESS_EXIT_OK: Verified Antigravity exit code 0 (12.61s, 27 chars))",
       "cleanup_verified": true
     },
-    "latency_sec": 12.102
+    "latency_sec": 12.725
   },
   "Durable Task Creation & Persistence": {
     "status": "PASS",
     "details": {
-      "task_id": "audit_task_1794563481252762000",
+      "task_id": "audit_task_1794564726630637000",
       "status": "QUEUED -> COMPLETED",
       "persisted_in_sqlite": true
     },
-    "latency_sec": 0.006
+    "latency_sec": 0.005
   },
   "Atomic Worker Claiming & Heartbeat": {
     "status": "PASS",
@@ -61,8 +61,8 @@
   "DAG Dependency Execution & Blocking": {
     "status": "PASS",
     "details": {
-      "parent_id": "dag_p_1794563481263604000",
-      "child_id": "dag_c_1794563481263604000",
+      "parent_id": "dag_p_1794564726641611000",
+      "child_id": "dag_c_1794564726641612000",
       "dependency_blocked_while_parent_running": true,
       "dependency_satisfied_on_parent_completion": true
     },
@@ -71,35 +71,37 @@
   "Cascading Cancellation": {
     "status": "PASS",
     "details": {
-      "root_id": "cancel_root_1794563481273216000",
+      "root_id": "cancel_root_1794564726651839000",
       "cancelled_count": 3,
       "transitive_cancellation": true
     },
-    "latency_sec": 0.008
+    "latency_sec": 0.007
   },
   "Process Restart / Supervisor Lease Recovery": {
     "status": "PASS",
     "details": {
-      "abandoned_task_id": "abandoned_1794563481280896000",
+      "abandoned_task_id": "abandoned_1794564726659219000",
       "recovered_count": 1,
       "recovered_status": "PAUSED",
       "diagnostic_trace_logged": true
     },
-    "latency_sec": 0.004
+    "latency_sec": 0.003
   },
   "Task Receipts & Independent Verification Decoupling": {
     "status": "PASS",
     "details": {
-      "verified_success_receipt": 79,
+      "verified_success_receipt": 80,
       "unverified_properly_flagged_unverified": true,
       "failed_verification_properly_marked_failed": true
     },
-    "latency_sec": 0.023
+    "latency_sec": 0.032
   },
   "Permission Enforcement & Policy Gating": {
     "status": "PASS",
     "details": {
-      "unauthorized_caller_rejected": true,
+      "default_deny_enforced": true,
+      "caller_supplied_strings_rejected": true,
+      "forged_token_rejected": true,
       "forbidden_system_roots_blocked": [
         "/",
         "/etc",
@@ -113,7 +115,7 @@
       ],
       "security_policy_enforced": true
     },
-    "latency_sec": 0.001
+    "latency_sec": 0.002
   },
   "Memory Confidentiality Hierarchy": {
     "status": "PASS",

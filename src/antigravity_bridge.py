@@ -16,7 +16,7 @@ import subprocess
 import json
 import time
 from pathlib import Path
-from typing import Dict, Any, Optional, List, Tuple
+from typing import Dict, Any, Optional, List, Tuple, Callable
 
 AGY_BIN_PATH = Path.home() / ".local/bin/agy"
 
@@ -103,8 +103,7 @@ def delegate_task(
     cmd = [
         bin_path,
         "--print", task_description,
-        "--print-timeout", f"{timeout_sec}s",
-        "--dangerously-skip-permissions"
+        "--print-timeout", f"{timeout_sec}s"
     ]
 
     if output_format in ["json", "stream-json"]:
@@ -155,10 +154,16 @@ def delegate_task(
                 "latency_sec": elapsed
             }
         else:
+            status_code = "PERMISSION_REQUIRED" if ("permission" in (err or out).lower()) else "FAILED"
+            msg = (
+                f"Antigravity CLI requires tool elevation or explicit permission approval: {err or out}"
+                if status_code == "PERMISSION_REQUIRED"
+                else f"Antigravity CLI exited with code {proc.returncode}: {err or out}"
+            )
             return {
                 "success": False,
-                "status": "FAILED",
-                "message": f"Antigravity CLI exited with code {proc.returncode}: {err or out}",
+                "status": status_code,
+                "message": msg,
                 "output": out or err,
                 "latency_sec": elapsed
             }
@@ -240,15 +245,48 @@ def cleanup_isolated_worktree(repo_path: str, worktree_path: str, branch_name: O
             shutil.rmtree(wt, ignore_errors=True)
 
 
-def verify_antigravity_receipt(receipt: Dict[str, Any]) -> Tuple[bool, str]:
-    """Independent verification of Antigravity CLI execution receipt."""
+def verify_antigravity_process_exit(receipt: Dict[str, Any]) -> Tuple[bool, str]:
+    """
+    Verify Antigravity CLI process execution (exit code 0, non-empty stdout).
+    P1 FIX: Differentiates raw process exit status from verified task completion.
+    """
     if not receipt or not isinstance(receipt, dict):
-        return False, "Invalid receipt format"
+        return False, "PROCESS_EXECUTION_FAILED: Invalid receipt format"
     if receipt.get("exit_code") != 0:
-        return False, f"CLI exited with non-zero code {receipt.get('exit_code')}: {receipt.get('stderr')}"
+        return False, f"PROCESS_EXECUTION_FAILED: CLI exited with non-zero code {receipt.get('exit_code')}: {receipt.get('stderr')}"
     if not receipt.get("stdout") and not receipt.get("output"):
-        return False, "CLI completed with empty output"
-    return True, f"Verified Antigravity exit code 0 ({receipt.get('latency_sec', 0)}s, {len(receipt.get('stdout', ''))} chars)"
+        return False, "PROCESS_EXECUTION_FAILED: CLI completed with empty output"
+    latency = receipt.get("latency_sec", 0)
+    chars = len(receipt.get("stdout") or receipt.get("output") or "")
+    return True, f"PROCESS_EXIT_OK: Verified Antigravity exit code 0 ({latency}s, {chars} chars)"
+
+
+def verify_antigravity_receipt(
+    receipt: Dict[str, Any],
+    task_verifier: Optional[Callable[[Dict[str, Any]], Tuple[bool, str]]] = None,
+) -> Tuple[bool, str]:
+    """
+    Verify Antigravity CLI execution receipt.
+    P1 FIX:
+    - Verifies process execution (PROCESS_EXIT_OK).
+    - If a task_verifier is provided, performs independent task/artifact completion verification.
+    - If no task_verifier is provided, explicitly distinguishes process success from task outcome (UNVERIFIED_TASK).
+    """
+    proc_ok, proc_msg = verify_antigravity_process_exit(receipt)
+    if not proc_ok:
+        return False, proc_msg
+
+    if task_verifier:
+        try:
+            task_ok, task_msg = task_verifier(receipt)
+            if task_ok:
+                return True, f"VERIFIED_TASK_SUCCESS: {task_msg} ({proc_msg})"
+            else:
+                return False, f"VERIFICATION_FAILED: Process exited 0 (PROCESS_EXIT_OK), but task verification failed: {task_msg}"
+        except Exception as e:
+            return False, f"VERIFICATION_FAILED: Independent task verification raised exception: {e}"
+
+    return True, f"{proc_msg}. Task completion status: UNVERIFIED (requires independent artifact or test checks)."
 
 def delegate_structured_task(
     task_description: str,

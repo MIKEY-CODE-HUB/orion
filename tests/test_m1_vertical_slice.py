@@ -228,8 +228,9 @@ class TestM1VerticalSlice(unittest.TestCase):
             (d1 / "file2.py").write_text("print('test')\n", encoding="utf-8")
             (d2 / "file3.json").write_text('{"status": "ok"}', encoding="utf-8")
 
-            # Dynamically allow this temporary root
-            filesystem_policy.add_allowed_root(temp_dir)
+            # Dynamically allow this temporary root with authenticated token
+            auth_token = filesystem_policy.issue_authority_token(role="LOCAL_TEST_ADMIN")
+            filesystem_policy.add_allowed_root(temp_dir, authority_token=auth_token)
 
             command = f"Inspect folder {temp_dir} and give a verified structure summary."
             res = task_orchestrator.plan_and_execute_task(command)

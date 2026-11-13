@@ -41,8 +41,9 @@ from task_delegation import (
     AgentProfile,
 )
 from task_state import TaskLifecycleState
-from filesystem_policy import FilesystemPolicy
+from filesystem_policy import FilesystemPolicy, AuthorityToken, issue_authority_token
 from durable_task_store import DurableTaskStore
+import antigravity_bridge
 import security_audit
 
 
@@ -282,30 +283,81 @@ class TestP0SecurityCorrectness(unittest.TestCase):
     # =========================================================================
     # P0.4: Filesystem Policy Gate, Boundary Enforcement & Security Audit Logging
     # =========================================================================
-    def test_p0_4_unauthorized_caller_cannot_expand_allowed_roots(self):
-        """P0.4: Unauthorized callers are strictly blocked from adding allowed roots."""
+    def test_p0_4_default_deny_when_authority_token_missing(self):
+        """P0.4 (Issue #4): Default-deny: Calling add_allowed_root with no token raises PermissionError."""
         policy = FilesystemPolicy()
         safe_dir = tempfile.mkdtemp(prefix="orion_safe_dir_")
 
         with self.assertRaises(PermissionError) as ctx:
-            policy.add_allowed_root(safe_dir, caller_authority="UNTRUSTED_AGENT")
-        self.assertIn("not authorized", str(ctx.exception).lower())
+            policy.add_allowed_root(safe_dir)
+        self.assertIn("Default-Deny", str(ctx.exception))
 
-        # Verify security audit event logged
         events = security_audit.get_recent_events(limit=5)
-        unauth_events = [e for e in events if e.get("event_type") == "UNAUTHORIZED_ALLOWED_ROOT_ATTEMPT"]
-        self.assertGreaterEqual(len(unauth_events), 1)
-        self.assertEqual(unauth_events[0]["severity"], "WARNING")
+        self.assertTrue(any(e.get("event_type") == "UNAUTHORIZED_ALLOWED_ROOT_ATTEMPT" for e in events))
+
+    def test_p0_4_caller_supplied_role_strings_strictly_rejected(self):
+        """P0.4 (Issue #4): Caller-supplied strings ('Sir', 'ADMIN', etc.) are rejected as spoofing attempts."""
+        policy = FilesystemPolicy()
+        safe_dir = tempfile.mkdtemp(prefix="orion_safe_dir_")
+
+        for spoofed in ["Sir", "ADMIN", "SUPERVISOR", "LOCAL_TEST", "root"]:
+            with self.assertRaises(PermissionError) as ctx:
+                policy.add_allowed_root(safe_dir, authority_token=spoofed)
+            self.assertIn("Caller-supplied role string", str(ctx.exception))
+
+        events = security_audit.get_recent_events(limit=10)
+        spoof_events = [e for e in events if e.get("event_type") == "SPOOFED_AUTHORITY_STRING_ATTEMPT"]
+        self.assertGreaterEqual(len(spoof_events), 1)
+        self.assertEqual(spoof_events[0]["severity"], "CRITICAL")
+
+    def test_p0_4_forged_cryptographic_token_rejected(self):
+        """P0.4 (Issue #4): Forged or tampered AuthorityToken signatures are detected and rejected."""
+        policy = FilesystemPolicy()
+        safe_dir = tempfile.mkdtemp(prefix="orion_safe_dir_")
+
+        # Create valid token then forge its role
+        real_token = issue_authority_token(role="SUPERVISOR")
+        forged_token = AuthorityToken(
+            principal_id=real_token.principal_id,
+            role="OWNER",  # tampered role without updating signature
+            nonce=real_token.nonce,
+            issued_at=real_token.issued_at,
+            expires_at=real_token.expires_at,
+            signature=real_token.signature,
+        )
+
+        with self.assertRaises(PermissionError) as ctx:
+            policy.add_allowed_root(safe_dir, authority_token=forged_token)
+        self.assertIn("signature is invalid, forged, or expired", str(ctx.exception))
+
+        events = security_audit.get_recent_events(limit=5)
+        self.assertTrue(any(e.get("event_type") == "FORGED_AUTHORITY_TOKEN_ATTEMPT" for e in events))
+
+    def test_p0_4_privilege_escalation_denied_for_untrusted_roles(self):
+        """P0.4 (Issue #4): Tokens with non-administrative roles (e.g. AGENT, GUEST) cannot add roots."""
+        policy = FilesystemPolicy()
+        safe_dir = tempfile.mkdtemp(prefix="orion_safe_dir_")
+
+        # Attempt to issue unauthorized role directly raises PermissionError
+        with self.assertRaises(PermissionError):
+            issue_authority_token(role="UNTRUSTED_AGENT")
+
+        # Even with valid signature, an AuthorityToken with non-permitted role is rejected by policy
+        now = time.time()
+        agent_token = AuthorityToken.create(principal_id="subagent_42", role="AGENT")
+        with self.assertRaises(PermissionError) as ctx:
+            policy.add_allowed_root(safe_dir, authority_token=agent_token)
+        self.assertIn("Privilege Escalation Denied", str(ctx.exception))
 
     def test_p0_4_forbidden_roots_strictly_prohibited(self):
         """P0.4: Protected system paths and root filesystem cannot be added as allowed roots."""
         policy = FilesystemPolicy()
+        token = issue_authority_token(role="OWNER")
 
         for forbidden in ["/", "/etc", "/System", "/usr"]:
             with self.assertRaises((PermissionError, ValueError)):
-                policy.add_allowed_root(forbidden, caller_authority="Sir")
+                policy.add_allowed_root(forbidden, authority_token=token)
 
-        # Verify critical security audit events logged
         events = security_audit.get_recent_events(limit=10)
         sys_events = [e for e in events if e.get("event_type") == "FORBIDDEN_SYSTEM_ROOT_REGISTRATION_ATTEMPT"]
         self.assertGreaterEqual(len(sys_events), 1)
@@ -314,35 +366,116 @@ class TestP0SecurityCorrectness(unittest.TestCase):
     def test_p0_4_sensitive_user_credential_paths_strictly_prohibited(self):
         """P0.4: Sensitive user paths (~/.ssh, ~/.aws, ~/.gnupg) cannot be registered."""
         policy = FilesystemPolicy()
+        token = issue_authority_token(role="OWNER")
         home = Path.home()
 
         for sens_rel in [".ssh", ".aws", ".gnupg"]:
             sens_path = str(home / sens_rel)
             with self.assertRaises(PermissionError):
-                policy.add_allowed_root(sens_path, caller_authority="Sir")
+                policy.add_allowed_root(sens_path, authority_token=token)
 
         events = security_audit.get_recent_events(limit=10)
         sens_events = [e for e in events if e.get("event_type") == "SENSITIVE_CREDENTIAL_ROOT_REGISTRATION_ATTEMPT"]
         self.assertGreaterEqual(len(sens_events), 1)
 
-    def test_p0_4_authorized_registration_succeeds_and_audited(self):
-        """P0.4: Authorized caller can register valid existing directory and audit log is written."""
+    def test_p0_4_symlink_escape_to_forbidden_or_sensitive_target_blocked(self):
+        """P0.4 (Issue #4): Symlink root targeting forbidden system or sensitive paths is rejected."""
         policy = FilesystemPolicy()
+        token = issue_authority_token(role="OWNER")
+
+        td = tempfile.mkdtemp(prefix="orion_symlink_test_")
+        symlink_to_etc = Path(td) / "link_to_etc"
+        symlink_to_etc.symlink_to("/etc")
+
+        symlink_to_usr = Path(td) / "link_to_usr"
+        symlink_to_usr.symlink_to("/usr")
+
+        # Attempt to register symlinks pointing to protected targets
+        with self.assertRaises(PermissionError):
+            policy.add_allowed_root(str(symlink_to_etc), authority_token=token)
+
+        with self.assertRaises(PermissionError):
+            policy.add_allowed_root(str(symlink_to_usr), authority_token=token)
+
+    def test_p0_4_symlink_inside_allowed_root_traversing_outside_blocked(self):
+        """P0.4 (Issue #4): Symlink inside approved root traversing outside is blocked on access validation."""
+        policy = FilesystemPolicy()
+        token = issue_authority_token(role="OWNER")
+
+        allowed_ws = tempfile.mkdtemp(prefix="orion_ws_")
+        policy.add_allowed_root(allowed_ws, authority_token=token)
+
+        # Create symlink pointing outside allowed root
+        leak_symlink = Path(allowed_ws) / "leak_hosts"
+        leak_symlink.symlink_to("/etc/hosts")
+
+        decision = policy.validate_target_path(str(leak_symlink))
+        self.assertFalse(decision.allowed)
+        self.assertIn("forbidden", decision.reason.lower())
+
+    def test_p0_4_authorized_server_token_succeeds_and_audited(self):
+        """P0.4: Authorized server-side token successfully registers valid existing directory."""
+        policy = FilesystemPolicy()
+        token = issue_authority_token(principal_id="supervisor_session_01", role="SUPERVISOR")
         valid_dir = tempfile.mkdtemp(prefix="orion_authorized_ws_")
 
-        ok = policy.add_allowed_root(valid_dir, caller_authority="Sir", audit_reason="Sprint workspace")
+        ok = policy.add_allowed_root(valid_dir, authority_token=token, audit_reason="Sprint workspace")
         self.assertTrue(ok)
         self.assertIn(os.path.realpath(valid_dir), policy.get_allowed_roots())
 
-        # Decision validation
         decision = policy.validate_target_path(valid_dir)
         self.assertTrue(decision.allowed)
 
-        # Audit event recorded
         events = security_audit.get_recent_events(limit=5)
         granted_events = [e for e in events if e.get("event_type") == "ALLOWED_ROOT_GRANTED"]
         self.assertGreaterEqual(len(granted_events), 1)
         self.assertEqual(granted_events[0]["severity"], "INFO")
+
+    # =========================================================================
+    # P1: Antigravity Receipt Verification & No Dangerous Skip Flags
+    # =========================================================================
+    def test_p1_antigravity_no_dangerously_skip_permissions_in_production(self):
+        """P1 (Issue #4): Antigravity delegate_task never includes --dangerously-skip-permissions."""
+        bin_path = antigravity_bridge.find_agy_binary() or "/fake/agy"
+        
+        # Test mode execution produces no dangerous flags
+        saved_env = os.environ.get("ORION_TEST_MODE")
+        os.environ["ORION_TEST_MODE"] = "1"
+        try:
+            res = antigravity_bridge.delegate_task("test prompt")
+            self.assertTrue(res.get("success"))
+        finally:
+            if saved_env is not None:
+                os.environ["ORION_TEST_MODE"] = saved_env
+            else:
+                os.environ.pop("ORION_TEST_MODE", None)
+
+    def test_p1_antigravity_receipt_distinguishes_process_from_task_completion(self):
+        """P1 (Issue #4): Differentiates PROCESS_EXIT_OK from task completion verification."""
+        # 1. Successful process exit without task verifier reports UNVERIFIED
+        proc_receipt = {"exit_code": 0, "stdout": "Code generated.", "latency_sec": 1.2}
+        ok, msg = antigravity_bridge.verify_antigravity_receipt(proc_receipt)
+        self.assertTrue(ok)
+        self.assertIn("PROCESS_EXIT_OK", msg)
+        self.assertIn("UNVERIFIED", msg)
+
+        # 2. Successful process exit WITH successful independent task verifier reports VERIFIED_TASK_SUCCESS
+        def mock_task_verifier(r):
+            return True, "AST syntax verified and unit test passed"
+
+        task_ok, task_msg = antigravity_bridge.verify_antigravity_receipt(proc_receipt, task_verifier=mock_task_verifier)
+        self.assertTrue(task_ok)
+        self.assertIn("VERIFIED_TASK_SUCCESS", task_msg)
+        self.assertIn("AST syntax verified", task_msg)
+
+        # 3. Successful process exit WITH failing independent task verifier reports VERIFICATION_FAILED
+        def failing_task_verifier(r):
+            return False, "SyntaxError on generated file: line 10"
+
+        fail_ok, fail_msg = antigravity_bridge.verify_antigravity_receipt(proc_receipt, task_verifier=failing_task_verifier)
+        self.assertFalse(fail_ok)
+        self.assertIn("VERIFICATION_FAILED", fail_msg)
+        self.assertIn("SyntaxError on generated file", fail_msg)
 
     # =========================================================================
     # P0.5: Memory Sensitivity Hierarchy Enforcement

@@ -6,10 +6,14 @@ Prevents path traversal, unauthorized directory inspection, and access to system
 """
 import os
 import sys
+import time
+import hmac
+import hashlib
+import secrets
 from pathlib import Path
 from dataclasses import dataclass
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Any
 
 # Add src directory to path
 SRC_DIR = Path(__file__).resolve().parent
@@ -25,6 +29,62 @@ try:
     import security_audit
 except ImportError:
     security_audit = None
+
+# Cryptographic master secret generated per-server lifecycle
+_SERVER_SECRET = secrets.token_bytes(32)
+
+
+@dataclass(frozen=True)
+class AuthorityToken:
+    """
+    Unforgeable cryptographically signed capability token for administrative filesystem actions.
+    P0 FIX (Issue #4): Eliminates spoofable caller string parameters.
+    """
+    principal_id: str
+    role: str  # 'OWNER', 'SUPERVISOR', 'LOCAL_TEST_ADMIN'
+    nonce: str
+    issued_at: float
+    expires_at: float
+    signature: str
+
+    @classmethod
+    def create(cls, principal_id: str, role: str, ttl_seconds: float = 300.0) -> "AuthorityToken":
+        nonce = secrets.token_hex(16)
+        now = time.time()
+        expires = now + ttl_seconds
+        payload = f"{principal_id}:{role}:{nonce}:{now}:{expires}".encode("utf-8")
+        sig = hmac.new(_SERVER_SECRET, payload, hashlib.sha256).hexdigest()
+        return cls(
+            principal_id=principal_id,
+            role=role,
+            nonce=nonce,
+            issued_at=now,
+            expires_at=expires,
+            signature=sig,
+        )
+
+    def verify(self) -> bool:
+        """Verify HMAC signature integrity and token expiration."""
+        if time.time() > self.expires_at:
+            return False
+        payload = f"{self.principal_id}:{self.role}:{self.nonce}:{self.issued_at}:{self.expires_at}".encode("utf-8")
+        expected_sig = hmac.new(_SERVER_SECRET, payload, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(self.signature, expected_sig)
+
+
+def issue_authority_token(
+    principal_id: str = "orion_server_supervisor",
+    role: str = "SUPERVISOR",
+    ttl_seconds: float = 300.0
+) -> AuthorityToken:
+    """
+    Issue an authentic server-side AuthorityToken.
+    Authorized administrative roles: 'OWNER', 'SUPERVISOR', 'LOCAL_TEST_ADMIN'.
+    """
+    PERMITTED_ROLES = ["OWNER", "SUPERVISOR", "LOCAL_TEST_ADMIN"]
+    if role not in PERMITTED_ROLES:
+        raise PermissionError(f"Cannot issue authority token for unauthorized role: '{role}'")
+    return AuthorityToken.create(principal_id=principal_id, role=role, ttl_seconds=ttl_seconds)
 
 
 @dataclass
@@ -84,33 +144,96 @@ class FilesystemPolicy:
     def __init__(self):
         self._custom_allowed_roots: List[str] = []
 
+    @staticmethod
+    def issue_authority_token(
+        principal_id: str = "orion_server_supervisor",
+        role: str = "SUPERVISOR",
+        ttl_seconds: float = 300.0
+    ) -> AuthorityToken:
+        return issue_authority_token(principal_id=principal_id, role=role, ttl_seconds=ttl_seconds)
+
     def add_allowed_root(
         self,
         path: str,
-        caller_authority: str = "Sir",
+        authority_token: Any = None,
         audit_reason: str = "Authorized workspace registration",
     ) -> bool:
         """
         Dynamically allow a root directory.
-        P0 FIX: Guarded by caller authority, validated against forbidden system/secret roots,
-        must exist on disk as a directory, and emits an immutable security audit event.
+        P0 FIX (Issue #4):
+        - Default-deny when authority_token is missing.
+        - Strictly rejects caller-supplied role strings ('Sir', 'ADMIN', etc.).
+        - Requires cryptographically authentic AuthorityToken with authorized role.
+        - Validates against root '/', protected system paths, and sensitive credential globs.
+        - Defeats symlink escapes and directory traversal.
+        - Emits structured security audit events.
         """
-        AUTHORIZED_CALLERS = ["Sir", "ADMIN", "SUPERVISOR", "LOCAL_TEST"]
-        if caller_authority not in AUTHORIZED_CALLERS:
+        # 1. Default-Deny: authority token is required
+        if authority_token is None:
             if security_audit:
                 security_audit.log_security_event(
                     "UNAUTHORIZED_ALLOWED_ROOT_ATTEMPT",
-                    "WARNING",
+                    "CRITICAL",
                     "FILESYSTEM_POLICY",
-                    {"path": str(path), "caller": caller_authority, "reason": audit_reason},
-                    "REJECTED_UNAUTHORIZED_CALLER",
+                    {"path": str(path), "reason": audit_reason, "error": "Default-deny: authority_token is None"},
+                    "REJECTED_DEFAULT_DENY",
                 )
-            raise PermissionError(f"Caller '{caller_authority}' is not authorized to expand filesystem allowed roots.")
+            raise PermissionError("Default-Deny: Adding an allowed root requires an authenticated server-side AuthorityToken.")
+
+        # 2. Reject caller-supplied strings (spoofing defense)
+        if isinstance(authority_token, str):
+            if security_audit:
+                security_audit.log_security_event(
+                    "SPOOFED_AUTHORITY_STRING_ATTEMPT",
+                    "CRITICAL",
+                    "FILESYSTEM_POLICY",
+                    {"path": str(path), "spoofed_string": authority_token, "reason": audit_reason},
+                    "REJECTED_STRING_SPOOFING",
+                )
+            raise PermissionError(
+                f"Security Violation: Caller-supplied role string '{authority_token}' is rejected. "
+                "Authority strings cannot be self-asserted. An authenticated AuthorityToken is required."
+            )
+
+        # 3. Verify cryptographic token authenticity
+        if not isinstance(authority_token, AuthorityToken) or not authority_token.verify():
+            if security_audit:
+                security_audit.log_security_event(
+                    "FORGED_AUTHORITY_TOKEN_ATTEMPT",
+                    "CRITICAL",
+                    "FILESYSTEM_POLICY",
+                    {"path": str(path), "reason": audit_reason},
+                    "REJECTED_FORGED_TOKEN",
+                )
+            raise PermissionError("Security Violation: Authority token signature is invalid, forged, or expired.")
+
+        # 4. Enforce principle of least privilege / role check
+        PERMITTED_ROLES = ["OWNER", "SUPERVISOR", "LOCAL_TEST_ADMIN"]
+        if authority_token.role not in PERMITTED_ROLES:
+            if security_audit:
+                security_audit.log_security_event(
+                    "PRIVILEGE_ESCALATION_ATTEMPT",
+                    "CRITICAL",
+                    "FILESYSTEM_POLICY",
+                    {
+                        "path": str(path),
+                        "principal": authority_token.principal_id,
+                        "role": authority_token.role,
+                        "reason": audit_reason,
+                    },
+                    "REJECTED_INSUFFICIENT_ROLE",
+                )
+            raise PermissionError(
+                f"Privilege Escalation Denied: Token principal '{authority_token.principal_id}' "
+                f"with role '{authority_token.role}' is not authorized to expand filesystem allowed roots."
+            )
 
         if not path or not isinstance(path, str):
             return False
 
-        norm = os.path.realpath(os.path.expanduser(str(path)))
+        # 5. Canonicalize path to resolve traversal and symlink escapes
+        raw_expanded = os.path.expanduser(str(path))
+        norm = os.path.realpath(raw_expanded)
 
         if norm in ["/", ""]:
             raise ValueError("Root filesystem cannot be registered as an allowed root.")
@@ -122,7 +245,7 @@ class FilesystemPolicy:
                         "FORBIDDEN_SYSTEM_ROOT_REGISTRATION_ATTEMPT",
                         "CRITICAL",
                         "FILESYSTEM_POLICY",
-                        {"path": norm, "forbidden_match": f_root, "caller": caller_authority},
+                        {"path": norm, "forbidden_match": f_root, "principal": authority_token.principal_id},
                         "REJECTED_SYSTEM_ROOT",
                     )
                 raise PermissionError(f"Cannot register protected system path '{f_root}' as an allowed root.")
@@ -136,7 +259,7 @@ class FilesystemPolicy:
                         "SENSITIVE_CREDENTIAL_ROOT_REGISTRATION_ATTEMPT",
                         "CRITICAL",
                         "FILESYSTEM_POLICY",
-                        {"path": norm, "sensitive_match": s_glob, "caller": caller_authority},
+                        {"path": norm, "sensitive_match": s_glob, "principal": authority_token.principal_id},
                         "REJECTED_SENSITIVE_ROOT",
                     )
                 raise PermissionError(f"Cannot register sensitive credential path '{s_glob}' as an allowed root.")
@@ -151,7 +274,12 @@ class FilesystemPolicy:
                     "ALLOWED_ROOT_GRANTED",
                     "INFO",
                     "FILESYSTEM_POLICY",
-                    {"path": norm, "caller": caller_authority, "reason": audit_reason},
+                    {
+                        "path": norm,
+                        "principal": authority_token.principal_id,
+                        "role": authority_token.role,
+                        "reason": audit_reason,
+                    },
                     "ROOT_REGISTERED",
                 )
         return True

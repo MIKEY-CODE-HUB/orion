@@ -62,9 +62,23 @@ gantt
   - Configured for macOS environment with Python 3.13, dependency caching, and full test regression execution.
   - Hardened for headless CI runners: dynamic project resolution, Antigravity binary discovery/stubbing, headless security baseline audits, and isolated optional OpenJarvis dependencies.
 - [x] **Automated Acceptance Test Suites**:
-  - `tests/test_p0_security_correctness.py`: 13 tests, 13 passed (100%).
+  - `tests/test_p0_security_correctness.py`: 20 tests, 20 passed (100%) — includes 7 adversarial security tests resolving Issue #4.
   - `tests/test_m3_durable_orchestration.py`: 8 tests, 8 passed (100%).
-  - Full regression suite: 104 tests across 14 test suites (103 passed, 1 skipped, 0 failed).
+  - Full regression suite: 111 tests across 14 test suites (110 passed, 1 skipped, 0 failed).
+
+---
+
+## Issue #4 Security Findings Resolution
+- [x] **P0: Antigravity Permission Bypass Removal**:
+  - Removed unconditional `--dangerously-skip-permissions` from production Antigravity execution args in `src/antigravity_bridge.py`.
+  - Operations requiring tool elevation report `PERMISSION_REQUIRED` instead of silently bypassing.
+- [x] **P0: Authenticated & Default-Deny Filesystem Grants**:
+  - Eliminated caller-supplied role strings (`caller_authority="Sir"`, `"ADMIN"`).
+  - Implemented default-deny and server-side HMAC-SHA256 authenticated `AuthorityToken` with role checks (`OWNER`, `SUPERVISOR`, `LOCAL_TEST_ADMIN`).
+  - Added adversarial tests for string spoofing rejection, forged signature detection, privilege escalation denial, and symlink escape defense.
+- [x] **P1: Decoupled Verification Terminology**:
+  - Differentiated process execution (`PROCESS_EXIT_OK`) from verified task completion.
+  - Unverified executions are explicitly flagged `UNVERIFIED`; only task-specific verifiers certify `VERIFIED_TASK_SUCCESS`.
 
 ---
 
@@ -74,10 +88,10 @@ gantt
 |---|---|---|---|---|---|---|
 | Milestone M1 | `tests/test_m1_vertical_slice.py` | 9 | 9 | 0 | 0 | **PASS** |
 | Milestone M2 | `tests/test_m2_memory_model_delegation.py` | 9 | 9 | 0 | 0 | **PASS** |
-| P0 Hardening | `tests/test_p0_security_correctness.py` | 13 | 13 | 0 | 0 | **PASS** |
+| P0 Hardening & Issue #4 | `tests/test_p0_security_correctness.py` | 20 | 20 | 0 | 0 | **PASS** |
 | Milestone M3 | `tests/test_m3_durable_orchestration.py` | 8 | 8 | 0 | 0 | **PASS** |
 | Live M3 Audit | `scripts/live_m3_acceptance_audit.py` | 11 | 11 | 0 | 0 | **PASS** |
-| Full Regression | Discover 14 test suites | 104 | 103 | 1 | 0 | **PASS** |
+| Full Regression | Discover 14 test suites | 111 | 110 | 1 | 0 | **PASS** |
 
 Full logs and traces recorded in `docs/ORION_TEST_RESULTS.md` and `docs/ORION_M3_LIVE_ACCEPTANCE.md`.
 
