@@ -15,10 +15,65 @@ import shutil
 import subprocess
 import json
 import time
+import signal
+import threading
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple, Callable
 
 AGY_BIN_PATH = Path.home() / ".local/bin/agy"
+
+# Process registry for supervised worker subprocess termination (Emergency Stop)
+_ACTIVE_WORKER_PROCESSES: Dict[str, subprocess.Popen] = {}
+_WORKER_LOCK = threading.Lock()
+_EMERGENCY_STOP_ACTIVE: bool = False
+
+def set_emergency_stop(active: bool = True):
+    """Sets or clears the emergency stop safety interlock."""
+    global _EMERGENCY_STOP_ACTIVE
+    _EMERGENCY_STOP_ACTIVE = active
+
+def is_emergency_stop_active() -> bool:
+    """Check if emergency stop is currently active."""
+    return _EMERGENCY_STOP_ACTIVE
+
+def register_active_worker(worker_id: str, proc: subprocess.Popen):
+    """Register an active subprocess for emergency stop tracking."""
+    with _WORKER_LOCK:
+        _ACTIVE_WORKER_PROCESSES[worker_id] = proc
+
+def unregister_active_worker(worker_id: str):
+    """Unregister an active subprocess upon exit."""
+    with _WORKER_LOCK:
+        _ACTIVE_WORKER_PROCESSES.pop(worker_id, None)
+
+def terminate_all_active_workers() -> int:
+    """
+    Supervised termination of all active worker subprocesses during emergency stop.
+    Sends SIGTERM, waits a brief grace period, then sends SIGKILL if still running.
+    Returns count of terminated processes.
+    """
+    set_emergency_stop(True)
+    terminated_count = 0
+    with _WORKER_LOCK:
+        for w_id, proc in list(_ACTIVE_WORKER_PROCESSES.items()):
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    terminated_count += 1
+                except Exception:
+                    pass
+        
+        # Brief grace period for clean exit
+        time.sleep(0.15)
+        for w_id, proc in list(_ACTIVE_WORKER_PROCESSES.items()):
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        _ACTIVE_WORKER_PROCESSES.clear()
+
+    return terminated_count
 
 def find_agy_binary() -> Optional[str]:
     """Locate the Antigravity CLI binary across standard host and environment locations."""
@@ -75,6 +130,14 @@ def delegate_task(
     Runs non-interactively using `--print`.
     Supports structured output (text, json, stream-json), session continuation, and schema enforcement.
     """
+    if is_emergency_stop_active():
+        return {
+            "success": False,
+            "status": "EMERGENCY_STOPPED",
+            "message": "Execution refused: Emergency stop safety interlock is active.",
+            "output": None
+        }
+
     bin_path = find_agy_binary()
     if not bin_path:
         return {
@@ -127,16 +190,32 @@ def delegate_task(
         cmd.extend(["--add-dir", str(workspace_path)])
 
     t0 = time.time()
+    w_id = f"worker_{int(time.time() * 1000)}"
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True
         )
+        register_active_worker(w_id, proc)
+        try:
+            out, err = proc.communicate(timeout=timeout_sec)
+        finally:
+            unregister_active_worker(w_id)
+
         elapsed = round(time.time() - t0, 2)
-        out = proc.stdout.strip()
-        err = proc.stderr.strip()
+        out = (out or "").strip()
+        err = (err or "").strip()
+
+        if proc.returncode in [-signal.SIGTERM, -signal.SIGKILL, -9, -15]:
+            return {
+                "success": False,
+                "status": "EMERGENCY_STOPPED",
+                "message": "Antigravity CLI worker process was terminated by emergency stop.",
+                "output": out or err,
+                "latency_sec": elapsed
+            }
 
         if proc.returncode == 0 and out:
             parsed = None
@@ -168,6 +247,11 @@ def delegate_task(
                 "latency_sec": elapsed
             }
     except subprocess.TimeoutExpired:
+        unregister_active_worker(w_id)
+        try:
+            proc.kill()
+        except Exception:
+            pass
         return {
             "success": False,
             "status": "TIMEOUT",

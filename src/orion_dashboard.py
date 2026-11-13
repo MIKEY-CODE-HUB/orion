@@ -15,8 +15,9 @@ from pathlib import Path
 
 import secrets
 import asyncio
+import time
 from typing import Set, Dict, Any, List, Optional
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 import psutil
 
@@ -38,6 +39,7 @@ from orion_m4_templates import CONSOLE_HTML, WORKBENCH_HTML
 from durable_task_store import durable_task_store
 from filesystem_policy import filesystem_policy
 import orion_session
+import antigravity_bridge
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -45,10 +47,69 @@ if not TOKEN_FILE.exists():
     TOKEN_FILE.write_text(secrets.token_hex(24), encoding="utf-8")
 DASHBOARD_TOKEN = TOKEN_FILE.read_text(encoding="utf-8").strip()
 
+# Ephemeral session store and single-use ticket store
+SESSION_STORE: Dict[str, float] = {}  # session_token -> expiry_timestamp
+SESSION_TTL = 43200  # 12 hours
+TICKET_STORE: Dict[str, float] = {}   # ticket -> expiry_timestamp
+
+def create_session() -> str:
+    """Creates a new ephemeral authenticated session."""
+    token = secrets.token_hex(32)
+    SESSION_STORE[token] = time.time() + SESSION_TTL
+    return token
+
+def validate_session(token: str) -> bool:
+    """Validates if a session token is active and unexpired."""
+    if not token:
+        return False
+    exp = SESSION_STORE.get(token)
+    if not exp:
+        return False
+    if time.time() > exp:
+        SESSION_STORE.pop(token, None)
+        return False
+    return True
+
+def revoke_session(token: str):
+    """Revokes a session token on logout."""
+    SESSION_STORE.pop(token, None)
+
+def create_ticket() -> str:
+    """Creates a single-use ticket for WebSocket authentication."""
+    ticket = secrets.token_hex(24)
+    TICKET_STORE[ticket] = time.time() + 30.0  # 30s validity
+    return ticket
+
+def consume_ticket(ticket: str) -> bool:
+    """Consumes a single-use ticket for WebSocket connection."""
+    if not ticket:
+        return False
+    exp = TICKET_STORE.pop(ticket, None)
+    if not exp:
+        return False
+    return time.time() <= exp
+
 def check_dashboard_auth(request: Request) -> bool:
-    """Validate X-Orion-Token header or query parameter."""
-    auth_header = request.headers.get("X-Orion-Token") or request.query_params.get("token")
-    return bool(auth_header and auth_header == DASHBOARD_TOKEN)
+    """
+    Validate session cookie, X-Orion-Token header, or Bearer Authorization header.
+    Strictly forbids query parameter tokens to prevent URL exposure in logs/history.
+    """
+    if "token" in request.query_params:
+        return False
+
+    cookie_token = request.cookies.get("orion_session")
+    if cookie_token and validate_session(cookie_token):
+        return True
+
+    header_token = request.headers.get("X-Orion-Token")
+    if header_token and header_token == DASHBOARD_TOKEN:
+        return True
+
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header == f"Bearer {DASHBOARD_TOKEN}":
+        return True
+
+    return False
 
 app = FastAPI(title="ORION HUD Command Centre")
 
@@ -605,9 +666,65 @@ HTML_DASHBOARD = """
 </html>
 """
 
+@app.post("/api/auth/session")
+async def create_auth_session(request: Request, response: Response):
+    """
+    Session exchange: Validates X-Orion-Token or Bearer token and issues
+    an HttpOnly SameSite=Strict session cookie (orion_session).
+    Rejects tokens passed via query parameters.
+    """
+    if "token" in request.query_params:
+        return JSONResponse({"error": "Query parameter tokens are strictly forbidden."}, status_code=401)
+
+    auth_token = request.headers.get("X-Orion-Token")
+    if not auth_token:
+        auth_header = request.headers.get("Authorization")
+        if auth_header and auth_header.startswith("Bearer "):
+            auth_token = auth_header.split(" ", 1)[1]
+
+    if not auth_token:
+        try:
+            body = await request.json()
+            auth_token = body.get("token")
+        except Exception:
+            pass
+
+    if not auth_token or auth_token != DASHBOARD_TOKEN:
+        return JSONResponse({"error": "Unauthorized: Invalid token"}, status_code=401)
+
+    session_id = create_session()
+    response.set_cookie(
+        key="orion_session",
+        value=session_id,
+        httponly=True,
+        samesite="strict",
+        max_age=SESSION_TTL,
+        secure=False
+    )
+    return {"success": True, "session_ttl": SESSION_TTL}
+
+@app.post("/api/auth/ticket")
+def create_auth_ticket(request: Request):
+    """Issues a single-use 30s ticket for WebSocket handshake if cookie unavailable."""
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid session or token required."}, status_code=401)
+    ticket = create_ticket()
+    return {"ticket": ticket, "expires_in": 30}
+
+@app.post("/api/auth/logout")
+def logout(request: Request, response: Response):
+    """Invalidates active session cookie."""
+    cookie = request.cookies.get("orion_session")
+    if cookie:
+        revoke_session(cookie)
+    response.delete_cookie(key="orion_session")
+    return {"success": True, "message": "Session invalidated."}
+
 @app.get("/", response_class=HTMLResponse)
-def get_dashboard():
-    return HTML_DASHBOARD.replace("{{DASHBOARD_TOKEN}}", DASHBOARD_TOKEN)
+def get_dashboard(request: Request):
+    if not check_dashboard_auth(request):
+        return HTMLResponse("<h1>401 Unauthorized</h1><p>Authentication required to access Orion Command Centre.</p>", status_code=401)
+    return HTMLResponse(HTML_DASHBOARD)
 
 @app.get("/api/self_awareness")
 def get_self_awareness(request: Request):
@@ -698,10 +815,27 @@ def get_telemetry():
 
 @app.websocket("/ws/telemetry")
 async def websocket_telemetry(websocket: WebSocket):
-    token = websocket.query_params.get("token") or websocket.headers.get("x-orion-token")
-    if token != DASHBOARD_TOKEN:
+    # Strictly forbid query param tokens
+    if "token" in websocket.query_params:
         await websocket.close(code=1008)
         return
+
+    cookie_token = websocket.cookies.get("orion_session")
+    header_token = websocket.headers.get("x-orion-token")
+    ticket = websocket.query_params.get("ticket")
+
+    authenticated = False
+    if cookie_token and validate_session(cookie_token):
+        authenticated = True
+    elif header_token and header_token == DASHBOARD_TOKEN:
+        authenticated = True
+    elif ticket and consume_ticket(ticket):
+        authenticated = True
+
+    if not authenticated:
+        await websocket.close(code=1008)
+        return
+
     await websocket.accept()
     try:
         while True:
@@ -743,12 +877,16 @@ async def broadcast_m4_event(event: Dict[str, Any]):
 @app.get("/console", response_class=HTMLResponse)
 def get_console(request: Request):
     """Serves the Operator Console Window UI."""
-    return HTMLResponse(CONSOLE_HTML.replace("{{DASHBOARD_TOKEN}}", DASHBOARD_TOKEN))
+    if not check_dashboard_auth(request):
+        return HTMLResponse("<h1>401 Unauthorized</h1><p>Active authenticated session required to access Operator Console.</p>", status_code=401)
+    return HTMLResponse(CONSOLE_HTML)
 
 @app.get("/workbench", response_class=HTMLResponse)
 def get_workbench(request: Request):
     """Serves the Strategic Workbench Window UI."""
-    return HTMLResponse(WORKBENCH_HTML.replace("{{DASHBOARD_TOKEN}}", DASHBOARD_TOKEN))
+    if not check_dashboard_auth(request):
+        return HTMLResponse("<h1>401 Unauthorized</h1><p>Active authenticated session required to access Strategic Workbench.</p>", status_code=401)
+    return HTMLResponse(WORKBENCH_HTML)
 
 @app.get("/api/m4/state")
 def get_m4_state(request: Request):
@@ -758,7 +896,7 @@ def get_m4_state(request: Request):
     and masks confidential memory.
     """
     if not check_dashboard_auth(request):
-        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token or session cookie required."}, status_code=401)
     
     # 1. Real durable tasks from transactional SQLite store & queue
     sqlite_tasks = durable_task_store.list_tasks(limit=100)
@@ -779,10 +917,10 @@ def get_m4_state(request: Request):
     session.load()
     greeting = orion_session.get_time_based_greeting()
     
-    # 4. Filesystem policy roots
+    # 4. Filesystem policy roots (Dynamically resolved from policy)
     allowed_roots = filesystem_policy.get_allowed_roots()
     projects = persistent_memory.list_projects()
-    active_ws = str(Path.home() / "orion")
+    active_ws = allowed_roots[0] if allowed_roots else str(Path.cwd())
     
     # 5. Scoped memory summary (Strictly redaction protected)
     facts = persistent_memory.search_facts("")
@@ -845,7 +983,7 @@ def get_m4_state(request: Request):
 async def m4_enqueue_task(request: Request):
     """Enqueues an authorized task into durable SQLite store."""
     if not check_dashboard_auth(request):
-        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token or session cookie required."}, status_code=401)
     payload = await request.json()
     desc = payload.get("description", "").strip()
     target = payload.get("folder_path")
@@ -863,8 +1001,8 @@ async def m4_enqueue_task(request: Request):
     task = task_orchestrator.create_task(description=desc, subtasks=subtasks)
     try:
         durable_task_store.save_task(task)
-    except Exception:
-        pass
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Database persistence failure: {exc}")
     await broadcast_m4_event({"type": "task_created", "task": task})
     return JSONResponse({"success": True, "task": task})
 
@@ -872,7 +1010,7 @@ async def m4_enqueue_task(request: Request):
 async def m4_execute_task(task_id: str, request: Request):
     """Executes a durable task through orchestrator and broadcasts state."""
     if not check_dashboard_auth(request):
-        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token or session cookie required."}, status_code=401)
     payload = await request.json()
     target_path = payload.get("target_path")
     
@@ -880,8 +1018,10 @@ async def m4_execute_task(task_id: str, request: Request):
     if not task:
         return JSONResponse({"error": f"Task {task_id} not found"}, status_code=404)
         
+    allowed_roots = filesystem_policy.get_allowed_roots()
+    default_root = allowed_roots[0] if allowed_roots else str(Path.cwd())
     if target_path or "inspect" in task["description"].lower():
-        tp = target_path or task.get("final_output_path") or "/Users/mikey/orion"
+        tp = target_path or task.get("final_output_path") or default_root
         result = task_orchestrator.execute_folder_inspection_slice(task_id, tp)
     else:
         result = task_orchestrator.plan_and_execute_task(task["description"])
@@ -894,12 +1034,12 @@ async def m4_execute_task(task_id: str, request: Request):
 async def m4_cancel_task(task_id: str, request: Request):
     """Cancels a queued or running task safely."""
     if not check_dashboard_auth(request):
-        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token or session cookie required."}, status_code=401)
     ok = task_orchestrator.cancel_task(task_id)
     try:
         durable_task_store.cancel_task(task_id)
-    except Exception:
-        pass
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Durable task cancellation failed: {exc}")
     updated_task = task_orchestrator.get_task(task_id)
     await broadcast_m4_event({"type": "task_updated", "task": updated_task})
     return JSONResponse({"success": ok, "task_id": task_id})
@@ -908,12 +1048,16 @@ async def m4_cancel_task(task_id: str, request: Request):
 async def m4_emergency_stop(request: Request):
     """
     Emergency Stop:
-    Immediately halts execution, sets session to EMERGENCY_STOP,
-    cancels active tasks, halts speech, and broadcasts alert.
+    Immediately halts execution, terminates active worker subprocesses,
+    fences and cancels durable task leases in SQLite, halts speech,
+    sets session to EMERGENCY_STOP, and broadcasts alert.
     """
     if not check_dashboard_auth(request):
-        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token or session cookie required."}, status_code=401)
     
+    terminated_workers = antigravity_bridge.terminate_all_active_workers()
+    cancelled_count, cancelled_ids = durable_task_store.cancel_all_active_tasks(reason="OPERATOR_EMERGENCY_STOP")
+
     session = orion_session.session
     session.load()
     session.state = orion_session.SessionState.EMERGENCY_STOP
@@ -929,16 +1073,20 @@ async def m4_emergency_stop(request: Request):
     
     orion_core.interrupt_speech()
     
-    msg = "EMERGENCY STOP INVOKED: All active tasks cancelled, voice silenced."
+    msg = f"EMERGENCY STOP INVOKED: Terminated {terminated_workers} worker processes, cancelled {cancelled_count} durable tasks, voice silenced."
     await broadcast_m4_event({
         "type": "emergency_stop",
         "state": "EMERGENCY_STOP",
-        "message": msg
+        "message": msg,
+        "terminated_workers": terminated_workers,
+        "cancelled_tasks": cancelled_ids
     })
     return JSONResponse({
         "success": True,
         "state": "EMERGENCY_STOP",
-        "message": msg
+        "message": msg,
+        "terminated_workers": terminated_workers,
+        "cancelled_tasks": cancelled_ids
     })
 
 @app.post("/api/m4/chat")
@@ -974,10 +1122,27 @@ async def m4_voice_toggle(request: Request):
 @app.websocket("/ws/m4")
 async def websocket_m4(websocket: WebSocket):
     """Dedicated bi-directional WebSocket synchronizing Console and Workbench."""
-    token = websocket.query_params.get("token") or websocket.headers.get("x-orion-token")
-    if token != DASHBOARD_TOKEN:
+    # Strictly forbid query param tokens
+    if "token" in websocket.query_params:
         await websocket.close(code=1008)
         return
+
+    cookie_token = websocket.cookies.get("orion_session")
+    header_token = websocket.headers.get("x-orion-token")
+    ticket = websocket.query_params.get("ticket")
+
+    authenticated = False
+    if cookie_token and validate_session(cookie_token):
+        authenticated = True
+    elif header_token and header_token == DASHBOARD_TOKEN:
+        authenticated = True
+    elif ticket and consume_ticket(ticket):
+        authenticated = True
+
+    if not authenticated:
+        await websocket.close(code=1008)
+        return
+
     await websocket.accept()
     active_m4_websockets.add(websocket)
     try:

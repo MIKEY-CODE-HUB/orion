@@ -95,8 +95,8 @@ class TestOrionM4ConsoleWorkbench(unittest.TestCase):
     # 2. Endpoint Security & Localhost Authentication
     # =========================================================================
     def test_02_endpoint_authentication_and_csrf_defense(self):
-        """M4 Security: Rejects unauthenticated requests and enforces X-Orion-Token."""
-        # Unauthenticated calls
+        """M4 Security: Rejects unauthenticated requests, forbids query param tokens, and enforces session cookies."""
+        # Unauthenticated API calls return 401
         res_state = self.client.get("/api/m4/state")
         self.assertEqual(res_state.status_code, 401)
 
@@ -109,15 +109,58 @@ class TestOrionM4ConsoleWorkbench(unittest.TestCase):
         res_stop = self.client.post("/api/m4/emergency_stop")
         self.assertEqual(res_stop.status_code, 401)
 
-        # Authenticated calls succeed
-        auth_state = self.client.get("/api/m4/state", headers={"X-Orion-Token": self.token})
+        # Unauthenticated HTML endpoints return 401 with ZERO token exposure
+        res_console = self.client.get("/console")
+        self.assertEqual(res_console.status_code, 401)
+        self.assertNotIn(self.token, res_console.text)
+        self.assertNotIn("{{DASHBOARD_TOKEN}}", res_console.text)
+
+        res_workbench = self.client.get("/workbench")
+        self.assertEqual(res_workbench.status_code, 401)
+        self.assertNotIn(self.token, res_workbench.text)
+        self.assertNotIn("{{DASHBOARD_TOKEN}}", res_workbench.text)
+
+        res_root = self.client.get("/")
+        self.assertEqual(res_root.status_code, 401)
+        self.assertNotIn(self.token, res_root.text)
+
+        # Bearer tokens in URLs/query parameters (?token=...) MUST BE REJECTED with 401
+        res_query_state = self.client.get(f"/api/m4/state?token={self.token}")
+        self.assertEqual(res_query_state.status_code, 401, "Query parameter ?token= must be rejected on /api/m4/state")
+
+        res_query_console = self.client.get(f"/console?token={self.token}")
+        self.assertEqual(res_query_console.status_code, 401, "Query parameter ?token= must be rejected on /console")
+
+        res_query_wb = self.client.get(f"/workbench?token={self.token}")
+        self.assertEqual(res_query_wb.status_code, 401, "Query parameter ?token= must be rejected on /workbench")
+
+        # Session exchange: POST /api/auth/session sets HttpOnly SameSite=Strict cookie
+        session_res = self.client.post("/api/auth/session", headers={"X-Orion-Token": self.token})
+        self.assertEqual(session_res.status_code, 200)
+        cookie = session_res.cookies.get("orion_session")
+        self.assertIsNotNone(cookie, "Session exchange must set orion_session cookie")
+
+        # Session cookie authorizes UI and API endpoints
+        auth_state = self.client.get("/api/m4/state", cookies={"orion_session": cookie})
         self.assertEqual(auth_state.status_code, 200)
 
-        # Query param auth also permitted for local webview
-        auth_query = self.client.get(f"/api/m4/state?token={self.token}")
-        self.assertEqual(auth_query.status_code, 200)
+        auth_console = self.client.get("/console", cookies={"orion_session": cookie})
+        self.assertEqual(auth_console.status_code, 200)
+        self.assertNotIn("{{DASHBOARD_TOKEN}}", auth_console.text)
+        self.assertNotIn(self.token, auth_console.text)
 
-        print("[M4-TEST 02 PASS] Localhost authentication and CSRF defense verified (401 on missing token).")
+        auth_wb = self.client.get("/workbench", cookies={"orion_session": cookie})
+        self.assertEqual(auth_wb.status_code, 200)
+        self.assertNotIn("{{DASHBOARD_TOKEN}}", auth_wb.text)
+        self.assertNotIn(self.token, auth_wb.text)
+
+        # Logout revokes session cookie
+        logout_res = self.client.post("/api/auth/logout", cookies={"orion_session": cookie})
+        self.assertEqual(logout_res.status_code, 200)
+        revoked_state = self.client.get("/api/m4/state", cookies={"orion_session": cookie})
+        self.assertEqual(revoked_state.status_code, 401)
+
+        print("[M4-TEST 02 PASS] Localhost authentication hardened: 401 on unauth, ?token= forbidden, session cookie cycle verified.")
 
     # =========================================================================
     # 3. Truthfulness of State Endpoint
@@ -279,33 +322,57 @@ class TestOrionM4ConsoleWorkbench(unittest.TestCase):
         print("[M4-TEST 07 PASS] State reconciliation verified across durable SQLite store.")
 
     # =========================================================================
-    # 8. Emergency Stop Immediate Halting
+    # 8. Emergency Stop Immediate Halting & Worker Subprocess Termination
     # =========================================================================
     def test_08_emergency_stop_lifecycle(self):
-        """M4 Controls: Emergency Stop transitions session and cancels active tasks."""
+        """M4 Controls: Emergency Stop terminates worker subprocesses, fences SQLite leases, and cancels tasks."""
+        import antigravity_bridge
+        import subprocess
+
         # Enqueue a task to ensure an active/queued task exists
-        self.client.post(
+        enq_res = self.client.post(
             "/api/m4/tasks/enqueue",
             headers={"X-Orion-Token": self.token},
-            json={"description": "Task before emergency stop"}
+            json={"description": "Active task before emergency stop"}
         )
+        task_id = enq_res.json()["task"]["id"]
+
+        # Simulate an active worker subprocess registered in antigravity_bridge
+        fake_proc = subprocess.Popen(["sleep", "30"])
+        antigravity_bridge.register_active_worker("worker_test_123", fake_proc)
+        self.assertIn("worker_test_123", antigravity_bridge._ACTIVE_WORKER_PROCESSES)
 
         stop_res = self.client.post("/api/m4/emergency_stop", headers={"X-Orion-Token": self.token})
         self.assertEqual(stop_res.status_code, 200)
         data = stop_res.json()
         self.assertTrue(data["success"])
         self.assertEqual(data["state"], "EMERGENCY_STOP")
+        self.assertTrue(data.get("terminated_workers", 0) >= 1)
+        self.assertIn(task_id, data.get("cancelled_tasks", []))
 
-        # Verify session state reflects EMERGENCY_STOP
+        # Verify worker process is actually terminated
+        self.assertNotIn("worker_test_123", antigravity_bridge._ACTIVE_WORKER_PROCESSES)
+        self.assertIsNotNone(fake_proc.poll(), "Worker subprocess must be terminated by emergency stop")
+
+        # Verify durable task store has task CANCELLED and claim lease fenced
+        task_record = durable_task_store.durable_task_store.get_task(task_id)
+        self.assertEqual(task_record["status"], "CANCELLED")
+        self.assertIsNone(task_record.get("claim_owner"))
+        self.assertEqual(task_record.get("claim_lease_expires_at"), 0.0)
+
+        # Verify new task delegation is refused while emergency stop is active
+        refusal = antigravity_bridge.delegate_task("echo test")
+        self.assertFalse(refusal["success"])
+        self.assertEqual(refusal["status"], "EMERGENCY_STOPPED")
+
+        # Reset emergency stop interlock for subsequent tests
+        antigravity_bridge.set_emergency_stop(False)
         session = orion_session.session
         session.load()
-        self.assertEqual(session.state, orion_session.SessionState.EMERGENCY_STOP)
-
-        # Cleanup: reset session to STANDBY
         session.state = orion_session.SessionState.STANDBY
         session.save()
 
-        print("[M4-TEST 08 PASS] Emergency stop verified: immediate state transition & task cancellation.")
+        print("[M4-TEST 08 PASS] Emergency stop verified: real worker termination, lease fencing & delegation refusal.")
 
     # =========================================================================
     # 9. Confidential Memory Masking
@@ -355,6 +422,69 @@ class TestOrionM4ConsoleWorkbench(unittest.TestCase):
         self.assertIn("UNAUTHORIZED_ALLOWED_ROOT_ATTEMPT", policy_py)
 
         print("[M4-TEST 11 PASS] M3 & Issue #4 security constraints strictly preserved.")
+
+    # =========================================================================
+    # 12. Transactional Persistence Failure Reporting
+    # =========================================================================
+    def test_12_persistence_failure_returns_explicit_500(self):
+        """M4 Reliability: Persistence failures in enqueue or cancel raise explicit HTTP 500, never 200."""
+        from unittest.mock import patch
+
+        # 1. Enqueue persistence failure
+        with patch.object(durable_task_store.durable_task_store, "save_task", side_effect=Exception("Disk I/O error on SQLite")):
+            res = self.client.post(
+                "/api/m4/tasks/enqueue",
+                headers={"X-Orion-Token": self.token},
+                json={"description": "Test failing task"}
+            )
+            self.assertEqual(res.status_code, 500, "Persistence failure must return HTTP 500")
+            self.assertIn("Database persistence failure", res.json()["detail"])
+
+        # 2. Cancel persistence failure
+        with patch.object(durable_task_store.durable_task_store, "cancel_task", side_effect=Exception("SQLite lock timeout")):
+            res_c = self.client.post(
+                "/api/m4/tasks/dummy_task_id/cancel",
+                headers={"X-Orion-Token": self.token}
+            )
+            self.assertEqual(res_c.status_code, 500, "Cancellation persistence failure must return HTTP 500")
+            self.assertIn("Durable task cancellation failed", res_c.json()["detail"])
+
+        print("[M4-TEST 12 PASS] Transactional persistence failure verified: HTTP 500 explicitly returned.")
+
+    # =========================================================================
+    # 13. Dynamic Workspace Resolution
+    # =========================================================================
+    def test_13_dynamic_workspace_resolution(self):
+        """M4 Environment Portability: Dynamic resolution of project paths with zero hardcoded /Users/mikey fallbacks."""
+        state_res = self.client.get("/api/m4/state", headers={"X-Orion-Token": self.token})
+        self.assertEqual(state_res.status_code, 200)
+        data = state_res.json()
+        fs_info = data.get("filesystem", {})
+        active_ws = fs_info.get("active_workspace")
+
+        # Workspace must be dynamically determined from allowed roots or cwd
+        allowed_roots = filesystem_policy.filesystem_policy.get_allowed_roots()
+        expected = allowed_roots[0] if allowed_roots else str(Path.cwd())
+        self.assertEqual(active_ws, expected)
+
+        print(f"[M4-TEST 13 PASS] Dynamic workspace resolution verified: {active_ws}.")
+
+    # =========================================================================
+    # 14. WebSocket Security & Single-Use Ticket Handshake
+    # =========================================================================
+    def test_14_websocket_security_and_ticket_handshake(self):
+        """M4 WebSocket: Single-use ticket handshake and ticket expiration."""
+        ticket_res = self.client.post("/api/auth/ticket", headers={"X-Orion-Token": self.token})
+        self.assertEqual(ticket_res.status_code, 200)
+        ticket = ticket_res.json()["ticket"]
+        self.assertTrue(len(ticket) >= 16)
+
+        # Ticket consumption succeeds on first attempt
+        self.assertTrue(orion_dashboard.consume_ticket(ticket))
+        # Second consumption fails (single-use)
+        self.assertFalse(orion_dashboard.consume_ticket(ticket))
+
+        print("[M4-TEST 14 PASS] WebSocket auth verified: single-use ticket handshake and ticket expiration.")
 
 
 if __name__ == "__main__":

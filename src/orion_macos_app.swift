@@ -30,6 +30,8 @@ class OrionAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         
         if isSnapshotMode {
             print("[ORION M4] Snapshot mode active. Rendering windows for PNG capture...")
+            consoleWindow.orderFront(nil)
+            workbenchWindow.orderFront(nil)
         } else {
             print("[ORION M4] Native macOS Desktop Shell initialized.")
             print("[ORION M4] Console: ⌘1 | Workbench: ⌘2 | Emergency Stop: ⌘E")
@@ -122,13 +124,55 @@ class OrionAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         workbenchWebView.navigationDelegate = self
         workbenchWindow.contentView?.addSubview(workbenchWebView)
 
-        // Load URLs with localhost token
+        // Authenticate via localhost session exchange and load URLs (No query param tokens)
         let port = ProcessInfo.processInfo.environment["ORION_PORT"] ?? "8420"
-        let consoleUrl = URL(string: "http://127.0.0.1:\(port)/console?token=\(token)")!
-        let workbenchUrl = URL(string: "http://127.0.0.1:\(port)/workbench?token=\(token)")!
+        authenticateAndLoadWebViews(port: port)
+    }
 
-        consoleWebView.load(URLRequest(url: consoleUrl))
-        workbenchWebView.load(URLRequest(url: workbenchUrl))
+    func authenticateAndLoadWebViews(port: String, attemptsLeft: Int = 12) {
+        guard let authUrl = URL(string: "http://127.0.0.1:\(port)/api/auth/session") else { return }
+        var request = URLRequest(url: authUrl)
+        request.httpMethod = "POST"
+        request.setValue(token, forHTTPHeaderField: "X-Orion-Token")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            guard let self = self else { return }
+            var sessionCookie: HTTPCookie? = nil
+            if let httpResp = response as? HTTPURLResponse,
+               let fields = httpResp.allHeaderFields as? [String: String],
+               let url = response?.url {
+                let cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
+                sessionCookie = cookies.first(where: { $0.name == "orion_session" })
+            }
+
+            if sessionCookie == nil && attemptsLeft > 1 {
+                // Backend may still be initializing or starting up; retry smoothly
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self.authenticateAndLoadWebViews(port: port, attemptsLeft: attemptsLeft - 1)
+                }
+                return
+            }
+
+            DispatchQueue.main.async {
+                let cookieStore = WKWebsiteDataStore.default().httpCookieStore
+                let loadViews = {
+                    let consoleUrl = URL(string: "http://127.0.0.1:\(port)/console")!
+                    let workbenchUrl = URL(string: "http://127.0.0.1:\(port)/workbench")!
+                    self.consoleWebView.load(URLRequest(url: consoleUrl))
+                    self.workbenchWebView.load(URLRequest(url: workbenchUrl))
+                }
+
+                if let cookie = sessionCookie {
+                    cookieStore.setCookie(cookie) {
+                        loadViews()
+                    }
+                } else {
+                    loadViews()
+                }
+            }
+        }
+        task.resume()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

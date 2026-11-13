@@ -100,12 +100,15 @@ gantt
   - Native Cocoa / AppKit Swift application hosting independent Console (920x780) and Workbench (1180x860) windows.
   - Native System Menu Bar status item (`✦ ORION`) with global actions and keyboard shortcuts (`Cmd+1`, `Cmd+2`, `Cmd+I`, `Cmd+E`, `Cmd+Q`).
   - Native application bundle packaging: `dist/Orion.app` with `Info.plist`.
-- [x] **Live Acceptance Demonstration Verified**:
-  - Approved folder inspection (`/Users/mikey/orion`) creates durable task, checks policy, walks directory, verifies on disk, and marks `VERIFIED_TASK_SUCCESS`.
+- [x] **Live Acceptance Demonstration & Issue #7 Security Hardening Verified**:
+  - Unauthenticated endpoints strictly return 401 Unauthorized; token disclosure completely eliminated from HTML.
+  - Query parameter bearer tokens (`?token=...`) strictly forbidden; HttpOnly SameSite=Strict session cookie authentication implemented.
+  - Real supervised worker subprocess termination (`SIGTERM`/`SIGKILL`) and SQLite supervisor lease fencing on Emergency Stop.
+  - Explicit HTTP 500 error reporting on task persistence failures (never swallowed).
+  - Dynamic project workspace resolution without hardcoded `/Users/mikey/orion` fallbacks.
+  - Approved folder inspection creates durable task, checks policy, walks directory, verifies on disk, and marks `VERIFIED_TASK_SUCCESS`.
   - Forbidden folder inspection (`/etc`) is blocked by filesystem policy gate, records error trace, and marks `BLOCKED`.
-  - Emergency Stop halts active execution, cancels queued tasks, and silences speech immediately.
-  - State reconciliation across client reconnects and restarts confirmed from SQLite.
-  - Actual high-resolution Retina screenshots captured: `docs/screenshots/orion_m4_console.png` and `docs/screenshots/orion_m4_workbench.png`.
+  - Authentic high-resolution Retina screenshots captured from live running app: `docs/screenshots/orion_m4_console.png` and `docs/screenshots/orion_m4_workbench.png`.
 
 ---
 
@@ -113,13 +116,13 @@ gantt
 
 | Milestone Suite | Test Suite File | Tests Run | Passed | Skipped | Failed | Status |
 |---|---|---|---|---|---|---|
-| **Milestone M4** | `tests/test_m4_console_workbench.py` | 11 | 11 | 0 | 0 | **PASS** |
+| **Milestone M4 & Issue #7** | `tests/test_m4_console_workbench.py` | 14 | 14 | 0 | 0 | **PASS** |
 | Milestone M1 | `tests/test_m1_vertical_slice.py` | 9 | 9 | 0 | 0 | **PASS** |
 | Milestone M2 | `tests/test_m2_memory_model_delegation.py` | 9 | 9 | 0 | 0 | **PASS** |
 | P0 Hardening & Issue #4 | `tests/test_p0_security_correctness.py` | 20 | 20 | 0 | 0 | **PASS** |
 | Milestone M3 | `tests/test_m3_durable_orchestration.py` | 8 | 8 | 0 | 0 | **PASS** |
 | Self Awareness Probes | `tests/test_self_awareness.py` | 14 | 14 | 0 | 0 | **PASS** |
-| **Full Regression Suite** | Discover 15 test suites | 122 | 121 | 1 | 0 | **PASS** |
+| **Full Regression Suite** | Discover 15 test suites | 125 | 124 | 1 | 0 | **PASS** |
 
 Full documentation, architecture diagrams, and screenshot walkthrough recorded in `docs/ORION_M4_CONSOLE_WORKBENCH.md`.
 

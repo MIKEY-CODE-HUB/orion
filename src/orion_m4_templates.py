@@ -582,14 +582,13 @@ CONSOLE_HTML = """<!DOCTYPE html>
     </footer>
 
     <script>
-        const ORION_TOKEN = "{{DASHBOARD_TOKEN}}";
         let ws = null;
         let reconnectDelay = 1000;
 
         function connectWebSocket() {
             const loc = window.location;
             const proto = (loc.protocol === 'https:') ? 'wss:' : 'ws:';
-            const wsUrl = `${proto}//${loc.host}/ws/m4?token=${ORION_TOKEN}`;
+            const wsUrl = `${proto}//${loc.host}/ws/m4`;
 
             try {
                 ws = new WebSocket(wsUrl);
@@ -645,7 +644,7 @@ CONSOLE_HTML = """<!DOCTYPE html>
         async function fetchFullState() {
             try {
                 const res = await fetch('/api/m4/state', {
-                    headers: { 'X-Orion-Token': ORION_TOKEN }
+                    credentials: 'same-origin'
                 });
                 if (!res.ok) return;
                 const state = await res.json();
@@ -736,9 +735,9 @@ CONSOLE_HTML = """<!DOCTYPE html>
             try {
                 const res = await fetch('/api/m4/chat', {
                     method: 'POST',
+                    credentials: 'same-origin',
                     headers: {
-                        'Content-Type': 'application/json',
-                        'X-Orion-Token': ORION_TOKEN
+                        'Content-Type': 'application/json'
                     },
                     body: JSON.stringify({ command: text })
                 });
@@ -767,7 +766,7 @@ CONSOLE_HTML = """<!DOCTYPE html>
             try {
                 const res = await fetch('/api/m4/emergency_stop', {
                     method: 'POST',
-                    headers: { 'X-Orion-Token': ORION_TOKEN }
+                    credentials: 'same-origin'
                 });
                 const data = await res.json();
                 appendChatMessage('SYSTEM', '⚠️ ' + (data.message || 'Emergency stop executed.'));
@@ -780,7 +779,7 @@ CONSOLE_HTML = """<!DOCTYPE html>
             try {
                 const res = await fetch('/api/m4/voice/toggle', {
                     method: 'POST',
-                    headers: { 'X-Orion-Token': ORION_TOKEN }
+                    credentials: 'same-origin'
                 });
                 const data = await res.json();
                 document.getElementById('voice-status').innerText = 'VOICE: ' + (data.state || 'STANDBY');
@@ -1383,14 +1382,14 @@ WORKBENCH_HTML = """<!DOCTYPE html>
     </main>
 
     <script>
-        const ORION_TOKEN = "{{DASHBOARD_TOKEN}}";
         let ws = null;
         let reconnectDelay = 1000;
+        let activeWorkspacePath = '/Users/mikey/orion';
 
         function connectWebSocket() {
             const loc = window.location;
             const proto = (loc.protocol === 'https:') ? 'wss:' : 'ws:';
-            const wsUrl = `${proto}//${loc.host}/ws/m4?token=${ORION_TOKEN}`;
+            const wsUrl = `${proto}//${loc.host}/ws/m4`;
 
             try {
                 ws = new WebSocket(wsUrl);
@@ -1424,7 +1423,7 @@ WORKBENCH_HTML = """<!DOCTYPE html>
         async function fetchFullState() {
             try {
                 const res = await fetch('/api/m4/state', {
-                    headers: { 'X-Orion-Token': ORION_TOKEN }
+                    credentials: 'same-origin'
                 });
                 if (!res.ok) return;
                 const state = await res.json();
@@ -1449,6 +1448,7 @@ WORKBENCH_HTML = """<!DOCTYPE html>
                 document.getElementById('mem-protected-count').innerText = (state.memory_summary.protected_items || 3) + ' Registered';
             }
             if (state.filesystem && state.filesystem.active_workspace) {
+                activeWorkspacePath = state.filesystem.active_workspace;
                 document.getElementById('mem-active-ws').innerText = state.filesystem.active_workspace;
             }
         }
@@ -1498,17 +1498,18 @@ WORKBENCH_HTML = """<!DOCTYPE html>
 
         async function runApprovedFolderInspection() {
             const log = document.getElementById('acceptance-log');
-            log.innerText = "Dispatching approved folder inspection: /Users/mikey/orion...";
+            const target = activeWorkspacePath || '/Users/mikey/orion';
+            log.innerText = "Dispatching approved folder inspection: " + target + "...";
             try {
                 const res = await fetch('/api/m4/tasks/enqueue', {
                     method: 'POST',
+                    credentials: 'same-origin',
                     headers: {
-                        'Content-Type': 'application/json',
-                        'X-Orion-Token': ORION_TOKEN
+                        'Content-Type': 'application/json'
                     },
                     body: JSON.stringify({
-                        folder_path: '/Users/mikey/orion',
-                        description: 'Inspect folder and generate verified structure summary: /Users/mikey/orion'
+                        folder_path: target,
+                        description: 'Inspect folder and generate verified structure summary: ' + target
                     })
                 });
                 const data = await res.json();
@@ -1516,11 +1517,11 @@ WORKBENCH_HTML = """<!DOCTYPE html>
                     log.innerText = `Task created: ${data.task.id}. Executing verified slice...`;
                     const execRes = await fetch(`/api/m4/tasks/${data.task.id}/execute`, {
                         method: 'POST',
+                        credentials: 'same-origin',
                         headers: {
-                            'Content-Type': 'application/json',
-                            'X-Orion-Token': ORION_TOKEN
+                            'Content-Type': 'application/json'
                         },
-                        body: JSON.stringify({ target_path: '/Users/mikey/orion' })
+                        body: JSON.stringify({ target_path: target })
                     });
                     const execData = await execRes.json();
                     log.innerText = `[SUCCESS] Task ${data.task.id} Verified on disk:\n${execData.result || 'VERIFIED_TASK_SUCCESS'}`;
@@ -1537,9 +1538,9 @@ WORKBENCH_HTML = """<!DOCTYPE html>
             try {
                 const res = await fetch('/api/m4/tasks/enqueue', {
                     method: 'POST',
+                    credentials: 'same-origin',
                     headers: {
-                        'Content-Type': 'application/json',
-                        'X-Orion-Token': ORION_TOKEN
+                        'Content-Type': 'application/json'
                     },
                     body: JSON.stringify({
                         folder_path: '/etc',
@@ -1551,9 +1552,9 @@ WORKBENCH_HTML = """<!DOCTYPE html>
                     log.innerText = `Task created: ${data.task.id}. Executing policy check...`;
                     const execRes = await fetch(`/api/m4/tasks/${data.task.id}/execute`, {
                         method: 'POST',
+                        credentials: 'same-origin',
                         headers: {
-                            'Content-Type': 'application/json',
-                            'X-Orion-Token': ORION_TOKEN
+                            'Content-Type': 'application/json'
                         },
                         body: JSON.stringify({ target_path: '/etc' })
                     });
@@ -1567,7 +1568,7 @@ WORKBENCH_HTML = """<!DOCTYPE html>
         }
 
         function openConsoleWindow() {
-            window.open('/console?token=' + ORION_TOKEN, '_blank', 'width=900,height=780');
+            window.open('/console', '_blank', 'width=900,height=780');
         }
 
         window.onload = () => {
