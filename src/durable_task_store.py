@@ -452,6 +452,57 @@ class DurableTaskStore:
             self.sync_to_json_file()
         return cancelled_count
 
+    def cancel_all_active_tasks(self, reason: str = "EMERGENCY_STOP") -> Tuple[int, List[str]]:
+        """
+        Emergency Stop & Supervisor Fencing:
+        Cancels all currently queued, running, claimed, or planning tasks.
+        Fences worker claims by clearing claim_owner and expiring claim leases immediately.
+        Appends explicit diagnostic cancellation trace to each task.
+        Returns (count_of_cancelled_tasks, list_of_cancelled_task_ids).
+        Raises explicit database exceptions if persistence fails.
+        """
+        now_iso = datetime.now().isoformat()
+        cancelled_ids = []
+
+        with persistent_memory.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT id, errors_json FROM durable_tasks
+                WHERE status IN ('QUEUED', 'RUNNING', 'PLANNING', 'VERIFYING', 'CLAIMED')
+            """)
+            rows = cursor.fetchall()
+
+            for r in rows:
+                tid = r["id"]
+                cancelled_ids.append(tid)
+                try:
+                    errs = json.loads(r["errors_json"] or "[]")
+                except Exception:
+                    errs = []
+                errs.append({
+                    "step": 0,
+                    "error": f"Fenced and aborted by Emergency Stop: {reason}",
+                    "timestamp": now_iso
+                })
+
+                cursor.execute("""
+                    UPDATE durable_tasks SET
+                        status = 'CANCELLED',
+                        state = 'CANCELLED',
+                        claim_owner = NULL,
+                        claim_lease_expires_at = 0.0,
+                        errors_json = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                """, (json.dumps(errs), now_iso, tid))
+
+            conn.commit()
+
+        if cancelled_ids:
+            self.sync_to_json_file()
+
+        return len(cancelled_ids), cancelled_ids
+
     def recover_expired_leases(self, reset_to: str = TaskLifecycleState.PAUSED) -> int:
         """
         Supervisor recovery: Find abandoned/crashed tasks with expired leases and recover them.
