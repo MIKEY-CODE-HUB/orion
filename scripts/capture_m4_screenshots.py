@@ -41,7 +41,7 @@ def wait_for_server(port: int, timeout: float = 12.0) -> bool:
     opener = urllib.request.build_opener(proxy_handler)
     while time.time() - start < timeout:
         try:
-            with opener.open(f"http://127.0.0.1:{port}/api/self_awareness", timeout=1.0) as resp:
+            with opener.open(f"http://127.0.0.1:{port}/health", timeout=1.0) as resp:
                 if resp.status == 200:
                     return True
         except Exception:

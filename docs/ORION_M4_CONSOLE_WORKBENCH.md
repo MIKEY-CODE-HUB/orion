@@ -97,24 +97,31 @@ flowchart TD
     WS_HUB -.->|Real-Time Event Broadcast| W2
 ```
 
-### Security Defenses (Issue #7 Verified)
-1. **Zero Unauthenticated Secret Exposure**:
+### Security Defenses (Issues #7 & #8 Verified)
+1. **Zero Unauthenticated Secret Exposure & Comprehensive API Route Protection**:
    - `GET /console`, `GET /workbench`, and `GET /` strictly return `401 Unauthorized` when unauthenticated. Zero secrets or tokens are rendered in HTML responses.
+   - Audited and protected all legacy API routes: `GET /api/self_awareness`, `GET /api/tasks/active`, and `GET /api/telemetry` strictly require `check_dashboard_auth(request)` (deny anonymous access to diagnostics, active tasks, and host/project paths with `401 Unauthorized`).
+   - Added minimal, non-sensitive public health probe at `GET /health` (`{"status": "OK", "service": "orion"}`) for process readiness checks without disclosing internal state.
 2. **Forbid Query Parameter Tokens**:
-   - URLs containing `?token=...` are explicitly rejected with `401 Unauthorized` across both REST and WebSocket endpoints, preventing leakage via browser history, window titles, referrers, and server access logs.
+   - URLs containing `?token=...` are explicitly rejected with `401 Unauthorized` across all REST and WebSocket endpoints, preventing leakage via browser history, window titles, referrers, and server access logs.
 3. **HttpOnly SameSite=Strict Session Cookies**:
    - `POST /api/auth/session` exchanges `X-Orion-Token` or `Authorization: Bearer` for an ephemeral `orion_session` cookie (`max_age=43200`, `HttpOnly`, `SameSite=Strict`).
    - Browser and native WebKit automatically send the session cookie across HTTP and WebSocket handshakes (`credentials: 'same-origin'`).
    - Single-use ticket handshake (`POST /api/auth/ticket`) supported for ephemeral connections.
    - `POST /api/auth/logout` explicitly invalidates the session and deletes cookies.
-4. **Supervised Worker Process Termination & Lease Fencing (Emergency Stop)**:
+4. **Strict Origin & CSRF Isolation Defenses**:
+   - Implemented global HTTP security middleware verifying `Origin`, `Referer`, and `Sec-Fetch-Site`.
+   - Hostile origins (e.g. `http://evil.com`, `https://attacker.site`, `http://127.0.0.1.evil.com`, `null`), hostile referers, and `Sec-Fetch-Site: cross-site` are strictly rejected with **`403 Forbidden`** on all state-changing endpoints (`POST`, `PUT`, `DELETE`, `PATCH`) and sensitive API queries.
+   - WebSocket handshakes on `/ws/m4` and `/ws/telemetry` verify `Origin` header and immediately terminate hostile cross-origin connection attempts with WebSocket code **`1008` (Policy Violation)**.
+   - Legitimate loopback traffic (`127.0.0.1`, `localhost`, `[::1]`) and native WebKit desktop requests are seamlessly allowed.
+5. **Supervised Worker Process Termination & Lease Fencing (Emergency Stop)**:
    - Real `subprocess.Popen` worker processes are registered in `_ACTIVE_WORKER_PROCESSES` inside `src/antigravity_bridge.py`.
    - Emergency Stop issues `SIGTERM`, waits a grace period (0.15s), and escalates to `SIGKILL` for lingering processes.
    - Supervisor claim fencing in `durable_task_store.cancel_all_active_tasks()` transitions active tasks to `CANCELLED`, resets `claim_owner = NULL`, expires leases (`claim_lease_expires_at = 0.0`), and records diagnostic audit entries in `errors_json`.
    - Subsequent task delegations are strictly refused (`EMERGENCY_STOPPED`) while the emergency interlock is active.
-5. **Transactional Persistence Error Propagation**:
+6. **Transactional Persistence Error Propagation**:
    - Database persistence errors during task enqueue or cancellation explicitly raise `HTTPException(status_code=500, detail=...)`. Swallowing exceptions or masking database failures as HTTP 200 is forbidden.
-6. **Dynamic Workspace Resolution**:
+7. **Dynamic Workspace Resolution**:
    - Project workspaces are resolved dynamically via `filesystem_policy.get_allowed_roots()` with zero hardcoded fallbacks to `/Users/mikey/orion` in production code.
 
 ---
@@ -172,20 +179,20 @@ cd /Users/mikey/orion
 ```
 
 ```text
-Ran 125 tests in 5.306s
+Ran 128 tests in 4.655s
 
 OK (skipped=1)
 ```
 
 | Test Suite | File | Tests | Passed | Failed |
 |---|---|---|---|---|
-| **M4 Console & Workbench** | `tests/test_m4_console_workbench.py` | 14 | 14 | 0 |
+| **M4 Console & Workbench (Issues #5, #7, #8)** | `tests/test_m4_console_workbench.py` | 17 | 17 | 0 |
 | **M3 Durable Orchestration** | `tests/test_m3_durable_orchestration.py` | 8 | 8 | 0 |
 | **P0 Security & Hardening** | `tests/test_p0_security_correctness.py` | 20 | 20 | 0 |
 | **M2 Model & Memory** | `tests/test_m2_memory_model_delegation.py` | 9 | 9 | 0 |
 | **M1 Vertical Slice** | `tests/test_m1_vertical_slice.py` | 9 | 9 | 0 |
 | **Self Awareness Probes** | `tests/test_self_awareness.py` | 14 | 14 | 0 |
-| **Full Regression (E2E & Phases)** | Discover 15 suites | 125 | 124 | 0 (1 skipped) |
+| **Full Regression (E2E & Phases)** | Discover 15 suites | 128 | 127 | 0 (1 skipped) |
 
 ---
 

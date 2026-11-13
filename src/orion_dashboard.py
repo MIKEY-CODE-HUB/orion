@@ -16,6 +16,7 @@ from pathlib import Path
 import secrets
 import asyncio
 import time
+import urllib.parse
 from typing import Set, Dict, Any, List, Optional
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -112,6 +113,87 @@ def check_dashboard_auth(request: Request) -> bool:
     return False
 
 app = FastAPI(title="ORION HUD Command Centre")
+
+ALLOWED_ORIGIN_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+
+def is_allowed_origin(origin: Optional[str], host_header: Optional[str] = None) -> bool:
+    """
+    Validates if an Origin or Referer header belongs to an authorized localhost origin.
+    Rejects hostile external origins (e.g. evil.com, attacker.local, null).
+    """
+    if not origin:
+        return True  # Absent for direct CLI/tools/tests
+    if origin.lower() == "null":
+        return False  # Untrusted or sandboxed origin
+
+    try:
+        parsed = urllib.parse.urlparse(origin)
+        hostname = parsed.hostname
+        if not hostname:
+            return False
+
+        if hostname.lower() in ALLOWED_ORIGIN_HOSTS:
+            return True
+
+        if host_header:
+            expected_host = host_header.split(":")[0].strip()
+            if hostname.lower() == expected_host.lower():
+                return True
+
+        return False
+    except Exception:
+        return False
+
+def validate_request_origin(request: Request) -> bool:
+    """
+    CSRF & Origin Isolation Defense:
+    Verifies that state-changing requests or cookie-authenticated requests originate
+    from an authorized localhost origin.
+    """
+    # 1. Check Sec-Fetch-Site (modern browsers)
+    sec_fetch_site = request.headers.get("sec-fetch-site")
+    if sec_fetch_site and sec_fetch_site.lower() == "cross-site":
+        return False
+
+    # 2. Check Origin header
+    origin = request.headers.get("origin")
+    host = request.headers.get("host")
+    if origin is not None:
+        if not is_allowed_origin(origin, host):
+            return False
+
+    # 3. Check Referer header if Origin is not present
+    referer = request.headers.get("referer")
+    if referer is not None and origin is None:
+        if not is_allowed_origin(referer, host):
+            return False
+
+    return True
+
+@app.middleware("http")
+async def security_and_origin_middleware(request: Request, call_next):
+    """
+    Global security middleware enforcing:
+    1. Rejection of bearer tokens in query parameters (?token=...)
+    2. Origin verification on any request providing an Origin header
+    3. CSRF defense on all state-changing methods (POST, PUT, DELETE, PATCH)
+    """
+    # Strictly forbid query parameter tokens
+    if "token" in request.query_params:
+        return JSONResponse({"error": "Query parameter tokens are strictly forbidden."}, status_code=401)
+
+    # Origin verification
+    origin = request.headers.get("origin")
+    host = request.headers.get("host")
+    if origin is not None and not is_allowed_origin(origin, host):
+        return JSONResponse({"error": "Forbidden: Untrusted or cross-origin request rejected."}, status_code=403)
+
+    # State-changing method CSRF validation
+    if request.method in ("POST", "PUT", "DELETE", "PATCH"):
+        if not validate_request_origin(request):
+            return JSONResponse({"error": "Forbidden: CSRF / Cross-Site origin validation failed."}, status_code=403)
+
+    return await call_next(request)
 
 HTML_DASHBOARD = """
 <!DOCTYPE html>
@@ -726,8 +808,16 @@ def get_dashboard(request: Request):
         return HTMLResponse("<h1>401 Unauthorized</h1><p>Authentication required to access Orion Command Centre.</p>", status_code=401)
     return HTMLResponse(HTML_DASHBOARD)
 
+@app.get("/health")
+@app.get("/api/health")
+def get_health():
+    """Minimal, non-sensitive public health readiness probe."""
+    return {"status": "OK", "service": "orion", "timestamp": datetime.now().isoformat()}
+
 @app.get("/api/self_awareness")
 def get_self_awareness(request: Request):
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token or session cookie required."}, status_code=401)
     return {
         "capabilities": capability_manager.registry.export_summary(),
         "permissions": permission_manager.permission_manager.export_summary(),
@@ -738,7 +828,9 @@ def get_self_awareness(request: Request):
     }
 
 @app.get("/api/tasks/active")
-def get_active_tasks():
+def get_active_tasks(request: Request):
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token or session cookie required."}, status_code=401)
     queue = task_orchestrator.load_queue()
     active = [t for t in queue if t.get("status") in ["RUNNING", "QUEUED"]]
     return {"active_tasks": active}
@@ -746,7 +838,7 @@ def get_active_tasks():
 @app.post("/api/permissions/grant")
 async def grant_permission(request: Request):
     if not check_dashboard_auth(request):
-        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token or session cookie required."}, status_code=401)
     payload = await request.json()
     scope = payload.get("scope")
     tier = payload.get("tier", "SENSITIVE")
@@ -759,7 +851,7 @@ async def grant_permission(request: Request):
 @app.post("/api/permissions/revoke")
 async def revoke_permission(request: Request):
     if not check_dashboard_auth(request):
-        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token or session cookie required."}, status_code=401)
     payload = await request.json()
     scope = payload.get("scope")
     if not scope:
@@ -770,11 +862,11 @@ async def revoke_permission(request: Request):
 @app.post("/api/diagnostics/run")
 def run_diagnostics(request: Request):
     if not check_dashboard_auth(request):
-        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token or session cookie required."}, status_code=401)
     return diagnostic_engine.diagnostic_engine.run_full_diagnostics()
 
-@app.get("/api/telemetry")
-def get_telemetry():
+def get_telemetry() -> Dict[str, Any]:
+    """Helper returning host telemetry and dynamic workspace metadata."""
     vm = psutil.virtual_memory()
     disk = psutil.disk_usage("/")
     
@@ -813,10 +905,24 @@ def get_telemetry():
         "active_project_path": active_proj.get("path", str(Path.home()))
     }
 
+@app.get("/api/telemetry")
+def get_telemetry_endpoint(request: Request):
+    """Authenticated endpoint returning full host and active project telemetry."""
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token or session cookie required."}, status_code=401)
+    return get_telemetry()
+
 @app.websocket("/ws/telemetry")
 async def websocket_telemetry(websocket: WebSocket):
     # Strictly forbid query param tokens
     if "token" in websocket.query_params:
+        await websocket.close(code=1008)
+        return
+
+    # Origin verification
+    origin = websocket.headers.get("origin")
+    host = websocket.headers.get("host")
+    if origin is not None and not is_allowed_origin(origin, host):
         await websocket.close(code=1008)
         return
 
@@ -1124,6 +1230,13 @@ async def websocket_m4(websocket: WebSocket):
     """Dedicated bi-directional WebSocket synchronizing Console and Workbench."""
     # Strictly forbid query param tokens
     if "token" in websocket.query_params:
+        await websocket.close(code=1008)
+        return
+
+    # Strict Origin verification
+    origin = websocket.headers.get("origin")
+    host = websocket.headers.get("host")
+    if origin is not None and not is_allowed_origin(origin, host):
         await websocket.close(code=1008)
         return
 

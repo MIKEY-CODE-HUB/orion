@@ -486,6 +486,142 @@ class TestOrionM4ConsoleWorkbench(unittest.TestCase):
 
         print("[M4-TEST 14 PASS] WebSocket auth verified: single-use ticket handshake and ticket expiration.")
 
+    # =========================================================================
+    # 15. Legacy API Endpoints Authentication (Issue #8 Audit)
+    # =========================================================================
+    def test_15_legacy_endpoints_require_authentication(self):
+        """Issue #8 Audit: Legacy endpoints deny anonymous access to sensitive state and diagnostics."""
+        # 1. /api/self_awareness: Unauthenticated -> 401; Authenticated -> 200
+        res_sa = self.client.get("/api/self_awareness")
+        self.assertEqual(res_sa.status_code, 401, "Anonymous GET /api/self_awareness must be denied with 401")
+        res_sa_auth = self.client.get("/api/self_awareness", headers={"X-Orion-Token": self.token})
+        self.assertEqual(res_sa_auth.status_code, 200)
+        self.assertIn("capabilities", res_sa_auth.json())
+
+        # 2. /api/tasks/active: Unauthenticated -> 401; Authenticated -> 200
+        res_ta = self.client.get("/api/tasks/active")
+        self.assertEqual(res_ta.status_code, 401, "Anonymous GET /api/tasks/active must be denied with 401")
+        res_ta_auth = self.client.get("/api/tasks/active", headers={"X-Orion-Token": self.token})
+        self.assertEqual(res_ta_auth.status_code, 200)
+        self.assertIn("active_tasks", res_ta_auth.json())
+
+        # 3. /api/telemetry: Unauthenticated -> 401; Authenticated -> 200
+        res_tel = self.client.get("/api/telemetry")
+        self.assertEqual(res_tel.status_code, 401, "Anonymous GET /api/telemetry must be denied with 401")
+        res_tel_auth = self.client.get("/api/telemetry", headers={"X-Orion-Token": self.token})
+        self.assertEqual(res_tel_auth.status_code, 200)
+        self.assertIn("cpu_percent", res_tel_auth.json())
+
+        # 4. /health (Minimal non-sensitive public probe): Accessible without auth
+        res_h = self.client.get("/health")
+        self.assertEqual(res_h.status_code, 200)
+        self.assertEqual(res_h.json().get("status"), "OK")
+
+        # 5. Legacy mutation endpoints deny unauthenticated access
+        self.assertEqual(self.client.post("/api/permissions/grant", json={"scope": "TEST"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/permissions/revoke", json={"scope": "TEST"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/diagnostics/run").status_code, 401)
+        self.assertEqual(self.client.post("/api/action", json={"command": "ping"}).status_code, 401)
+
+        print("[M4-TEST 15 PASS] Legacy API audit verified: anonymous access denied to all sensitive state & mutations.")
+
+    # =========================================================================
+    # 16. Hostile Origin and CSRF Rejection (Issue #8)
+    # =========================================================================
+    def test_16_hostile_origin_and_csrf_rejection(self):
+        """Issue #8 Security: Blocks requests with hostile Origin, Referer, or Sec-Fetch-Site."""
+        # 1. State-changing request with hostile Origin -> 403 Forbidden
+        hostile_origins = [
+            "http://evil.com",
+            "https://attacker.site",
+            "http://127.0.0.1.attacker.com",
+            "http://evil.localhost.evil.com",
+            "null"
+        ]
+        for origin in hostile_origins:
+            res = self.client.post(
+                "/api/m4/chat",
+                headers={"Origin": origin, "X-Orion-Token": self.token},
+                json={"command": "hello"}
+            )
+            self.assertEqual(res.status_code, 403, f"Hostile origin '{origin}' must be rejected with 403")
+
+            res_stop = self.client.post(
+                "/api/m4/emergency_stop",
+                headers={"Origin": origin, "X-Orion-Token": self.token}
+            )
+            self.assertEqual(res_stop.status_code, 403, f"Emergency stop with hostile origin '{origin}' must return 403")
+
+            res_act = self.client.post(
+                "/api/action",
+                headers={"Origin": origin, "X-Orion-Token": self.token},
+                json={"command": "hello"}
+            )
+            self.assertEqual(res_act.status_code, 403, f"Legacy action with hostile origin '{origin}' must return 403")
+
+        # 2. State-changing request with hostile Referer (when Origin is omitted) -> 403 Forbidden
+        res_ref = self.client.post(
+            "/api/m4/chat",
+            headers={"Referer": "http://evil.com/phishing.html", "X-Orion-Token": self.token},
+            json={"command": "hello"}
+        )
+        self.assertEqual(res_ref.status_code, 403, "Hostile Referer must be rejected with 403")
+
+        # 3. Sec-Fetch-Site: cross-site -> 403 Forbidden
+        res_fetch = self.client.post(
+            "/api/m4/chat",
+            headers={"Sec-Fetch-Site": "cross-site", "X-Orion-Token": self.token},
+            json={"command": "hello"}
+        )
+        self.assertEqual(res_fetch.status_code, 403, "Sec-Fetch-Site: cross-site must be rejected with 403")
+
+        # 4. GET endpoints with hostile Origin -> 403 Forbidden
+        res_get_hostile = self.client.get(
+            "/api/self_awareness",
+            headers={"Origin": "http://evil.com", "X-Orion-Token": self.token}
+        )
+        self.assertEqual(res_get_hostile.status_code, 403, "GET with hostile Origin must return 403")
+
+        # 5. Legitimate localhost origins succeed
+        legit_origins = [
+            "http://127.0.0.1:8420",
+            "http://localhost:8420",
+            "http://127.0.0.1",
+            "http://localhost"
+        ]
+        for origin in legit_origins:
+            res_legit = self.client.post(
+                "/api/m4/chat",
+                headers={"Origin": origin, "X-Orion-Token": self.token},
+                json={"command": "ping"}
+            )
+            self.assertEqual(res_legit.status_code, 200, f"Legitimate localhost origin '{origin}' must succeed")
+
+        print("[M4-TEST 16 PASS] Origin and CSRF defense verified: hostile origins, referers, and cross-site requests blocked.")
+
+    # =========================================================================
+    # 17. WebSocket Hostile Origin Isolation (Issue #8)
+    # =========================================================================
+    def test_17_websocket_hostile_origin_rejection(self):
+        """Issue #8 WebSocket: Blocks cross-site WebSocket connections with hostile origins."""
+        # Hostile Origin WebSocket connection is closed/rejected
+        with self.assertRaises(Exception):
+            with self.client.websocket_connect(
+                "/ws/m4",
+                headers={"Origin": "http://evil.com", "x-orion-token": self.token}
+            ) as ws:
+                ws.receive_json()
+
+        # Valid Origin WebSocket connection succeeds with token
+        with self.client.websocket_connect(
+            "/ws/m4",
+            headers={"Origin": "http://127.0.0.1:8420", "x-orion-token": self.token}
+        ) as ws:
+            data = ws.receive_json()
+            self.assertEqual(data.get("type"), "telemetry")
+
+        print("[M4-TEST 17 PASS] WebSocket Origin isolation verified: hostile origins rejected, localhost allowed.")
+
 
 if __name__ == "__main__":
     unittest.main()
