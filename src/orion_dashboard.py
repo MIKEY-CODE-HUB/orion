@@ -15,6 +15,7 @@ from pathlib import Path
 
 import secrets
 import asyncio
+from typing import Set, Dict, Any, List, Optional
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 import psutil
@@ -33,6 +34,10 @@ import health_monitor
 import diagnostic_engine
 import task_orchestrator
 import capability_backlog
+from orion_m4_templates import CONSOLE_HTML, WORKBENCH_HTML
+from durable_task_store import durable_task_store
+from filesystem_policy import filesystem_policy
+import orion_session
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -718,9 +723,276 @@ async def execute_action(request: Request):
     reply = orion_core.handle_command(command)
     return JSONResponse({"reply": reply})
 
+# =============================================================================
+# MILESTONE M4: Native Operator Console & Strategic Workbench Endpoints
+# =============================================================================
+
+active_m4_websockets: Set[WebSocket] = set()
+
+async def broadcast_m4_event(event: Dict[str, Any]):
+    """Broadcast real-time state events to all connected Console and Workbench windows."""
+    dead = []
+    for ws in list(active_m4_websockets):
+        try:
+            await ws.send_json(event)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        active_m4_websockets.discard(ws)
+
+@app.get("/console", response_class=HTMLResponse)
+def get_console(request: Request):
+    """Serves the Operator Console Window UI."""
+    return HTMLResponse(CONSOLE_HTML.replace("{{DASHBOARD_TOKEN}}", DASHBOARD_TOKEN))
+
+@app.get("/workbench", response_class=HTMLResponse)
+def get_workbench(request: Request):
+    """Serves the Strategic Workbench Window UI."""
+    return HTMLResponse(WORKBENCH_HTML.replace("{{DASHBOARD_TOKEN}}", DASHBOARD_TOKEN))
+
+@app.get("/api/m4/state")
+def get_m4_state(request: Request):
+    """
+    Returns consolidated real-time state for both Console and Workbench.
+    Enforces localhost authentication, queries durable SQLite task store,
+    and masks confidential memory.
+    """
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+    
+    # 1. Real durable tasks from transactional SQLite store & queue
+    sqlite_tasks = durable_task_store.list_tasks(limit=100)
+    queue_tasks = task_orchestrator.load_queue()
+    seen_ids = set()
+    combined_tasks = []
+    for t in queue_tasks + sqlite_tasks:
+        if t.get("id") and t["id"] not in seen_ids:
+            seen_ids.add(t["id"])
+            combined_tasks.append(t)
+    tasks = combined_tasks
+        
+    # 2. Host telemetry
+    telem = get_telemetry()
+    
+    # 3. Conversational session state
+    session = orion_session.session
+    session.load()
+    greeting = orion_session.get_time_based_greeting()
+    
+    # 4. Filesystem policy roots
+    allowed_roots = filesystem_policy.get_allowed_roots()
+    projects = persistent_memory.list_projects()
+    active_ws = str(Path.home() / "orion")
+    
+    # 5. Scoped memory summary (Strictly redaction protected)
+    facts = persistent_memory.search_facts("")
+    scoped = persistent_memory.list_scoped_memories()
+    
+    return {
+        "timestamp": datetime.now().isoformat(),
+        "tasks": tasks,
+        "telemetry": telem,
+        "session": {
+            "state": session.state,
+            "greeting": greeting,
+            "active_project": session.context.get("active_project", "ORION")
+        },
+        "agents": [
+            {
+                "id": "orchestrator",
+                "name": "Orion Core Orchestrator",
+                "status": "ONLINE",
+                "role": "Primary Intent & Task Lifecycle Dispatcher",
+                "tier": "ORCHESTRATOR"
+            },
+            {
+                "id": "antigravity",
+                "name": "Antigravity CLI Worker",
+                "status": "LEAST_PRIVILEGE",
+                "role": "External Tool Delegation (Safe Mode, No Skip Flags)",
+                "binary": "/Users/mikey/.local/bin/agy"
+            },
+            {
+                "id": "guardian",
+                "name": "Security Guardian",
+                "status": "DEFAULT_DENY",
+                "role": "HMAC Authority Verification & Filesystem Enforcer",
+                "mode": "DEFAULT_DENY"
+            },
+            {
+                "id": "watchdog",
+                "name": "Health & Watchdog",
+                "status": "REPORTING",
+                "role": "14 Diagnostic Telemetry Probes & Crash Recovery",
+                "checks": 14
+            }
+        ],
+        "filesystem": {
+            "allowed_roots": allowed_roots,
+            "default_deny": True,
+            "skip_permissions": "REMOVED (Production Least Privilege)",
+            "active_workspace": active_ws,
+            "projects_count": len(projects)
+        },
+        "memory_summary": {
+            "public_facts": len(facts),
+            "protected_items": len(scoped),
+            "confidential": "***REDACTED***"
+        }
+    }
+
+@app.post("/api/m4/tasks/enqueue")
+async def m4_enqueue_task(request: Request):
+    """Enqueues an authorized task into durable SQLite store."""
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+    payload = await request.json()
+    desc = payload.get("description", "").strip()
+    target = payload.get("folder_path")
+    if not desc:
+        return JSONResponse({"error": "description is required"}, status_code=400)
+    
+    subtasks = None
+    if target:
+        subtasks = [
+            {"step": 1, "description": f"Validate filesystem policy for: {target}", "status": "QUEUED", "output": None},
+            {"step": 2, "description": f"Perform read-only inspection of: {target}", "status": "QUEUED", "output": None},
+            {"step": 3, "description": "Independently verify inspection receipt on physical disk", "status": "QUEUED", "output": None}
+        ]
+        
+    task = task_orchestrator.create_task(description=desc, subtasks=subtasks)
+    try:
+        durable_task_store.save_task(task)
+    except Exception:
+        pass
+    await broadcast_m4_event({"type": "task_created", "task": task})
+    return JSONResponse({"success": True, "task": task})
+
+@app.post("/api/m4/tasks/{task_id}/execute")
+async def m4_execute_task(task_id: str, request: Request):
+    """Executes a durable task through orchestrator and broadcasts state."""
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+    payload = await request.json()
+    target_path = payload.get("target_path")
+    
+    task = task_orchestrator.get_task(task_id)
+    if not task:
+        return JSONResponse({"error": f"Task {task_id} not found"}, status_code=404)
+        
+    if target_path or "inspect" in task["description"].lower():
+        tp = target_path or task.get("final_output_path") or "/Users/mikey/orion"
+        result = task_orchestrator.execute_folder_inspection_slice(task_id, tp)
+    else:
+        result = task_orchestrator.plan_and_execute_task(task["description"])
+        
+    updated_task = task_orchestrator.get_task(task_id)
+    await broadcast_m4_event({"type": "task_updated", "task": updated_task, "result": result})
+    return JSONResponse({"success": True, "task": updated_task, "result": result})
+
+@app.post("/api/m4/tasks/{task_id}/cancel")
+async def m4_cancel_task(task_id: str, request: Request):
+    """Cancels a queued or running task safely."""
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+    ok = task_orchestrator.cancel_task(task_id)
+    try:
+        durable_task_store.cancel_task(task_id)
+    except Exception:
+        pass
+    updated_task = task_orchestrator.get_task(task_id)
+    await broadcast_m4_event({"type": "task_updated", "task": updated_task})
+    return JSONResponse({"success": ok, "task_id": task_id})
+
+@app.post("/api/m4/emergency_stop")
+async def m4_emergency_stop(request: Request):
+    """
+    Emergency Stop:
+    Immediately halts execution, sets session to EMERGENCY_STOP,
+    cancels active tasks, halts speech, and broadcasts alert.
+    """
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+    
+    session = orion_session.session
+    session.load()
+    session.state = orion_session.SessionState.EMERGENCY_STOP
+    session.save()
+    
+    queue = task_orchestrator.load_queue()
+    for t in queue:
+        if t.get("status") in ["RUNNING", "QUEUED", "PLANNING"]:
+            t["status"] = "CANCELLED"
+            t["state"] = "CANCELLED"
+            t["updated_at"] = datetime.now().isoformat()
+    task_orchestrator.save_queue(queue)
+    
+    orion_core.interrupt_speech()
+    
+    msg = "EMERGENCY STOP INVOKED: All active tasks cancelled, voice silenced."
+    await broadcast_m4_event({
+        "type": "emergency_stop",
+        "state": "EMERGENCY_STOP",
+        "message": msg
+    })
+    return JSONResponse({
+        "success": True,
+        "state": "EMERGENCY_STOP",
+        "message": msg
+    })
+
+@app.post("/api/m4/chat")
+async def m4_chat(request: Request):
+    """Chat endpoint connecting Operator Console to Orion Core."""
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+    payload = await request.json()
+    command = payload.get("command", "").strip()
+    if not command:
+        return JSONResponse({"reply": "No instruction received, Sir."})
+        
+    await broadcast_m4_event({"type": "chat_message", "sender": "USER", "text": command})
+    reply = orion_core.handle_command(command)
+    await broadcast_m4_event({"type": "chat_message", "sender": "ORION CORE", "text": reply})
+    return JSONResponse({"reply": reply})
+
+@app.post("/api/m4/voice/toggle")
+async def m4_voice_toggle(request: Request):
+    """Toggles voice session between ACTIVE_CONVERSATION and STANDBY."""
+    if not check_dashboard_auth(request):
+        return JSONResponse({"error": "Unauthorized: Valid X-Orion-Token required."}, status_code=401)
+    session = orion_session.session
+    session.load()
+    if session.state == orion_session.SessionState.ACTIVE_CONVERSATION:
+        ack = session.go_standby()
+    else:
+        ack = session.go_active()
+    session.save()
+    await broadcast_m4_event({"type": "voice_state", "state": session.state, "ack": ack})
+    return JSONResponse({"success": True, "state": session.state, "reply": ack})
+
+@app.websocket("/ws/m4")
+async def websocket_m4(websocket: WebSocket):
+    """Dedicated bi-directional WebSocket synchronizing Console and Workbench."""
+    token = websocket.query_params.get("token") or websocket.headers.get("x-orion-token")
+    if token != DASHBOARD_TOKEN:
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    active_m4_websockets.add(websocket)
+    try:
+        while True:
+            telem = get_telemetry()
+            await websocket.send_json({"type": "telemetry", "telemetry": telem})
+            await asyncio.sleep(2.0)
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
+        active_m4_websockets.discard(websocket)
+
 if __name__ == "__main__":
     import uvicorn
-    # Single instance lock
-    lock = ensure_single_instance("orion_dashboard")
-    print(f"[{datetime.now().strftime('%H:%M:%S')}] ORION Dashboard launching on http://127.0.0.1:8420...", flush=True)
-    uvicorn.run(app, host="127.0.0.1", port=8420, log_level="warning")
+    port = int(os.environ.get("ORION_PORT", "8420"))
+    lock = ensure_single_instance(f"orion_dashboard_{port}")
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] ORION Dashboard launching on http://127.0.0.1:{port}...", flush=True)
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

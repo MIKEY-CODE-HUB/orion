@@ -30,6 +30,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Build Native macOS Desktop App
+        run: |
+          chmod +x scripts/build_orion_app.sh
+          ./scripts/build_orion_app.sh
+
       - name: Run Orion Regression Suite
         env:
           ORION_TEST_MODE: "1"
