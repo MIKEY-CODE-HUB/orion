@@ -38,14 +38,16 @@ def run_smoke():
     c_stat = CallingAdapter.get_provider_status()
     print(f"   Status: {c_stat.get('status')}, Configured: {c_stat.get('configured')}")
 
-    print("5. Reminders Outbox:")
+    print("5. Reminders Outbox & Client Acknowledgment (Issue #12):")
     rem = DurableReminderEngine(db_path=tmp / "rem.db")
     s = rem.schedule_reminder("Smoke Test Reminder", 100.0)
     print(f"   Scheduled: {s['reminder']['status']}")
     due = rem.reconcile_and_recover(current_time=200.0)
     print(f"   Reconciled: {due[0]['status']}")
     disp = rem.dispatch_due_reminder(due[0]["id"], channel="console")
-    print(f"   Dispatched: {disp['status']}, Receipt: {disp['delivery_receipt']}")
+    print(f"   Dispatched to Console: {disp['status']}, Verification: {disp['verification']}, Awaiting Ack Token: {disp.get('ack_token')[:8]}...")
+    ack = rem.acknowledge_reminder_delivery(due[0]["id"], disp["ack_token"], client_id="smoke_test")
+    print(f"   Client Acknowledged: {ack['status']}, Verification: {ack['verification']}, Receipt: {ack['delivery_receipt']}")
     print("=== SMOKE TEST COMPLETE: ALL SYSTEMS NOMINAL ===")
 
 if __name__ == "__main__":

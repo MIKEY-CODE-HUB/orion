@@ -22,6 +22,7 @@ import time
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch, MagicMock
 from pathlib import Path
 from starlette.testclient import TestClient
 
@@ -59,7 +60,7 @@ import capability_manager
 from capability_manager import CapabilityStatus
 import orion_dashboard
 from orion_dashboard import app, DASHBOARD_TOKEN, is_allowed_origin
-from filesystem_policy import filesystem_policy, issue_authority_token
+from filesystem_policy import filesystem_policy, issue_authority_token, issue_scoped_authority_token, verify_scoped_authority_token, reset_consumed_nonces_for_test
 
 
 class TestOrionM5PersonalAssistant(unittest.TestCase):
@@ -519,7 +520,7 @@ class TestOrionM5PersonalAssistant(unittest.TestCase):
     # 11. Durable Reminders & Scheduled Follow-ups (Idempotency & Recovery)
     # =========================================================================
     def test_12_durable_reminders_idempotency_and_recovery(self):
-        """Reminders: Verifies outbox state machine (SCHEDULED -> DUE -> DISPATCHING -> DELIVERED) and crash recovery."""
+        """Reminders: Verifies outbox state machine (SCHEDULED -> DUE -> QUEUED_FOR_UI -> DELIVERED) and crash recovery."""
         epoch_future = time.time() + 100.0
         idemp_key = f"key_{int(time.time())}_test"
 
@@ -543,42 +544,85 @@ class TestOrionM5PersonalAssistant(unittest.TestCase):
         self.assertFalse(res2["created"], "Duplicate idempotency key must not create a duplicate reminder")
         self.assertEqual(res2["reminder"]["id"], rem_id)
 
-        # 3. Due reconciliation: overdue reminder transitions to DUE (not falsely DELIVERED)
+        # 3. Channel validation: Reject unknown notification channels
+        unknown_chan_res = self.reminder_engine.dispatch_due_reminder(rem_id, channel="unknown_carrier_sms")
+        self.assertFalse(unknown_chan_res["success"])
+        self.assertEqual(unknown_chan_res["verification"], "UNKNOWN_CHANNEL_REJECTED")
+
+        # 4. Due reconciliation: overdue reminder transitions to DUE (not falsely DELIVERED)
         due_items = self.reminder_engine.reconcile_and_recover(current_time=epoch_future + 10.0)
         self.assertTrue(len(due_items) >= 1)
         self.assertTrue(any(r["id"] == rem_id for r in due_items))
         self.assertEqual(due_items[0]["status"], ReminderStatus.DUE)
 
-        # 4. Outbox dispatch: transitions DUE -> DISPATCHING -> DELIVERED with signed delivery receipt
+        # 5. Outbox dispatch: UI/Console transitions DUE -> QUEUED_FOR_UI with ack_token (never false DELIVERED)
         dispatch_res = self.reminder_engine.dispatch_due_reminder(rem_id, channel="console")
         self.assertTrue(dispatch_res["success"])
-        self.assertEqual(dispatch_res["status"], ReminderStatus.DELIVERED)
-        self.assertTrue(dispatch_res["delivery_receipt"].startswith("rcpt_rem_"))
+        self.assertEqual(dispatch_res["status"], ReminderStatus.QUEUED_FOR_UI)
+        self.assertEqual(dispatch_res["verification"], "AWAITING_CLIENT_ACK")
+        self.assertIn("ack_token", dispatch_res)
+        ack_token = dispatch_res["ack_token"]
 
-        # 5. Reconciling again does not duplicate delivered actions
+        # Verify durable notification_outbox table contains QUEUED_FOR_UI item
+        outbox_items = self.reminder_engine.get_outbox_items(status="QUEUED_FOR_UI")
+        self.assertTrue(any(item["reminder_id"] == rem_id for item in outbox_items))
+
+        # 6. Forged or mismatched acknowledgment token is strictly rejected
+        bad_ack = self.reminder_engine.acknowledge_reminder_delivery(rem_id, "forged_ack_token")
+        self.assertFalse(bad_ack["success"])
+        self.assertEqual(bad_ack["verification"], "INVALID_ACK_TOKEN")
+
+        # 7. Authentic consumer acknowledgment transitions reminder to DELIVERED
+        good_ack = self.reminder_engine.acknowledge_reminder_delivery(rem_id, ack_token, client_id="test_suite_console")
+        self.assertTrue(good_ack["success"])
+        self.assertEqual(good_ack["status"], ReminderStatus.DELIVERED)
+        self.assertTrue(good_ack["delivery_receipt"].startswith("rcpt_rem_"))
+        self.assertEqual(good_ack["verification"], "CLIENT_ACK_VERIFIED")
+
+        # 8. Duplicate acknowledgment handled gracefully (idempotent)
+        dup_ack = self.reminder_engine.acknowledge_reminder_delivery(rem_id, ack_token)
+        self.assertTrue(dup_ack["success"])
+        self.assertEqual(dup_ack["verification"], "DUPLICATE_ACK_IGNORED")
+
+        # 9. Duplicate dispatch attempt on already delivered reminder is prevented
+        dup_disp = self.reminder_engine.dispatch_due_reminder(rem_id, channel="console")
+        self.assertFalse(dup_disp["success"])
+        self.assertEqual(dup_disp["verification"], "DUPLICATE_DISPATCH_PREVENTED")
+
+        # 10. Reconciling again does not duplicate delivered actions
         due_again = self.reminder_engine.reconcile_and_recover(current_time=epoch_future + 20.0)
         self.assertFalse(any(r["id"] == rem_id for r in due_again))
 
-        # 6. Crash Recovery: Simulate crash during dispatch (status left as DISPATCHING)
+        # 11. Crash Recovery: Unacknowledged QUEUED_FOR_UI recovers back to DUE upon wake/reconcile
         res_crash = self.reminder_engine.schedule_reminder(
             title="Crash Recovery Test",
             scheduled_epoch=epoch_future,
             idempotency_key=f"crash_{int(time.time())}"
         )
         crash_id = res_crash["reminder"]["id"]
-        with sqlite3.connect(self.test_reminders_db) as conn:
-            conn.execute("UPDATE durable_reminders SET status = 'DISPATCHING' WHERE id = ?", (crash_id,))
-            conn.commit()
+        # Transition to DUE then QUEUED_FOR_UI (unacknowledged)
+        self.reminder_engine.reconcile_and_recover(current_time=epoch_future + 10.0)
+        disp_crash = self.reminder_engine.dispatch_due_reminder(crash_id, channel="console")
+        self.assertEqual(disp_crash["status"], ReminderStatus.QUEUED_FOR_UI)
 
-        # Reconcile recovers the crashed reminder back to DUE
-        recovered = self.reminder_engine.reconcile_and_recover(current_time=epoch_future + 10.0)
+        # Simulate system restart / recovery: unacknowledged QUEUED_FOR_UI recovers to DUE
+        recovered = self.reminder_engine.reconcile_and_recover(current_time=epoch_future + 15.0)
         self.assertTrue(any(r["id"] == crash_id for r in recovered))
         recovered_rem = next(r for r in recovered if r["id"] == crash_id)
         self.assertEqual(recovered_rem["status"], ReminderStatus.DUE)
 
-        # Re-dispatch completes successfully
-        redisp = self.reminder_engine.dispatch_due_reminder(crash_id, channel="console")
-        self.assertEqual(redisp["status"], ReminderStatus.DELIVERED)
+        # 12. Direct Channel: macOS Notification channel verification
+        res_mac = self.reminder_engine.schedule_reminder(
+            title="Mac System Notification Test",
+            scheduled_epoch=epoch_future,
+            idempotency_key=f"mac_notif_{int(time.time())}"
+        )
+        mac_rem_id = res_mac["reminder"]["id"]
+        self.reminder_engine.reconcile_and_recover(current_time=epoch_future + 10.0)
+        mac_disp = self.reminder_engine.dispatch_due_reminder(mac_rem_id, channel="macos_notification")
+        self.assertTrue(mac_disp["success"])
+        self.assertEqual(mac_disp["status"], ReminderStatus.DELIVERED)
+        self.assertEqual(mac_disp["verification"], "MACOS_NOTIFICATION_DISPLAYED")
 
         print("[M5-TEST 12 PASS] Durable reminder outbox state machine and crash recovery verified.")
 
@@ -705,8 +749,27 @@ class TestOrionM5PersonalAssistant(unittest.TestCase):
             json={"channel": "console"}
         )
         self.assertEqual(res_dispatch.status_code, 200)
-        self.assertEqual(res_dispatch.json()["status"], "DELIVERED")
-        self.assertTrue(res_dispatch.json()["delivery_receipt"].startswith("rcpt_rem_"))
+        self.assertEqual(res_dispatch.json()["status"], "QUEUED_FOR_UI")
+        self.assertEqual(res_dispatch.json()["verification"], "AWAITING_CLIENT_ACK")
+        ack_token = res_dispatch.json()["ack_token"]
+
+        # 8b. Consumer acknowledgment via API commits DELIVERED
+        res_ack = self.client.post(
+            f"/api/m5/reminders/{rem_id}/ack",
+            headers={"X-Orion-Token": self.token},
+            json={"ack_token": ack_token, "client_id": "api_test_client"}
+        )
+        self.assertEqual(res_ack.status_code, 200)
+        self.assertEqual(res_ack.json()["status"], "DELIVERED")
+        self.assertTrue(res_ack.json()["delivery_receipt"].startswith("rcpt_rem_"))
+
+        # 8c. Query outbox items via API
+        res_outbox = self.client.get(
+            "/api/m5/reminders/outbox",
+            headers={"X-Orion-Token": self.token}
+        )
+        self.assertEqual(res_outbox.status_code, 200)
+        self.assertTrue(res_outbox.json()["success"])
 
         # 9. Adversarial: Client attempts allow_sandbox_mock in production mode via API
         old_mode = os.environ.get("ORION_TEST_MODE")
@@ -742,6 +805,224 @@ class TestOrionM5PersonalAssistant(unittest.TestCase):
             self.assertNotIn("--dangerously-skip-permissions", content, "Production Antigravity bridge must never include --dangerously-skip-permissions")
 
         print("[M5-TEST 15 PASS] Conversational secret refusal and Antigravity permission governance verified.")
+
+    # =========================================================================
+    # 15. Issue #12 P1.1: SMTP Provider Acceptance, Refused Recipients & Duplicate Protection
+    # =========================================================================
+    def test_16_smtp_provider_acceptance_receipt_and_refused_recipients(self):
+        """P1.1 SMTP Receipt Correctness: Differentiates relay acceptance from inbox delivery; prevents duplicate sends."""
+        with patch("smtplib.SMTP") as mock_smtp_class:
+            mock_smtp = MagicMock()
+            mock_smtp_class.return_value = mock_smtp
+            mock_smtp.send_message.return_value = {}
+
+            # 1. Draft creation
+            draft = self.email_store.create_draft(
+                recipient="verified@partner.com",
+                subject="Architecture Alignment",
+                body="Reviewing M5 receipt semantics."
+            )
+            draft_id = draft["draft_id"]
+            token = draft["confirmation_token"]
+
+            op_token = issue_scoped_authority_token(
+                principal_id="supervisor_test",
+                role="LOCAL_TEST_ADMIN",
+                action="EMAIL_DISPATCH",
+                target="verified@partner.com"
+            )
+
+            os.environ["SMTP_HOST"] = "mail.mock-relay.com"
+            os.environ["SMTP_PORT"] = "587"
+            os.environ["SMTP_USER"] = "agent@orion.local"
+
+            try:
+                # 2. Relay acceptance returns PROVIDER_ACCEPTED (never false DELIVERED)
+                rcpt = self.email_store.send_with_confirmation(
+                    draft_id,
+                    token,
+                    allow_sandbox_mock=False,
+                    operator_authority_token=op_token
+                )
+                self.assertEqual(rcpt.status, "SUCCESS")
+                self.assertEqual(rcpt.verification, "PROVIDER_ACCEPTED")
+                self.assertIn("message_id", rcpt.details)
+                self.assertIn("mail.mock-relay.com", rcpt.details["message_id"])
+                self.assertIn("delivery_note", rcpt.details)
+                self.assertIn("accepted by SMTP relay", rcpt.details["delivery_note"])
+
+                # Check database status
+                draft_record = self.email_store.get_draft(draft_id)
+                self.assertEqual(draft_record["status"], "SUBMITTED_TO_SMTP")
+                self.assertIsNotNone(draft_record["message_id"])
+
+                # 3. Duplicate submission prevention: attempting to re-send already submitted draft is blocked
+                dup_rcpt = self.email_store.send_with_confirmation(
+                    draft_id,
+                    token,
+                    allow_sandbox_mock=False
+                )
+                self.assertEqual(dup_rcpt.status, "BLOCKED")
+                self.assertEqual(dup_rcpt.verification, "DUPLICATE_SUBMISSION_PREVENTED")
+
+                # 4. Refused recipient handling: SMTP relay rejects recipient
+                mock_smtp.send_message.return_value = {"refused@partner.com": (550, b"User mailbox unknown")}
+                draft_refused = self.email_store.create_draft(
+                    recipient="refused@partner.com",
+                    subject="Bad Mailbox",
+                    body="Should be refused"
+                )
+                refused_rcpt = self.email_store.send_with_confirmation(
+                    draft_refused["draft_id"],
+                    draft_refused["confirmation_token"],
+                    allow_sandbox_mock=False
+                )
+                self.assertEqual(refused_rcpt.status, "FAILED")
+                self.assertEqual(refused_rcpt.verification, "SMTP_RECIPIENT_REFUSED")
+                self.assertIn("refused@partner.com", refused_rcpt.details["refused"])
+
+                draft_ref_rec = self.email_store.get_draft(draft_refused["draft_id"])
+                self.assertEqual(draft_ref_rec["status"], "FAILED")
+
+            finally:
+                os.environ.pop("SMTP_HOST", None)
+                os.environ.pop("SMTP_PORT", None)
+                os.environ.pop("SMTP_USER", None)
+
+        print("[M5-TEST 16 PASS] SMTP provider acceptance, Message-ID preservation, refused recipient, and duplicate dispatch prevention verified.")
+
+    # =========================================================================
+    # 16. Issue #12 P1.3: Calling E.164 Format, TwiML XML Escaping & Provider Lifecycle
+    # =========================================================================
+    def test_17_calling_e164_format_twiml_escaping_and_provider_lifecycle(self):
+        """P1.3 Calling Provider Correctness: E.164 validation, TwiML escaping, provider acceptance, and webhook lifecycle."""
+        # 1. Non-E.164 numbers are strictly rejected before dispatch
+        for invalid_num in ["not-a-phone", "12345", "+1", "+abcdefghijk", ""]:
+            res = CallingAdapter.initiate_call(target_number=invalid_num, purpose="Test")
+            self.assertEqual(res["status"], "BLOCKED")
+            self.assertEqual(res["verification"], "INVALID_DESTINATION_FORMAT")
+
+        # 2. TwiML XML escaping and provider acceptance (201 response -> PROVIDER_ACCEPTED)
+        os.environ["TWILIO_ACCOUNT_SID"] = "AC_test_account_sid_1234"
+        os.environ["TWILIO_AUTH_TOKEN"] = "mock_auth_token_secret"
+        os.environ["TWILIO_CALLER_NUMBER"] = "+15551234567"
+
+        try:
+            op_call_token = issue_scoped_authority_token(
+                principal_id="call_supervisor",
+                role="LOCAL_TEST_ADMIN",
+                action="TELEPHONY_CALL",
+                target="+15559876543"
+            )
+
+            with patch("httpx.post") as mock_post:
+                mock_response = MagicMock()
+                mock_response.status_code = 201
+                mock_response.json.return_value = {
+                    "sid": "CA_twilio_mock_call_sid_12345",
+                    "status": "queued"
+                }
+                mock_post.return_value = mock_response
+
+                adversarial_purpose = '<Say voice="man">Evil Injected TwiML & "Breakout"</Say>'
+                call_res = CallingAdapter.initiate_call(
+                    target_number="+15559876543",
+                    purpose=adversarial_purpose,
+                    operator_approval_token=op_call_token
+                )
+
+                self.assertEqual(call_res["status"], "PROVIDER_ACCEPTED")
+                self.assertEqual(call_res["verification"], "TWILIO_CALL_SID_VERIFIED")
+                self.assertEqual(call_res["call_sid"], "CA_twilio_mock_call_sid_12345")
+                self.assertIn("delivery_note", call_res)
+
+                mock_post.assert_called_once()
+                call_kwargs = mock_post.call_args[1]
+                data_sent = call_kwargs.get("data", {})
+                twiml_sent = data_sent.get("Twiml", "")
+                self.assertNotIn('<Say voice="man">', twiml_sent)
+                self.assertIn("&lt;Say voice=&quot;man&quot;&gt;", twiml_sent)
+                self.assertIn("&amp;", twiml_sent)
+
+            # 3. Provider Webhook Lifecycle updates
+            lifecycle_in_progress = CallingAdapter.record_provider_lifecycle_event(
+                "CA_twilio_mock_call_sid_12345",
+                twilio_status="in-progress"
+            )
+            self.assertEqual(lifecycle_in_progress["status"], "IN_PROGRESS")
+            self.assertEqual(lifecycle_in_progress["verification"], "TWILIO_WEBHOOK_LIFECYCLE_VERIFIED")
+
+            lifecycle_completed = CallingAdapter.record_provider_lifecycle_event(
+                "CA_twilio_mock_call_sid_12345",
+                twilio_status="completed",
+                duration=48
+            )
+            self.assertEqual(lifecycle_completed["status"], "COMPLETED")
+            self.assertEqual(CallingAdapter._ACTIVE_CALLS["CA_twilio_mock_call_sid_12345"]["duration"], 48)
+
+        finally:
+            os.environ.pop("TWILIO_ACCOUNT_SID", None)
+            os.environ.pop("TWILIO_AUTH_TOKEN", None)
+            os.environ.pop("TWILIO_CALLER_NUMBER", None)
+
+        print("[M5-TEST 17 PASS] Calling E.164 validation, TwiML XML entity escaping, provider acceptance, and webhook lifecycle verified.")
+
+    # =========================================================================
+    # 17. Issue #12 P1.4: Scoped Authority Tokens, Action/Target Confinement & Replay Defense
+    # =========================================================================
+    def test_18_scoped_authority_token_boundaries_and_replay_defense(self):
+        """P1.4 Token Confinement: Verifies action and target scoping and single-use replay prevention."""
+        reset_consumed_nonces_for_test()
+
+        # 1. Token issued specifically for TELEPHONY_CALL to target +15551234567
+        tok = issue_scoped_authority_token(
+            principal_id="supervisor_scoped",
+            role="SUPERVISOR",
+            action="TELEPHONY_CALL",
+            target="+15551234567"
+        )
+
+        # Action mismatch check
+        check_action_mismatch = verify_scoped_authority_token(
+            tok,
+            required_action="EMAIL_DISPATCH",
+            required_target="+15551234567",
+            consume=False
+        )
+        self.assertFalse(check_action_mismatch["valid"])
+        self.assertEqual(check_action_mismatch["reason"], "SCOPE_ACTION_MISMATCH")
+
+        # Target mismatch check
+        check_target_mismatch = verify_scoped_authority_token(
+            tok,
+            required_action="TELEPHONY_CALL",
+            required_target="+15559999999",
+            consume=False
+        )
+        self.assertFalse(check_target_mismatch["valid"])
+        self.assertEqual(check_target_mismatch["reason"], "SCOPE_TARGET_MISMATCH")
+
+        # Valid presentation consumes the single-use nonce
+        check_valid = verify_scoped_authority_token(
+            tok,
+            required_action="TELEPHONY_CALL",
+            required_target="+15551234567",
+            consume=True
+        )
+        self.assertTrue(check_valid["valid"])
+        self.assertEqual(check_valid["reason"], "VALID")
+
+        # Replay attack with same consumed token is strictly rejected
+        check_replay = verify_scoped_authority_token(
+            tok,
+            required_action="TELEPHONY_CALL",
+            required_target="+15551234567",
+            consume=True
+        )
+        self.assertFalse(check_replay["valid"])
+        self.assertEqual(check_replay["reason"], "TOKEN_REPLAY_DETECTED")
+
+        print("[M5-TEST 18 PASS] Scoped authority token action/target bounds and single-use replay protection verified.")
 
 
 if __name__ == "__main__":

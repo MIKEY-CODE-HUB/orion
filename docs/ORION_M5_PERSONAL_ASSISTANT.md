@@ -209,23 +209,23 @@ Both Operator Console (`/console`) and Strategic Workbench (`/workbench`) reflec
 
 ## 5. Verification & Acceptance Evidence
 
-### A. Full Test Suite Execution (143 Tests)
+### A. Full Test Suite Execution (146 Tests)
 ```
-Ran 143 tests in 6.376s
+Ran 146 tests in 5.788s
 
 OK (skipped=1)
 ```
 
 | Suite | Tests | Result | Focus Areas |
 | :--- | :---: | :---: | :--- |
-| `test_m5_personal_assistant.py` | 15 | **PASS** | Voice wake ("Hello/Yoo Orion"), Mac app allowlist, browser policy, TypedAppleScriptAdapter & raw code prohibition, contacts SQLite, calendar clean initial state (CALENDAR_LOCAL) & scoped auth, email draft-first & truthful SMTP failure, VoIP disclosure, refusal, operator authority & Twilio call SID gating, durable reminder outbox (SCHEDULED -> DUE -> DISPATCHING -> DELIVERED) with crash recovery, Host header poisoning rejection, M5 API routes, conversational secret refusal & Antigravity permission governance |
+| `test_m5_personal_assistant.py` | 18 | **PASS** | Voice wake ("Hello/Yoo Orion"), Mac app allowlist, browser policy, TypedAppleScriptAdapter & raw code prohibition, contacts SQLite, calendar clean initial state (CALENDAR_LOCAL) & scoped auth, email draft-first, SMTP relay acceptance (`PROVIDER_ACCEPTED`) vs refused recipients (`SMTP_RECIPIENT_REFUSED`), duplicate send prevention, VoIP disclosure, refusal, scoped operator authority & Twilio call SID gating, E.164 phone validation, TwiML XML entity escaping, provider lifecycle callbacks, durable reminder outbox (`notification_outbox`) with consumer ack (`QUEUED_FOR_UI` -> `DELIVERED`), crash recovery, Host header poisoning rejection, M5 API routes, conversational secret refusal & Antigravity permission governance |
 | `test_m4_console_workbench.py` | 17 | **PASS** | Visual tokens (no orange), session auth, transactional persistence, emergency stop, CSRF/Origin defenses, WebSocket tickets |
 | `test_m3_durable_orchestration.py` | 13 | **PASS** | Durable task store, worker claiming, lease heartbeat, DAG dependencies, transactional failure HTTP 500 |
 | `test_m2_memory_model_delegation.py` | 9 | **PASS** | Scoped memory, namespace confidentiality, model routing, subtask delegation |
 | `test_m1_vertical_slice.py` | 9 | **PASS** | Read-only folder inspection, policy enforcement, receipt disk verification |
-| `test_p0_security_correctness.py` | 16 | **PASS** | Least privilege, HMAC authority token, filesystem boundaries |
-| Legacy E2E & Unit Suites | 64 | **PASS** | Intent normalization, memory mutation, recovery, Telegram sync |
-| **Total** | **143** | **100% PASS** | Zero regressions across M0–M5 |
+| `test_p0_security_correctness.py` | 20 | **PASS** | Least privilege, HMAC authority token, filesystem boundaries |
+| Legacy E2E & Unit Suites | 60 | **PASS** | Intent normalization, memory mutation, recovery, Telegram sync |
+| **Total** | **146** | **100% PASS** | Zero regressions across M0–M5 |
 
 ### B. Live macOS WebKit Window Screenshots
 Captured via `scripts/capture_m4_screenshots.py` connected to live backend on port `8426`:
@@ -273,8 +273,20 @@ When any of these keys are omitted, Orion truthfully reports `BLOCKED (Requires 
 
 ---
 
-## 8. Next Steps & Governance
+## 8. Issue #12 Final M5 Receipt Correctness Remediation (P1 Gates Handled)
+
+| Finding ID | Severity | Remediation Strategy | Verification State |
+| :--- | :---: | :--- | :--- |
+| **P1.1: SMTP Receipt Semantics & Refused Recipients** | **P1** | Differentiated relay acceptance from verified inbox delivery. SMTP 250 response emits `PROVIDER_ACCEPTED` / `SUBMITTED_TO_SMTP` with explicit delivery note. Handled refused recipients returned by `server.send_message()` setting status `FAILED` with `SMTP_RECIPIENT_REFUSED`. Preserved RFC 5322 `Message-ID`. Enforced duplicate submission prevention (`DUPLICATE_SUBMISSION_PREVENTED`). | **VERIFIED PASS** (`test_16_smtp_provider_acceptance_receipt_and_refused_recipients`) |
+| **P1.2: Reminders Durable Outbox & Acknowledgments** | **P1** | Replaced premature `DELIVERED` for UI/Console reminders with durable SQLite `notification_outbox` table and two-phase lifecycle: `DUE` -> `QUEUED_FOR_UI` (with `ack_token`) -> `DELIVERED` only upon verifiable consumer ACK (`acknowledge_reminder_delivery`). Rejected unknown notification channels (`UNKNOWN_CHANNEL_REJECTED`). Handled duplicate acks idempotently (`DUPLICATE_ACK_IGNORED`). Auto-recovered unacknowledged queued reminders to `DUE`. | **VERIFIED PASS** (`test_12_durable_reminders_idempotency_and_recovery`, `test_14`) |
+| **P1.3: Calling Provider Semantics & TwiML Escaping** | **P1** | Twilio 201 response returns `PROVIDER_ACCEPTED` with `TWILIO_CALL_SID_VERIFIED`, tracking in-flight ringing/completion via webhook callbacks (`record_provider_lifecycle_event`). Enforced E.164 phone destination validation (`INVALID_DESTINATION_FORMAT`). Strictly escaped TwiML XML entities (`xml.sax.saxutils.escape(..., entities={...})`). | **VERIFIED PASS** (`test_17_calling_e164_format_twiml_escaping_and_provider_lifecycle`) |
+| **P1.4: Scoped Authority Tokens & Replay Defense** | **P1** | Replaced global root tokens with tightly action- and target-scoped `AuthorityToken` (`action="TELEPHONY_CALL"`, `target="+1..."`). Implemented `verify_scoped_authority_token` enforcing HMAC signature, expiry, action scope, target scope, and single-use replay protection using consumed nonces (`_CONSUMED_NONCES`). | **VERIFIED PASS** (`test_18_scoped_authority_token_boundaries_and_replay_defense`) |
+
+---
+
+## 9. Next Steps & Governance
 
 1. Branch `feat/orion-m5-personal-assistant` pushed to GitHub.
-2. Open Draft Pull Request for Milestone M5 targeting `feat/orion-m4-console-workbench` (or `main`).
-3. **DO NOT MERGE** or begin Milestone M6 until GPT-6 architectural review is completed.
+2. Draft Pull Request #10 updated with Issue #12 receipt correctness remediation evidence.
+3. Post detailed verification and remediation report on GitHub Issue #12.
+4. **DO NOT MERGE** or begin Milestone M6 until GPT-6 architectural review is completed.

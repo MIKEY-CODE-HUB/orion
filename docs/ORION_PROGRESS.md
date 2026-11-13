@@ -162,20 +162,26 @@ gantt
   - **P1.3 Sandbox Flag Gating**: `allow_sandbox_mock` strictly restricted to server-side `ORION_TEST_MODE == "1"`. Client requests in production cannot force mock execution.
   - **Conversational Secrets & Antigravity Governance**: Intercepts chat submissions of sensitive tokens (`ghp_...`) with `Security Policy Violation` directing operator to `.env`. Confirmed zero `--dangerously-skip-permissions` in production Antigravity bridge.
 
+- [x] **Issue #12 Final M5 Receipt Correctness Remediation (All P1 Gates Handled)**:
+  - **P1.1 SMTP Receipt Semantics**: SMTP relay acceptance returns `PROVIDER_ACCEPTED` or `SUBMITTED_TO_SMTP` (never false inbox `DELIVERED`). Generated `Message-ID` preserved in receipts and database. Handled refused recipients returned by `server.send_message()` setting status `FAILED` with `SMTP_RECIPIENT_REFUSED`. Implemented duplicate submission prevention policy (`DUPLICATE_SUBMISSION_PREVENTED`).
+  - **P1.2 Reminders Durable Outbox & Acknowledgments**: Implemented durable `notification_outbox` table in SQLite. Non-direct UI/console reminders report `QUEUED_FOR_UI` with `ack_token`. Only transition to `DELIVERED` upon verified channel handoff or consumer ack (`acknowledge_reminder_delivery`). Rejected unknown notification channels (`UNKNOWN_CHANNEL_REJECTED`). Handled duplicate acks idempotently (`DUPLICATE_ACK_IGNORED`) and recovered unacknowledged queued reminders back to `DUE`.
+  - **P1.3 Calling Provider Semantics & TwiML**: Twilio 201 response returns `PROVIDER_ACCEPTED` with `TWILIO_CALL_SID_VERIFIED` (differentiated from ringing/completion). Enforced E.164 phone number format validation (`INVALID_DESTINATION_FORMAT`). Strictly escaped TwiML XML entities (`xml.sax.saxutils.escape(..., entities={...})`). Added `record_provider_lifecycle_event` for webhook callback tracking.
+  - **P1.4 Scoped Authority Tokens & Replay Defense**: Bound `AuthorityToken` to specific `action` and `target`. Implemented `verify_scoped_authority_token` checking HMAC, expiration, action scope, target scope, and single-use replay protection using consumed nonces (`_CONSUMED_NONCES`).
+
 ---
 
 ## Test Evidence Summary
 
 | Milestone Suite | Test Suite File | Tests Run | Passed | Skipped | Failed | Status |
 |---|---|---|---|---|---|---|
-| **Milestone M5 (Personal Assistant & Telephony)** | `tests/test_m5_personal_assistant.py` | 15 | 15 | 0 | 0 | **PASS** |
+| **Milestone M5 (Personal Assistant & Telephony)** | `tests/test_m5_personal_assistant.py` | 18 | 18 | 0 | 0 | **PASS** |
 | Milestone M4 (Issues #5, #7, #8) | `tests/test_m4_console_workbench.py` | 17 | 17 | 0 | 0 | **PASS** |
 | Milestone M1 | `tests/test_m1_vertical_slice.py` | 9 | 9 | 0 | 0 | **PASS** |
 | Milestone M2 | `tests/test_m2_memory_model_delegation.py` | 9 | 9 | 0 | 0 | **PASS** |
 | P0 Hardening & Issue #4 | `tests/test_p0_security_correctness.py` | 20 | 20 | 0 | 0 | **PASS** |
 | Milestone M3 | `tests/test_m3_durable_orchestration.py` | 8 | 8 | 0 | 0 | **PASS** |
 | Self Awareness Probes | `tests/test_self_awareness.py` | 14 | 14 | 0 | 0 | **PASS** |
-| **Full Regression Suite** | Discover 16 test suites | **143** | **142** | **1** | **0** | **PASS** |
+| **Full Regression Suite** | Discover 16 test suites | **146** | **145** | **1** | **0** | **PASS** |
 
 Complete documentation recorded in `docs/ORION_M5_PERSONAL_ASSISTANT.md`.
 

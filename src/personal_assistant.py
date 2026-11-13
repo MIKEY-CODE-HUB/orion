@@ -800,8 +800,9 @@ class EmailDraftStore:
                     recipient TEXT NOT NULL,
                     subject TEXT NOT NULL,
                     body TEXT NOT NULL,
-                    status TEXT NOT NULL, -- DRAFT, SENT, BLOCKED_UNCONFIGURED, CANCELLED
+                    status TEXT NOT NULL, -- DRAFT, SUBMITTED_TO_SMTP, BLOCKED_UNCONFIGURED, CANCELLED, SENT_SANDBOX, FAILED
                     confirmation_token TEXT,
+                    message_id TEXT,
                     created_at TEXT NOT NULL,
                     sent_at TEXT
                 )
@@ -836,7 +837,21 @@ class EmailDraftStore:
             "instructions": "Call send_email_with_confirmation(draft_id, confirmation_token) to dispatch this email."
         }
 
-    def send_with_confirmation(self, draft_id: str, confirmation_token: str, allow_sandbox_mock: bool = False) -> ActionReceipt:
+    def get_draft(self, draft_id: str) -> Optional[Dict[str, Any]]:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM email_drafts WHERE id = ?", (draft_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def send_with_confirmation(
+        self,
+        draft_id: str,
+        confirmation_token: str,
+        allow_sandbox_mock: bool = False,
+        operator_authority_token: Optional[Any] = None
+    ) -> ActionReceipt:
         receipt_id = generate_receipt_id("email_send")
         ts = datetime.now(timezone.utc).isoformat()
 
@@ -858,18 +873,56 @@ class EmailDraftStore:
                     verification="DRAFT_NOT_FOUND"
                 )
             draft = dict(row)
+
+            # Prevent duplicate submissions
+            if draft["status"] in ("SUBMITTED_TO_SMTP", "PROVIDER_ACCEPTED", "SENT", "SENT_SANDBOX"):
+                return ActionReceipt(
+                    receipt_id=receipt_id,
+                    action_type="email_send",
+                    target=draft["recipient"],
+                    status="BLOCKED",
+                    details={"error": f"Email draft '{draft_id}' has already been submitted to provider. Duplicate dispatch prevented."},
+                    reversible=False,
+                    reversion_command=None,
+                    timestamp=ts,
+                    verification="DUPLICATE_SUBMISSION_PREVENTED"
+                )
+
             if draft["status"] != "DRAFT":
                 return ActionReceipt(
                     receipt_id=receipt_id,
                     action_type="email_send",
                     target=draft_id,
                     status="FAILED",
-                    details={"error": f"Email is already in status '{draft['status']}'"},
+                    details={"error": f"Email is in status '{draft['status']}', expected DRAFT"},
                     reversible=False,
                     reversion_command=None,
                     timestamp=ts,
                     verification="INVALID_STATUS"
                 )
+
+            # Scoped authority token verification if provided
+            if operator_authority_token:
+                from filesystem_policy import verify_scoped_authority_token
+                token_check = verify_scoped_authority_token(
+                    operator_authority_token,
+                    required_action="EMAIL_DISPATCH",
+                    required_target=draft["recipient"],
+                    consume=True
+                )
+                if not token_check["valid"]:
+                    return ActionReceipt(
+                        receipt_id=receipt_id,
+                        action_type="email_send",
+                        target=draft["recipient"],
+                        status="BLOCKED",
+                        details={"error": f"Operator authority token rejected: {token_check['reason']}"},
+                        reversible=False,
+                        reversion_command=None,
+                        timestamp=ts,
+                        verification=token_check["reason"]
+                    )
+
             if not hmac.compare_digest(draft.get("confirmation_token") or "", confirmation_token):
                 return ActionReceipt(
                     receipt_id=receipt_id,
@@ -911,8 +964,8 @@ class EmailDraftStore:
                         verification="BLOCKED_PROVIDER_UNCONFIGURED"
                     )
                 else:
-                    # Verified sandbox mode: mark SENT in sandbox log (server test mode only)
-                    conn.execute("UPDATE email_drafts SET status = 'SENT_SANDBOX', sent_at = ? WHERE id = ?", (ts, draft_id))
+                    # Verified sandbox mode: mark SENT_SANDBOX in sandbox log (server test mode only)
+                    conn.execute("UPDATE email_drafts SET status = 'SENT_SANDBOX', confirmation_token = NULL, sent_at = ? WHERE id = ?", (ts, draft_id))
                     conn.commit()
                     return ActionReceipt(
                         receipt_id=receipt_id,
@@ -929,6 +982,8 @@ class EmailDraftStore:
             # Live authenticated SMTP dispatch
             smtp_pass = os.environ.get("SMTP_PASS") or os.environ.get("SMTP_PASSWORD")
             smtp_port = int(os.environ.get("SMTP_PORT", "587"))
+            message_id = f"<{secrets.token_hex(16)}@{smtp_host}>"
+
             try:
                 import smtplib
                 from email.mime.text import MIMEText
@@ -936,6 +991,7 @@ class EmailDraftStore:
                 msg["Subject"] = draft["subject"]
                 msg["From"] = smtp_user or "orion@local"
                 msg["To"] = draft["recipient"]
+                msg["Message-ID"] = message_id
 
                 if smtp_port == 465:
                     server = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10)
@@ -944,22 +1000,43 @@ class EmailDraftStore:
                     server.starttls()
                 if smtp_pass:
                     server.login(smtp_user, smtp_pass)
-                server.send_message(msg)
+                refused = server.send_message(msg)
                 server.quit()
 
-                delivery_receipt = f"smtp_rcpt_{secrets.token_hex(8)}"
-                conn.execute("UPDATE email_drafts SET status = 'SENT', sent_at = ? WHERE id = ?", (ts, draft_id))
+                if refused:
+                    conn.execute("UPDATE email_drafts SET status = 'FAILED' WHERE id = ?", (draft_id,))
+                    conn.commit()
+                    return ActionReceipt(
+                        receipt_id=receipt_id,
+                        action_type="email_send",
+                        target=draft["recipient"],
+                        status="FAILED",
+                        details={"error": "Recipients refused by SMTP relay", "refused": str(refused), "message_id": message_id},
+                        reversible=False,
+                        reversion_command=None,
+                        timestamp=ts,
+                        verification="SMTP_RECIPIENT_REFUSED"
+                    )
+
+                # P1 FIX (Issue #12): Provider acceptance is NOT verified delivery
+                conn.execute("UPDATE email_drafts SET status = 'SUBMITTED_TO_SMTP', confirmation_token = NULL, message_id = ?, sent_at = ? WHERE id = ?", (message_id, ts, draft_id))
                 conn.commit()
                 return ActionReceipt(
                     receipt_id=receipt_id,
                     action_type="email_send",
                     target=draft["recipient"],
                     status="SUCCESS",
-                    details={"recipient": draft["recipient"], "subject": draft["subject"], "delivery_receipt": delivery_receipt},
+                    details={
+                        "recipient": draft["recipient"],
+                        "subject": draft["subject"],
+                        "message_id": message_id,
+                        "provider_status": "PROVIDER_ACCEPTED",
+                        "delivery_note": "Submission accepted by SMTP relay. Recipient inbox delivery is governed by downstream MX routing."
+                    },
                     reversible=False,
                     reversion_command=None,
                     timestamp=ts,
-                    verification="VERIFIED_SMTP_DELIVERY"
+                    verification="PROVIDER_ACCEPTED"
                 )
             except Exception as exc:
                 conn.execute("UPDATE email_drafts SET status = 'FAILED' WHERE id = ?", (draft_id,))
@@ -969,7 +1046,7 @@ class EmailDraftStore:
                     action_type="email_send",
                     target=draft["recipient"],
                     status="FAILED",
-                    details={"error": str(exc), "recipient": draft["recipient"]},
+                    details={"error": str(exc), "recipient": draft["recipient"], "message_id": message_id},
                     reversible=False,
                     reversion_command=None,
                     timestamp=ts,
@@ -1123,13 +1200,17 @@ class CallState:
     REFUSED = "REFUSED_BY_RECIPIENT"
     COMPLETED = "COMPLETED"
     BLOCKED = "BLOCKED_UNCONFIGURED"
+    PROVIDER_ACCEPTED = "PROVIDER_ACCEPTED"
 
 
 class CallingAdapter:
     """
     Compliant VoIP Calling Adapter with Transparent AI Identification & Consent Safety.
     Reports BLOCKED (Requires Provider Setup) when VoIP credentials are missing.
+    Tracks provider submission and webhook lifecycle transitions truthfully.
     """
+    _ACTIVE_CALLS: Dict[str, Dict[str, Any]] = {}
+
     AI_DISCLOSURE_TEMPLATE = (
         "Hello, this is Orion, an autonomous AI personal assistant calling on behalf of Sir Mikey. "
         "This call is conducted by an artificial intelligence system. "
@@ -1174,12 +1255,13 @@ class CallingAdapter:
         purpose: str,
         recipient_response: Optional[str] = None,
         allow_sandbox_mock: bool = False,
-        operator_approval_token: Optional[str] = None
+        operator_approval_token: Optional[Any] = None
     ) -> Dict[str, Any]:
         """
         Initiates call state machine.
         If live credentials are missing and not in test sandbox mode, returns truthful BLOCKED.
-        In live mode, requires an authentic operator authority token and actual Twilio API submission.
+        In live mode, requires a scoped operator authority token, validates destination format,
+        escapes TwiML, and performs genuine Twilio API dispatch yielding provider Call SID.
         """
         is_test_mode = os.environ.get("ORION_TEST_MODE") == "1"
         effective_mock = allow_sandbox_mock and is_test_mode
@@ -1187,6 +1269,19 @@ class CallingAdapter:
         status_info = cls.get_provider_status()
         call_id = f"call_{secrets.token_hex(4)}"
         disclosure = cls.AI_DISCLOSURE_TEMPLATE.format(purpose=purpose)
+
+        # 1. Destination phone number validation
+        clean_num = re.sub(r"[\s\-\(\)]", "", target_number)
+        if not re.match(r"^\+?[1-9]\d{6,14}$", clean_num):
+            return {
+                "call_id": call_id,
+                "target_number": target_number,
+                "purpose": purpose,
+                "status": "BLOCKED",
+                "error": f"Invalid destination phone number format: '{target_number}'. Must be E.164 compliant (e.g. +15550100).",
+                "verification": "INVALID_DESTINATION_FORMAT",
+                "disclosure_text": disclosure
+            }
 
         if not status_info["configured"]:
             if not effective_mock:
@@ -1241,27 +1336,49 @@ class CallingAdapter:
                     "verified": True
                 }
 
-        # Live Twilio provider dispatch requires explicit operator authorization token
-        from filesystem_policy import filesystem_policy
-        if not operator_approval_token or not filesystem_policy.verify_authority_token(operator_approval_token):
+        # 2. Live Twilio provider dispatch requires action- and target-scoped operator authority token
+        from filesystem_policy import verify_scoped_authority_token
+        if not operator_approval_token:
             return {
                 "call_id": call_id,
                 "target_number": target_number,
                 "purpose": purpose,
                 "status": "APPROVAL_REQUIRED",
-                "error": "Live telephony dispatch requires an authentic operator authority token. Token missing or invalid.",
+                "error": "Live telephony dispatch requires an authentic operator authority token. Token missing.",
                 "verification": "OPERATOR_APPROVAL_TOKEN_REQUIRED",
                 "disclosure_text": disclosure
             }
 
-        # Actual Twilio API call to verify real network submission
+        token_check = verify_scoped_authority_token(
+            operator_approval_token,
+            required_action="TELEPHONY_CALL",
+            required_target=target_number,
+            consume=True
+        )
+        if not token_check["valid"]:
+            return {
+                "call_id": call_id,
+                "target_number": target_number,
+                "purpose": purpose,
+                "status": "APPROVAL_REQUIRED",
+                "error": f"Operator authority token rejected: {token_check['reason']}",
+                "verification": token_check["reason"],
+                "disclosure_text": disclosure
+            }
+
+        # 3. TwiML XML Escaping & Actual Twilio API call
         try:
             import httpx
+            import xml.sax.saxutils
             account_sid = os.environ.get("TWILIO_ACCOUNT_SID")
             auth_token = os.environ.get("TWILIO_AUTH_TOKEN")
             caller_number = os.environ.get("TWILIO_CALLER_NUMBER")
             url = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Calls.json"
-            twiml = f"<Response><Say voice='Polly.Matthew'>{disclosure}</Say></Response>"
+            
+            # P1 FIX (Issue #12): Strict XML entity escaping for TwiML
+            escaped_disclosure = xml.sax.saxutils.escape(disclosure, entities={'"': "&quot;", "'": "&apos;"})
+            twiml = f"<Response><Say voice='Polly.Matthew'>{escaped_disclosure}</Say></Response>"
+            
             resp = httpx.post(
                 url,
                 data={"To": target_number, "From": caller_number, "Twiml": twiml},
@@ -1271,14 +1388,30 @@ class CallingAdapter:
             if resp.status_code in (200, 201):
                 call_data = resp.json()
                 call_sid = call_data.get("sid", f"CA_{secrets.token_hex(16)}")
+                provider_state = call_data.get("status", "queued")
+                
+                cls._ACTIVE_CALLS[call_sid] = {
+                    "call_id": call_id,
+                    "call_sid": call_sid,
+                    "target_number": target_number,
+                    "status": "PROVIDER_ACCEPTED",
+                    "provider_state": provider_state,
+                    "created_at": datetime.now(timezone.utc).isoformat()
+                }
+
+                # P1 FIX (Issue #12): Differentiate provider acceptance from ringing/completion
                 return {
                     "call_id": call_id,
                     "call_sid": call_sid,
                     "target_number": target_number,
-                    "status": "QUEUED_LIVE",
+                    "status": "PROVIDER_ACCEPTED",
+                    "provider_state": provider_state,
+                    "queued_live": True,  # backward compatibility alias
                     "provider": "Twilio",
                     "disclosure": disclosure,
-                    "verification": "TWILIO_CALL_SID_VERIFIED"
+                    "verification": "TWILIO_CALL_SID_VERIFIED",
+                    "receipt": call_sid,
+                    "delivery_note": "Call submission accepted by Twilio VoIP relay. In-flight ringing/completion tracked via provider webhooks."
                 }
             else:
                 return {
@@ -1296,6 +1429,22 @@ class CallingAdapter:
                 "error": f"Network error during Twilio dispatch: {str(exc)}",
                 "verification": "NETWORK_ERROR"
             }
+
+    @classmethod
+    def record_provider_lifecycle_event(cls, call_sid: str, twilio_status: str, duration: int = 0) -> Dict[str, Any]:
+        """P1 FIX (Issue #12): Updates call lifecycle state from real Twilio webhook callbacks."""
+        call_info = cls._ACTIVE_CALLS.get(call_sid, {"call_sid": call_sid})
+        call_info["provider_state"] = twilio_status
+        call_info["updated_at"] = datetime.now(timezone.utc).isoformat()
+        if duration:
+            call_info["duration"] = duration
+        cls._ACTIVE_CALLS[call_sid] = call_info
+        return {
+            "call_sid": call_sid,
+            "provider_state": twilio_status,
+            "status": "COMPLETED" if twilio_status == "completed" else "IN_PROGRESS",
+            "verification": "TWILIO_WEBHOOK_LIFECYCLE_VERIFIED"
+        }
 
 
 # ----------------------------------------------------------------------
@@ -1315,6 +1464,7 @@ class ReminderStatus:
     SCHEDULED = "SCHEDULED"
     DUE = "DUE"
     DISPATCHING = "DISPATCHING"
+    QUEUED_FOR_UI = "QUEUED_FOR_UI"
     DELIVERED = "DELIVERED"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
@@ -1325,8 +1475,12 @@ class DurableReminderEngine:
     """
     Durable SQLite Reminder and Follow-Up Engine.
     Guarantees idempotency via unique idempotency keys, avoiding duplicate side effects across restarts.
-    Implements durable outbox state machine: SCHEDULED -> DUE -> DISPATCHING -> DELIVERED (or FAILED).
+    Implements durable outbox state machine: SCHEDULED -> DUE -> QUEUED_FOR_UI -> DELIVERED (or FAILED).
+    P1 FIX (Issue #12): Client acknowledgment lifecycle for UI/Console reminders, durable outbox table,
+    rejection of unknown channels, duplicate dispatch prevention, and recovery of unacknowledged queued reminders.
     """
+    ALLOWED_CHANNELS = {"ui", "m4_ui", "console", "macos_notification", "telegram"}
+
     def __init__(self, db_path: Optional[Path] = None):
         self.db_path = db_path or (get_state_dir() / "reminders.db")
         self._init_db()
@@ -1342,17 +1496,38 @@ class DurableReminderEngine:
                     scheduled_iso TEXT NOT NULL,
                     idempotency_key TEXT UNIQUE,
                     payload_json TEXT DEFAULT '{}',
-                    status TEXT NOT NULL, -- SCHEDULED, DUE, DISPATCHING, DELIVERED, FAILED, CANCELLED
+                    status TEXT NOT NULL, -- SCHEDULED, DUE, DISPATCHING, QUEUED_FOR_UI, DELIVERED, FAILED, CANCELLED
                     channel TEXT DEFAULT 'console',
                     delivery_receipt TEXT,
                     dispatched_at TEXT,
                     delivered_at TEXT,
+                    ack_token TEXT,
+                    client_id TEXT,
                     created_at TEXT NOT NULL,
                     fired_at TEXT
                 )
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_rem_status ON durable_reminders (status)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_rem_epoch ON durable_reminders (scheduled_epoch)")
+
+            # Durable notification outbox for observable dispatch & consumer acknowledgments
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS notification_outbox (
+                    id TEXT PRIMARY KEY,
+                    reminder_id TEXT NOT NULL,
+                    channel TEXT NOT NULL,
+                    status TEXT NOT NULL, -- QUEUED_FOR_UI, DELIVERED, FAILED, RECOVERED
+                    ack_token TEXT,
+                    client_id TEXT,
+                    created_at TEXT NOT NULL,
+                    acknowledged_at TEXT,
+                    receipt_id TEXT,
+                    FOREIGN KEY(reminder_id) REFERENCES durable_reminders(id)
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_outbox_status ON notification_outbox (status)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_outbox_rem_id ON notification_outbox (reminder_id)")
+
             # Pragma check for existing databases
             cursor = conn.cursor()
             cursor.execute("PRAGMA table_info(durable_reminders)")
@@ -1361,7 +1536,9 @@ class DurableReminderEngine:
                 ("channel", "TEXT DEFAULT 'console'"),
                 ("delivery_receipt", "TEXT"),
                 ("dispatched_at", "TEXT"),
-                ("delivered_at", "TEXT")
+                ("delivered_at", "TEXT"),
+                ("ack_token", "TEXT"),
+                ("client_id", "TEXT")
             ]:
                 if col not in cols:
                     try:
@@ -1422,21 +1599,32 @@ class DurableReminderEngine:
             if include_fired:
                 cursor.execute("SELECT * FROM durable_reminders ORDER BY scheduled_epoch ASC")
             else:
-                cursor.execute("SELECT * FROM durable_reminders WHERE status IN ('SCHEDULED', 'DUE') ORDER BY scheduled_epoch ASC")
+                cursor.execute("SELECT * FROM durable_reminders WHERE status IN ('SCHEDULED', 'DUE', 'QUEUED_FOR_UI') ORDER BY scheduled_epoch ASC")
             return [dict(r) for r in cursor.fetchall()]
 
     def cancel_reminder(self, reminder_id: str) -> bool:
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
-            cursor.execute("UPDATE durable_reminders SET status = 'CANCELLED' WHERE id = ? AND status IN ('SCHEDULED', 'DUE')", (reminder_id,))
+            cursor.execute("UPDATE durable_reminders SET status = 'CANCELLED' WHERE id = ? AND status IN ('SCHEDULED', 'DUE', 'QUEUED_FOR_UI')", (reminder_id,))
             conn.commit()
             return cursor.rowcount > 0
 
+    def get_outbox_items(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            if status:
+                cursor.execute("SELECT * FROM notification_outbox WHERE status = ? ORDER BY created_at ASC", (status,))
+            else:
+                cursor.execute("SELECT * FROM notification_outbox ORDER BY created_at ASC")
+            return [dict(r) for r in cursor.fetchall()]
+
     def reconcile_and_recover(self, current_time: Optional[float] = None) -> List[Dict[str, Any]]:
         """
-        Reconciles pending reminders against current time.
-        Any overdue reminders in SCHEDULED or interrupted DISPATCHING state transition to DUE.
-        Does NOT falsely mark as DELIVERED without channel dispatch receipt.
+        P1 FIX (Issue #12): Reconciles pending reminders against current time.
+        Any overdue reminders in SCHEDULED, interrupted DISPATCHING, or unacknowledged QUEUED_FOR_UI
+        state transition back to DUE so they can be redispatched.
+        Does NOT falsely mark as DELIVERED without channel dispatch receipt or client ack.
         """
         now_ts = current_time if current_time is not None else time.time()
         due_items = []
@@ -1446,14 +1634,15 @@ class DurableReminderEngine:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT * FROM durable_reminders 
-                WHERE (status = 'SCHEDULED' OR status = 'DISPATCHING') AND scheduled_epoch <= ?
+                WHERE (status IN ('SCHEDULED', 'DISPATCHING', 'QUEUED_FOR_UI')) AND scheduled_epoch <= ?
                 ORDER BY scheduled_epoch ASC
             """, (now_ts,))
             due_rows = cursor.fetchall()
 
             for row in due_rows:
                 r_dict = dict(row)
-                conn.execute("UPDATE durable_reminders SET status = 'DUE' WHERE id = ?", (r_dict["id"],))
+                conn.execute("UPDATE durable_reminders SET status = 'DUE', ack_token = NULL WHERE id = ?", (r_dict["id"],))
+                conn.execute("UPDATE notification_outbox SET status = 'RECOVERED' WHERE reminder_id = ? AND status = 'QUEUED_FOR_UI'", (r_dict["id"],))
                 r_dict["status"] = "DUE"
                 due_items.append(r_dict)
             conn.commit()
@@ -1462,30 +1651,138 @@ class DurableReminderEngine:
 
     def dispatch_due_reminder(self, reminder_id: str, channel: str = "console") -> Dict[str, Any]:
         """
-        Durable outbox dispatcher: transitions DUE -> DISPATCHING -> DELIVERED (or FAILED).
-        Generates an authentic delivery receipt upon successful channel dispatch.
+        Durable outbox dispatcher: transitions DUE -> DISPATCHING -> QUEUED_FOR_UI (for UI) or DELIVERED (for direct channels).
+        P1 FIX (Issue #12):
+        1. Rejects unknown channels with UNKNOWN_CHANNEL_REJECTED.
+        2. Rejects duplicate dispatch if already DELIVERED (DUPLICATE_DISPATCH_PREVENTED).
+        3. UI/Console reminders require observable consumer acknowledgment via ack_token (QUEUED_FOR_UI).
+        4. Direct channels (macOS notification, Telegram) verify real OS or network handoff before DELIVERED.
         """
         now_iso = datetime.now(timezone.utc).isoformat()
+
+        # Step 0: Channel validation
+        if channel not in self.ALLOWED_CHANNELS:
+            return {
+                "success": False,
+                "status": "FAILED",
+                "error": f"Unknown channel '{channel}' rejected. Allowed channels: {sorted(list(self.ALLOWED_CHANNELS))}",
+                "verification": "UNKNOWN_CHANNEL_REJECTED",
+                "reminder_id": reminder_id
+            }
+
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM durable_reminders WHERE id = ?", (reminder_id,))
             row = cursor.fetchone()
             if not row:
-                return {"success": False, "error": f"Reminder {reminder_id} not found", "status": "NOT_FOUND"}
+                return {"success": False, "error": f"Reminder {reminder_id} not found", "status": "NOT_FOUND", "verification": "REMINDER_NOT_FOUND"}
             
             rem = dict(row)
-            if rem["status"] not in ("DUE", "SCHEDULED"):
-                return {"success": False, "error": f"Reminder is in status '{rem['status']}', expected DUE or SCHEDULED", "status": rem["status"]}
 
-            # Step 1: transition to DISPATCHING
-            conn.execute("UPDATE durable_reminders SET status = 'DISPATCHING', channel = ?, dispatched_at = ? WHERE id = ?", (channel, now_iso, reminder_id))
-            conn.commit()
+            # Prevent duplicate dispatch if already delivered
+            if rem["status"] == ReminderStatus.DELIVERED:
+                return {
+                    "success": False,
+                    "status": ReminderStatus.DELIVERED,
+                    "error": f"Reminder '{reminder_id}' has already been delivered. Duplicate dispatch prevented.",
+                    "verification": "DUPLICATE_DISPATCH_PREVENTED",
+                    "reminder_id": reminder_id,
+                    "delivery_receipt": rem.get("delivery_receipt")
+                }
 
-            # Step 2: Channel delivery
-            receipt_id = f"rcpt_rem_{secrets.token_hex(8)}"
-            try:
-                if channel == "telegram":
+            if rem["status"] not in ("DUE", "SCHEDULED", "QUEUED_FOR_UI"):
+                return {
+                    "success": False,
+                    "error": f"Reminder is in status '{rem['status']}', expected DUE or SCHEDULED",
+                    "status": rem["status"],
+                    "verification": "INVALID_STATUS"
+                }
+
+            # Step 1: UI / Console dispatch (Queued in durable outbox awaiting consumer ACK)
+            if channel in ("ui", "m4_ui", "console"):
+                ack_token = f"ack_{secrets.token_hex(16)}"
+                outbox_id = f"out_{secrets.token_hex(8)}"
+                conn.execute("""
+                    INSERT INTO notification_outbox (id, reminder_id, channel, status, ack_token, created_at)
+                    VALUES (?, ?, ?, 'QUEUED_FOR_UI', ?, ?)
+                """, (outbox_id, reminder_id, channel, ack_token, now_iso))
+                conn.execute("""
+                    UPDATE durable_reminders 
+                    SET status = 'QUEUED_FOR_UI', channel = ?, dispatched_at = ?, ack_token = ? 
+                    WHERE id = ?
+                """, (channel, now_iso, ack_token, reminder_id))
+                conn.commit()
+
+                return {
+                    "success": True,
+                    "reminder_id": reminder_id,
+                    "status": ReminderStatus.QUEUED_FOR_UI,
+                    "channel": channel,
+                    "ack_token": ack_token,
+                    "outbox_id": outbox_id,
+                    "dispatched_at": now_iso,
+                    "title": rem["title"],
+                    "verification": "AWAITING_CLIENT_ACK",
+                    "delivery_note": "Reminder queued in durable notification outbox awaiting UI consumer acknowledgment."
+                }
+
+            # Step 2: macOS System Notification dispatch
+            if channel == "macos_notification":
+                conn.execute("UPDATE durable_reminders SET status = 'DISPATCHING', channel = ?, dispatched_at = ? WHERE id = ?", (channel, now_iso, reminder_id))
+                conn.commit()
+
+                title_safe = rem["title"].replace('"', '\\"')
+                notes_safe = (rem.get("notes") or "").replace('"', '\\"')
+                script_code = f'display notification "{notes_safe}" with title "Orion Reminder" subtitle "{title_safe}"'
+                try:
+                    res = subprocess.run(["osascript", "-e", script_code], capture_output=True, text=True, timeout=5)
+                    if res.returncode == 0:
+                        receipt_id = f"rcpt_rem_{secrets.token_hex(8)}"
+                        delivered_ts = datetime.now(timezone.utc).isoformat()
+                        outbox_id = f"out_{secrets.token_hex(8)}"
+                        conn.execute("""
+                            INSERT INTO notification_outbox (id, reminder_id, channel, status, receipt_id, created_at, acknowledged_at)
+                            VALUES (?, ?, ?, 'DELIVERED', ?, ?, ?)
+                        """, (outbox_id, reminder_id, channel, receipt_id, now_iso, delivered_ts))
+                        conn.execute("""
+                            UPDATE durable_reminders 
+                            SET status = 'DELIVERED', delivery_receipt = ?, delivered_at = ?, fired_at = ? 
+                            WHERE id = ?
+                        """, (receipt_id, delivered_ts, delivered_ts, reminder_id))
+                        conn.commit()
+
+                        return {
+                            "success": True,
+                            "reminder_id": reminder_id,
+                            "status": ReminderStatus.DELIVERED,
+                            "channel": channel,
+                            "delivery_receipt": receipt_id,
+                            "delivered_at": delivered_ts,
+                            "title": rem["title"],
+                            "verification": "MACOS_NOTIFICATION_DISPLAYED"
+                        }
+                    else:
+                        conn.execute("UPDATE durable_reminders SET status = 'FAILED' WHERE id = ?", (reminder_id,))
+                        conn.commit()
+                        return {
+                            "success": False,
+                            "status": "FAILED",
+                            "error": f"macOS notification failed: {res.stderr.strip()}",
+                            "reminder_id": reminder_id,
+                            "verification": "MACOS_NOTIFICATION_ERROR"
+                        }
+                except Exception as exc:
+                    conn.execute("UPDATE durable_reminders SET status = 'FAILED' WHERE id = ?", (reminder_id,))
+                    conn.commit()
+                    return {"success": False, "status": "FAILED", "error": str(exc), "reminder_id": reminder_id, "verification": "SUBPROCESS_ERROR"}
+
+            # Step 3: Telegram notification dispatch
+            if channel == "telegram":
+                conn.execute("UPDATE durable_reminders SET status = 'DISPATCHING', channel = ?, dispatched_at = ? WHERE id = ?", (channel, now_iso, reminder_id))
+                conn.commit()
+
+                try:
                     t_rcpt = TelegramAdapter.send_notification(
                         message=f"⏰ Reminder: {rem['title']}\nNotes: {rem.get('notes', '')}",
                         allow_sandbox_mock=False
@@ -1493,31 +1790,115 @@ class DurableReminderEngine:
                     if t_rcpt.status != "SUCCESS":
                         conn.execute("UPDATE durable_reminders SET status = 'FAILED' WHERE id = ?", (reminder_id,))
                         conn.commit()
-                        return {"success": False, "status": "FAILED", "error": f"Telegram delivery blocked/failed: {t_rcpt.details}", "reminder_id": reminder_id}
+                        return {
+                            "success": False,
+                            "status": "FAILED",
+                            "error": f"Telegram delivery blocked/failed: {t_rcpt.details}",
+                            "reminder_id": reminder_id,
+                            "verification": t_rcpt.verification
+                        }
+
                     receipt_id = t_rcpt.receipt_id
+                    delivered_ts = datetime.now(timezone.utc).isoformat()
+                    outbox_id = f"out_{secrets.token_hex(8)}"
+                    conn.execute("""
+                        INSERT INTO notification_outbox (id, reminder_id, channel, status, receipt_id, created_at, acknowledged_at)
+                        VALUES (?, ?, ?, 'DELIVERED', ?, ?, ?)
+                    """, (outbox_id, reminder_id, channel, receipt_id, now_iso, delivered_ts))
+                    conn.execute("""
+                        UPDATE durable_reminders 
+                        SET status = 'DELIVERED', delivery_receipt = ?, delivered_at = ?, fired_at = ? 
+                        WHERE id = ?
+                    """, (receipt_id, delivered_ts, delivered_ts, reminder_id))
+                    conn.commit()
 
-                # Local console / notification delivery
-                delivered_ts = datetime.now(timezone.utc).isoformat()
-                conn.execute("""
-                    UPDATE durable_reminders 
-                    SET status = 'DELIVERED', delivery_receipt = ?, delivered_at = ?, fired_at = ? 
-                    WHERE id = ?
-                """, (receipt_id, delivered_ts, delivered_ts, reminder_id))
-                conn.commit()
+                    return {
+                        "success": True,
+                        "reminder_id": reminder_id,
+                        "status": ReminderStatus.DELIVERED,
+                        "channel": channel,
+                        "delivery_receipt": receipt_id,
+                        "delivered_at": delivered_ts,
+                        "title": rem["title"],
+                        "verification": "TELEGRAM_DELIVERY_CONFIRMED"
+                    }
+                except Exception as exc:
+                    conn.execute("UPDATE durable_reminders SET status = 'FAILED' WHERE id = ?", (reminder_id,))
+                    conn.commit()
+                    return {"success": False, "status": "FAILED", "error": str(exc), "reminder_id": reminder_id, "verification": "TELEGRAM_DISPATCH_EXCEPTION"}
 
+    def acknowledge_reminder_delivery(self, reminder_id: str, ack_token: str, client_id: str = "console") -> Dict[str, Any]:
+        """
+        P1 FIX (Issue #12): Client acknowledgment transition for UI/Console reminders.
+        Reminders transition from QUEUED_FOR_UI to DELIVERED only upon authentic ack_token verification.
+        Handles duplicate ack retries idempotently and rejects forged or unknown tokens.
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM durable_reminders WHERE id = ?", (reminder_id,))
+            rem_row = cursor.fetchone()
+            if not rem_row:
+                return {
+                    "success": False,
+                    "status": "NOT_FOUND",
+                    "error": f"Reminder '{reminder_id}' not found",
+                    "verification": "REMINDER_NOT_FOUND"
+                }
+            rem = dict(rem_row)
+
+            # Check if already DELIVERED (idempotent duplicate acknowledgment handling)
+            if rem["status"] == ReminderStatus.DELIVERED:
                 return {
                     "success": True,
+                    "status": ReminderStatus.DELIVERED,
                     "reminder_id": reminder_id,
-                    "status": "DELIVERED",
-                    "channel": channel,
-                    "delivery_receipt": receipt_id,
-                    "delivered_at": delivered_ts,
-                    "title": rem["title"]
+                    "delivery_receipt": rem.get("delivery_receipt"),
+                    "delivered_at": rem.get("delivered_at"),
+                    "verification": "DUPLICATE_ACK_IGNORED",
+                    "message": f"Reminder '{reminder_id}' was already acknowledged and marked DELIVERED."
                 }
-            except Exception as exc:
-                conn.execute("UPDATE durable_reminders SET status = 'FAILED' WHERE id = ?", (reminder_id,))
-                conn.commit()
-                return {"success": False, "status": "FAILED", "error": str(exc), "reminder_id": reminder_id}
+
+            # Retrieve active outbox entry for this reminder
+            cursor.execute("SELECT * FROM notification_outbox WHERE reminder_id = ? ORDER BY created_at DESC LIMIT 1", (reminder_id,))
+            outbox_row = cursor.fetchone()
+
+            # Check ack_token against outbox row or reminder row
+            expected_token = (outbox_row["ack_token"] if outbox_row else None) or rem.get("ack_token")
+            if not expected_token or not hmac.compare_digest(str(expected_token), str(ack_token)):
+                return {
+                    "success": False,
+                    "status": "REJECTED",
+                    "error": f"Invalid or expired acknowledgment token for reminder '{reminder_id}'",
+                    "verification": "INVALID_ACK_TOKEN"
+                }
+
+            receipt_id = f"rcpt_rem_{secrets.token_hex(8)}"
+            if outbox_row:
+                conn.execute("""
+                    UPDATE notification_outbox 
+                    SET status = 'DELIVERED', client_id = ?, acknowledged_at = ?, receipt_id = ? 
+                    WHERE id = ?
+                """, (client_id, now_iso, receipt_id, outbox_row["id"]))
+
+            conn.execute("""
+                UPDATE durable_reminders 
+                SET status = 'DELIVERED', delivery_receipt = ?, delivered_at = ?, fired_at = ?, client_id = ? 
+                WHERE id = ?
+            """, (receipt_id, now_iso, now_iso, client_id, reminder_id))
+            conn.commit()
+
+            return {
+                "success": True,
+                "reminder_id": reminder_id,
+                "status": ReminderStatus.DELIVERED,
+                "delivery_receipt": receipt_id,
+                "delivered_at": now_iso,
+                "client_id": client_id,
+                "verification": "CLIENT_ACK_VERIFIED",
+                "title": rem["title"]
+            }
 
 
 # ----------------------------------------------------------------------

@@ -1494,9 +1494,15 @@ async def send_m5_email_with_token(request: Request):
     allow_sandbox_mock = bool(body.get("allow_sandbox_mock", False))
     if allow_sandbox_mock and os.environ.get("ORION_TEST_MODE") != "1":
         allow_sandbox_mock = False
+    operator_authority_token = body.get("operator_authority_token")
     if not (draft_id and token):
         raise HTTPException(status_code=400, detail="draft_id and confirmation_token are required")
-    rcpt = personal_assistant.email_draft_store.send_with_confirmation(draft_id, token, allow_sandbox_mock=allow_sandbox_mock)
+    rcpt = personal_assistant.email_draft_store.send_with_confirmation(
+        draft_id,
+        token,
+        allow_sandbox_mock=allow_sandbox_mock,
+        operator_authority_token=operator_authority_token
+    )
     return JSONResponse(rcpt.to_dict())
 
 @app.get("/api/m5/calling/status")
@@ -1586,6 +1592,33 @@ async def dispatch_m5_reminder(reminder_id: str, request: Request):
     channel = body.get("channel", "console")
     res = personal_assistant.durable_reminder_engine.dispatch_due_reminder(reminder_id, channel=channel)
     return JSONResponse(res)
+
+@app.post("/api/m5/reminders/{reminder_id}/ack")
+async def ack_m5_reminder(reminder_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    ack_token = body.get("ack_token", "").strip()
+    client_id = body.get("client_id", "ui").strip()
+    if not ack_token:
+        raise HTTPException(status_code=400, detail="ack_token is required")
+    res = personal_assistant.durable_reminder_engine.acknowledge_reminder_delivery(
+        reminder_id=reminder_id,
+        ack_token=ack_token,
+        client_id=client_id
+    )
+    return JSONResponse(res)
+
+@app.get("/api/m5/reminders/outbox")
+async def get_m5_reminder_outbox(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    status = request.query_params.get("status")
+    items = personal_assistant.durable_reminder_engine.get_outbox_items(status=status)
+    return JSONResponse({"success": True, "outbox": items})
 
 if __name__ == "__main__":
     import uvicorn
