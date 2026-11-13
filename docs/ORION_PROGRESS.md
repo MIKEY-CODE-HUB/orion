@@ -60,6 +60,7 @@ gantt
 - [x] **GitHub Actions CI (`.github/workflows/ci.yml`)**:
   - Automated CI workflow triggered on pushes and pull requests to `main` and `feat/**`.
   - Configured for macOS environment with Python 3.13, dependency caching, and full test regression execution.
+  - Hardened for headless CI runners: dynamic project resolution, Antigravity binary discovery/stubbing, headless security baseline audits, and isolated optional OpenJarvis dependencies.
 - [x] **Automated Acceptance Test Suites**:
   - `tests/test_p0_security_correctness.py`: 13 tests, 13 passed (100%).
   - `tests/test_m3_durable_orchestration.py`: 8 tests, 8 passed (100%).
