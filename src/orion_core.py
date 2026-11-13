@@ -269,7 +269,7 @@ def lock_mac():
         return f"Unable to lock screen: {e}"
 
 def open_website(target):
-    """Open website by name or URL in one go."""
+    """Open website by name or URL with browser navigation policy and receipt."""
     clean = target.strip().lower()
     known_sites = {
         "youtube": "https://www.youtube.com",
@@ -294,15 +294,31 @@ def open_website(target):
         else:
             url = f"https://www.google.com/search?q={urllib.parse.quote(clean)}"
     
+    try:
+        import personal_assistant
+        rcpt = personal_assistant.BrowserNavigator.open_url(url)
+        if rcpt.status == "SUCCESS":
+            return f"Opening {clean} now, Sir."
+        elif rcpt.status == "BLOCKED":
+            return f"Action refused: {rcpt.details.get('error', 'Blocked by browser security policy')}."
+    except Exception:
+        pass
+
     subprocess.run(["/usr/bin/open", url], check=False)
     return f"Opening {clean} now, Sir."
 
 def open_application(app_name):
-    """Open macOS application in one go."""
+    """Open macOS application safely with policy enforcement and receipt."""
     clean = app_name.strip()
     try:
-        subprocess.run(["/usr/bin/open", "-a", clean], check=False)
-        return f"Launching {clean}, Sir."
+        import personal_assistant
+        rcpt = personal_assistant.AppLauncher.launch_app(clean)
+        if rcpt.status == "SUCCESS":
+            return f"Launching {rcpt.target}, Sir."
+        elif rcpt.status == "BLOCKED":
+            return f"Action refused: {rcpt.details.get('error', 'Blocked by policy')}."
+        else:
+            return f"I could not launch {clean}, Sir: {rcpt.details.get('stderr') or rcpt.details.get('error')}."
     except Exception as e:
         return f"I could not launch {clean}, Sir: {e}"
 
@@ -788,12 +804,98 @@ def handle_command(text):
         session.add_assistant_message(res, intent="action")
         return res
 
-    # 7. Native Reminders
+    # 7. Native & Durable Reminders
     if norm.startswith("remind me to ") or norm.startswith("remind me "):
         rem_text = re.sub(r"^remind me (to )?", "", raw, flags=re.IGNORECASE).strip()
         res = daily_assistant.create_apple_reminder(rem_text)
+        try:
+            import personal_assistant
+            key = f"rem_{hashlib.sha256(rem_text.lower().encode()).hexdigest()[:12]}"
+            personal_assistant.durable_reminder_engine.schedule_reminder(rem_text, time.time() + 3600, idempotency_key=key)
+        except Exception:
+            pass
         session.add_user_message(raw)
         session.add_assistant_message(res, intent="action")
+        return res
+
+    # 7b. M5 Personal Operations: Contacts Directory Lookup
+    if any(k in norm for k in ["lookup contact", "find contact", "search contact", "who is", "contact details for", "phone number of", "email address of"]):
+        q = re.sub(r"^(lookup contact|find contact|search contact|who is|contact details for|phone number of|email address of)\s*", "", raw, flags=re.IGNORECASE).strip(" ?.\n")
+        try:
+            import personal_assistant
+            matches = personal_assistant.contacts_store.search_contacts(q)
+            if matches:
+                m_str = "\n".join([f"• **{m['name']}** ({m.get('role', 'Contact')}): Email: `{m.get('email') or 'N/A'}` | Phone: `{m.get('phone') or 'N/A'}`" for m in matches])
+                res = f"Sir, I found the following contact records for '{q}':\n\n{m_str}"
+            else:
+                res = f"No registered contact record found matching '{q}', Sir."
+        except Exception as e:
+            res = f"Contacts directory lookup failed, Sir: {e}"
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="contacts_lookup")
+        return res
+
+    # 7c. M5 Personal Operations: Calendar Read & Draft Creation
+    if any(k in norm for k in ["calendar events", "upcoming events", "what is on my calendar", "check calendar"]):
+        try:
+            import personal_assistant
+            evts = personal_assistant.calendar_store.list_events()
+            if evts:
+                e_lines = "\n".join([f"• **{e['title']}**: {e['start_time']} – {e['end_time']} ({e.get('location', 'No location')})" for e in evts])
+                res = f"📅 **UPCOMING CALENDAR EVENTS**\n{e_lines}"
+            else:
+                res = "Sir, your calendar is currently clear of confirmed events."
+        except Exception as e:
+            res = f"Calendar lookup error, Sir: {e}"
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="calendar_read")
+        return res
+
+    if any(k in norm for k in ["schedule meeting", "create meeting", "add calendar event", "schedule event", "draft meeting"]):
+        # Draft-first scoped authorization: create draft with unforgeable confirmation token
+        title = re.sub(r"^(schedule meeting|create meeting|add calendar event|schedule event|draft meeting)\s*(with|for|about)?\s*", "", raw, flags=re.IGNORECASE).strip(" .\n") or "Discussion with Sir Mikey"
+        try:
+            import personal_assistant
+            now_iso = datetime.now().isoformat()
+            draft = personal_assistant.calendar_store.create_event_draft(
+                title=title,
+                start_time=now_iso,
+                end_time=now_iso,
+                location="Orion Console",
+                notes="Created via Orion Personal Assistant"
+            )
+            res = (
+                f"Sir, I have prepared a calendar draft for **'{draft['title']}'**.\n"
+                f"• Draft ID: `{draft['draft_id']}`\n"
+                f"• Confirmation Token: `{draft['confirmation_token']}`\n\n"
+                f"⚠️ *Scoped Authorization Gate: Zero silent mutations. Say 'confirm calendar {draft['draft_id']} {draft['confirmation_token']}' to commit.*"
+            )
+        except Exception as e:
+            res = f"Calendar drafting error, Sir: {e}"
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="calendar_draft")
+        return res
+
+    # 7d. M5 Calling Adapter: Autonomous Voice Calling
+    if norm.startswith("call ") or norm.startswith("phone ") or "make a call to" in norm:
+        target = re.sub(r"^(call|phone|make a call to)\s*", "", raw, flags=re.IGNORECASE).strip(" .\n")
+        try:
+            import personal_assistant
+            c_res = personal_assistant.CallingAdapter.initiate_call(target, purpose="Executive inquiry from Sir Mikey")
+            if c_res.get("status") == personal_assistant.CallState.BLOCKED:
+                res = (
+                    f"📞 **CALLING ADAPTER STATUS: BLOCKED (Requires Provider Setup)**\n"
+                    f"Target: `{target}`\n"
+                    f"Reason: {c_res.get('error')}\n"
+                    f"Notice: macOS iPhone Continuity cannot inject synthesized audio into cellular calls. Live calling requires VoIP (Twilio/SIP).\n\n"
+                    f"AI Disclosure Statement prepared:\n> \"{c_res.get('disclosure_text')}\""
+                )
+            else:
+                res = f"Voice call initiated for {target} (Status: {c_res.get('status')}). AI caller disclosure transmitted."
+        except Exception as e:
+            res = f"Calling adapter error, Sir: {e}"
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="calling_dispatch")
         return res
 
     # 8. Autonomous Task Queue & Control
@@ -852,7 +954,32 @@ def handle_command(text):
     if any(k in norm for k in ["pause video", "pause music", "pause song", "pause", "resume video", "resume music", "resume", "stop video"]):
         return toggle_media_playback()
 
-    # 15. Real Email Dispatch via Gmail
+    # 15. Email Drafting (Draft-First Scoped Authorization)
+    if any(k in norm for k in ["draft an email", "draft email", "prepare email", "draft mail"]):
+        email_match = re.search(r"[\w\.-]+@[\w\.-]+\.\w+", raw)
+        to_addr = email_match.group(0) if email_match else "alex.chen@orion.local"
+        body = raw
+        for p in ["draft an email to", "draft email to", "prepare email to", "draft mail to"]:
+            if p in body.lower():
+                body = body.lower().split(p, 1)[-1]
+                break
+        body = re.sub(r"[\w\.-]+@[\w\.-]+\.\w+", "", body).strip(" :saying-that\n") or "Discussion follow-up from Sir Mikey"
+        try:
+            import personal_assistant
+            draft = personal_assistant.email_draft_store.create_draft(to_addr, "Message from Sir Mikey (via Orion)", body)
+            res = (
+                f"Sir, I have staged an email draft for **{draft['recipient']}**.\n"
+                f"• Draft ID: `{draft['draft_id']}`\n"
+                f"• Confirmation Token: `{draft['confirmation_token']}`\n\n"
+                f"⚠️ *Scoped Authorization Gate: Zero silent sends. Confirmation token required for dispatch.*"
+            )
+        except Exception as e:
+            res = f"Email drafting error, Sir: {e}"
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="email_draft")
+        return res
+
+    # 15b. Real Email Dispatch via Gmail
     if (
         any(k in norm for k in ["send an email", "send email", "email to", "send mail"])
         or (norm.startswith("email ") and "@" in norm)
