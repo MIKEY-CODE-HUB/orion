@@ -1,11 +1,11 @@
 # ORION — Progress Tracker & Milestone Status
 **Repository:** https://github.com/MIKEY-CODE-HUB/orion  
-**Branch:** `feat/orion-m4-console-workbench`  
-**Last Updated:** 2026-11-13  
+**Branch:** `feat/orion-m6-engineering-organization`  
+**Last Updated:** 2026-11-14  
 
 ---
 
-## Current Status: M0 COMPLETE → M1 COMPLETE → M2 COMPLETE → M3 COMPLETE → M4 COMPLETE → M5 IMPLEMENTED & VERIFIED (PR DRAFT)
+## Current Status: M0 COMPLETE → M1 COMPLETE → M2 COMPLETE → M3 COMPLETE → M4 COMPLETE → M5 COMPLETE → M6 IMPLEMENTED & VERIFIED (PR DRAFT)
 
 ```mermaid
 gantt
@@ -19,7 +19,8 @@ gantt
     M3 Durable Multi-Agent & Antigravity    :done,    m3, 2026-11-13, 1d
     M4 Native Console & Workbench           :done,    m4, 2026-11-13, 1d
     M5 Voice, macOS Actions & Calling       :done,    m5, 2026-11-14, 1d
-    M6 Autonomous Operations & Packaging    :planned, m6, 2026-11-15, 1d
+    M6 Autonomous Engineering Organisation  :done,    m6, 2026-11-14, 1d
+    M7 Production Packaging & Hardening     :planned, m7, 2026-11-15, 1d
 ```
 
 ---
@@ -168,25 +169,37 @@ gantt
   - **P1.3 Calling Provider Semantics & TwiML**: Twilio 201 response returns `PROVIDER_ACCEPTED` with `TWILIO_CALL_SID_VERIFIED` (differentiated from ringing/completion). Enforced E.164 phone number format validation (`INVALID_DESTINATION_FORMAT`). Strictly escaped TwiML XML entities (`xml.sax.saxutils.escape(..., entities={...})`). Added `record_provider_lifecycle_event` for webhook callback tracking.
   - **P1.4 Scoped Authority Tokens & Replay Defense**: Bound `AuthorityToken` to specific `action` and `target`. Implemented `verify_scoped_authority_token` checking HMAC, expiration, action scope, target scope, and single-use replay protection using consumed nonces (`_CONSUMED_NONCES`).
 
+- [x] **Issue #13 Autonomous Engineering Organisation (Milestone M6 Complete)**:
+  - **Specialist Agent Roster (`src/engineering_org.py`)**: 8 specialist roles (Engineering Manager, Architect, Backend, Frontend, Data, QA/Security, Technical Writer, DevOps SRE) configured with explicit capability allowlists, tool boundaries, USD token cost ceilings ($0.50–$2.50), and bounded subtask recursion (`max_subtask_depth <= 2`).
+  - **Multi-Repository Project Registry (`src/engineering_org.py`)**: Persistent SQLite registry (`~/.openjarvis/.state/engineering_projects.db`) with granular permission scopes (`read`, `worktree_write`, `test_execute`, `pr_draft`). Mutations gated by cryptographically verified HMAC authority tokens (`action="ENGINEERING_WORKFLOW"`, `target=project_id`) with single-use replay protection.
+  - **Ephemeral Git Worktree Sandboxing (`src/antigravity_bridge.py`, `src/engineering_org.py`)**: Provisioning of isolated git worktrees (`/tmp/agy_worktree_...`) preventing dirty state pollution in primary repository branches. Safe automatic worktree cleanup upon completion, failure, or cancellation.
+  - **Durable Workflow DAG Engine (`src/engineering_org.py`)**: Multi-step DAG orchestration with atomic claiming, lease renewal, crash recovery (`reconcile_and_recover`), and emergency stop interlock integration. Prompt injection filter (`sanitize_prompt`) blocking adversarial overrides and credential exfiltration.
+  - **Independent QA & Security Verification Gate**: Code generation and exit code 0 are strictly decoupled from task completion. QA agent independently runs test suites in the worktree; failures immediately block PR generation, fail the workflow, and record diagnostic logs.
+  - **Structured Artifact Contracts**: Emission of SHA-256 hashed artifacts (`REQUIREMENTS_SPEC`, `ARCHITECTURAL_DESIGN`, `CODE_PATCH`, `TEST_REPORT`, `QA_VERIFICATION`, `PR_DRAFT`).
+  - **GitHub Issue & Draft PR Lifecycle**: Clean git commit generation with author attribution and automated Draft PR emission via GitHub API or local verified fallback; zero secret leakage.
+  - **Operator Console & Strategic Workbench Monitoring (`src/orion_m4_templates.py`, `src/orion_dashboard.py`)**: Live M6 engineering status card in Console, full Specialist Roster and Worktree Isolation monitoring in Workbench; strict adherence to approved dark navy / cyan / ice-blue / gold visual spec (zero orange).
+
 ---
 
 ## Test Evidence Summary
 
 | Milestone Suite | Test Suite File | Tests Run | Passed | Skipped | Failed | Status |
 |---|---|---|---|---|---|---|
-| **Milestone M5 (Personal Assistant & Telephony)** | `tests/test_m5_personal_assistant.py` | 18 | 18 | 0 | 0 | **PASS** |
+| **Milestone M6 (Autonomous Engineering Org)** | `tests/test_m6_engineering_organization.py` | 11 | 11 | 0 | 0 | **PASS** |
+| Milestone M5 (Personal Assistant & Telephony) | `tests/test_m5_personal_assistant.py` | 18 | 18 | 0 | 0 | **PASS** |
 | Milestone M4 (Issues #5, #7, #8) | `tests/test_m4_console_workbench.py` | 17 | 17 | 0 | 0 | **PASS** |
 | Milestone M1 | `tests/test_m1_vertical_slice.py` | 9 | 9 | 0 | 0 | **PASS** |
 | Milestone M2 | `tests/test_m2_memory_model_delegation.py` | 9 | 9 | 0 | 0 | **PASS** |
 | P0 Hardening & Issue #4 | `tests/test_p0_security_correctness.py` | 20 | 20 | 0 | 0 | **PASS** |
 | Milestone M3 | `tests/test_m3_durable_orchestration.py` | 8 | 8 | 0 | 0 | **PASS** |
 | Self Awareness Probes | `tests/test_self_awareness.py` | 14 | 14 | 0 | 0 | **PASS** |
-| **Full Regression Suite** | Discover 16 test suites | **146** | **145** | **1** | **0** | **PASS** |
+| System Lifecycle & Continuity | `tests/test_phase*.py` | 50 | 49 | 1 | 0 | **PASS** |
+| **Full Regression Suite** | Discover 17 test suites | **157** | **156** | **1** | **0** | **PASS** |
 
-Complete documentation recorded in `docs/ORION_M5_PERSONAL_ASSISTANT.md`.
+Complete documentation recorded in `docs/ORION_M6_ENGINEERING_ORG.md` and `docs/ORION_M5_PERSONAL_ASSISTANT.md`.
 
 ---
 
-## Next Priorities (Milestone M6 — Autonomous Operations & Production Packaging)
-1. **Architecture Review:** Submit draft M5 PR for human and GPT-6 review.
-2. **Do Not Merge / Advance to M6:** Hold merge into `main` and hold M6 execution until authorized by reviewer.
+## Next Priorities (Milestone M7 — Production Packaging & Hardening)
+1. **Architecture Review:** Submit draft M6 PR for human and GPT-6 review.
+2. **Do Not Merge / Advance to M7:** Hold merge into `main` and hold M7 execution until authorized by reviewer.

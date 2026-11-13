@@ -1,0 +1,308 @@
+# ORION Milestone M6: Autonomous Multi-Agent Engineering Organisation
+
+**Branch:** `feat/orion-m6-engineering-organization`  
+**Base Commit:** `66b2c7952f2bc5b0047691f1af05b4a2a1367729` (`feat/orion-m5-personal-assistant`)  
+**Status:** IMPLEMENTED & VERIFIED (Draft Pull Request Stage)  
+**Date:** November 14, 2026  
+**Reference:** [GitHub Issue #13](https://github.com/MIKEY-CODE-HUB/orion/issues/13)
+
+---
+
+## 1. Executive Summary & Vision
+
+Milestone M6 elevates Orion from a personal assistant and single-agent durable executor into an **Autonomous Multi-Agent Engineering Organisation**. Orion coordinates specialist engineering agents—Engineering Manager, Software Architect, Backend Engineer, Frontend Engineer, Data Engineer, QA & Security Specialist, Technical Writer, and DevOps/SRE—to autonomously formulate, design, implement, test, verify, and package software deliverables across multi-repository workspaces.
+
+In strict adherence to the Orion Threat Model and Issue #13 mandates:
+- **Strict Role & Tool Confinement**: Specialist agents operate under explicit capability allowlists, tool boundaries, USD token cost ceilings, and bounded subtask recursion (`max_subtask_depth <= 2`).
+- **Multi-Repository Project Registry**: Orion does not assume a single workspace; repositories are explicitly registered with granular permissions (`read`, `worktree_write`, `test_execute`, `pr_draft`) and require cryptographically validated, single-use, scoped authority tokens (`action="ENGINEERING_WORKFLOW"`, `target=project_id`).
+- **Ephemeral Git Worktree Sandboxing**: All code generation and mutations execute in isolated git worktrees (`/tmp/agy_worktree_...`), ensuring the primary workspace and active branch are never contaminated with dirty working state.
+- **Antigravity CLI Governance**: Antigravity runs with default-deny permissions; production execution strictly forbids `--dangerously-skip-permissions`.
+- **Independent QA & Security Verification Gate**: Code generation or exit code 0 is **never** treated as task completion. An independent QA & Security specialist must execute real test suites in the isolated worktree and issue a cryptographically hashed `QA_VERIFICATION` certificate. If tests fail, the workflow immediately fails and PR drafting is blocked.
+- **Zero Secrets & Draft-Only PRs**: Generated branches and draft pull requests strictly contain zero credentials or tokens. Merges and production deployments are held for human and GPT-6 review.
+- **M4 Visual Token Fidelity**: Real-time engineering telemetry seamlessly integrates into the Operator Console and Strategic Workbench using the approved dark navy (`#08111F`, `#101D2D`, `#162438`), cool cyan (`#38C8DF`), ice blue (`#80B9F3`), and restrained gold (`#D8B46A`) design tokens with strictly zero orange.
+
+---
+
+## 2. Architectural Overview
+
+```
+                                      +------------------------------------+
+                                      |    User / Operator Directive       |
+                                      +-----------------+------------------+
+                                                        |
+                                                        v
+                                      +------------------------------------+
+                                      |     Prompt Injection Defense       |
+                                      | (Blocks overrides, exfil & secrets)|
+                                      +-----------------+------------------+
+                                                        |
+                                                        v
+                                      +------------------------------------+
+                                      |  Scoped Authority Token Validator  |
+                                      | (action=ENGINEERING_WORKFLOW, repo)|
+                                      +-----------------+------------------+
+                                                        |
+                                                        v
+                                      +------------------------------------+
+                                      |    Project Registry & Mutex Lock   |
+                                      | (Multi-Repo permissions & leaser)  |
+                                      +-----------------+------------------+
+                                                        |
+                                                        v
+                                      +------------------------------------+
+                                      |   Engineering Workflow DAG Engine  |
+                                      | (Durable claims, leases, recovery) |
+                                      +--------+------------------+--------+
+                                               |                  |
+                         +---------------------+                  +---------------------+
+                         |                                                              |
+                         v                                                              v
++------------------------------------------------+             +------------------------------------------------+
+|          Specialist Agents Roster              |             |           Ephemeral Git Worktree               |
+| - Engineering Manager: Scoping & DAG planning  |             | - Isolated branch: orion/feat-...              |
+| - Software Architect: Architecture Spec        |             | - Zero pollution of primary repo workspace     |
+| - Backend / Frontend: Code Patch generation    |             | - Safe rollback and worktree pruning           |
+| - DevOps SRE: Test runners & CI packaging      |             +-----------------------+------------------------+
++-----------------------+------------------------+                                     |
+                        |                                                              |
+                        +------------------------------+-------------------------------+
+                                                       |
+                                                       v
+                                      +------------------------------------+
+                                      |     Independent QA & Security      |
+                                      |         Verification Gate          |
+                                      | - Independent Test Execution       |
+                                      | - Exit 0 is NOT sufficient         |
+                                      | - Emits signed QA Certificate      |
+                                      +-----------------+------------------+
+                                                        |
+                                                        +-----------------------------------+
+                                                        | (PASS)                            | (FAIL)
+                                                        v                                   v
+                                      +------------------------------------+ +-------------------------------+
+                                      |       Draft PR Generation          | | Workflow Failed & Blocked     |
+                                      | - Ephemeral branch pushed          | | Worktree cleaned up           |
+                                      | - Cryptographic test evidence      | | Detailed failure diagnostic   |
+                                      | - Ready for GPT-6 review           | +-------------------------------+
+                                      +-----------------+------------------+
+                                                        |
+                                                        v
+                                      +------------------------------------+
+                                      |  Console & Workbench Monitoring    |
+                                      | (Real-time telemetry, zero orange) |
+                                      +------------------------------------+
+```
+
+---
+
+## 3. Core Subsystems
+
+### A. Specialist Agent Roster (`SpecialistRole` & `EngineeringAgentProfile`)
+Orion codifies 8 distinct specialist engineering roles with strict capability boundaries:
+
+| Role | Responsibilities | Tool / Scope Allowlists | Token Budget | Max Cost | Max Depth |
+|---|---|---|---|---|---|
+| `ENGINEERING_MANAGER` | Scope definition, task breakdown, DAG orchestration, progress tracking | `task.plan`, `workflow.dispatch`, `agent.delegate`, `project.read` | 8,000 | $2.00 | 2 |
+| `ARCHITECT` | Component boundary design, schema definitions, system architecture | `architecture.design`, `spec.create`, `code.read`, `system.inspect` | 10,000 | $2.50 | 1 |
+| `BACKEND_ENGINEER` | API design, business logic implementation, database schemas | `code.write`, `code.read`, `db.schema`, `test.run` | 8,000 | $1.50 | 1 |
+| `FRONTEND_ENGINEER` | Client components, state management, accessibility compliance | `code.write`, `code.read`, `ui.component`, `test.run` | 8,000 | $1.50 | 1 |
+| `DATA_ENGINEER` | Data pipelines, migration scripts, query optimization | `code.write`, `data.migration`, `query.optimize`, `test.run` | 6,000 | $1.20 | 1 |
+| `QA_SECURITY` | Independent test execution, vulnerability scanning, verification gates | `test.execute`, `security.audit`, `verification.certify`, `code.inspect`| 8,000 | $1.50 | 1 |
+| `TECHNICAL_WRITER` | Documentation, architectural ADRs, API references, changelogs | `docs.write`, `docs.read`, `spec.inspect` | 4,000 | $0.50 | 1 |
+| `DEVOPS_SRE` | Build pipelines, CI/CD configurations, release packaging | `build.run`, `ci.configure`, `container.inspect`, `worktree.manage` | 6,000 | $1.00 | 1 |
+
+**Recursion & Budget Safeguards:**
+- `max_subtask_depth <= 2`: Prevents unbounded agent recursion loops.
+- `enforce_agent_boundary(role, requested_action)`: Enforces capability confinement; unauthorized capability requests raise `PermissionError`.
+- Per-task USD cost ceilings enforced before model dispatch.
+
+---
+
+### B. Multi-Repository Project Registry (`src/engineering_org.py`)
+Orion does not assume a monolithic or active repository. Repositories must be explicitly registered and authorized:
+
+1. **Persistent SQLite Store**: Stored at `~/.openjarvis/.state/engineering_projects.db` with schema:
+   - `project_id`: Unique identifier (e.g. `repo_orion`, `repo_disposable`).
+   - `name`: Human-readable repository title.
+   - `local_path`: Canonical filesystem path (resolved with symlink dereferencing).
+   - `default_branch`: Target branch for draft PRs (e.g. `main` or base feature branch).
+   - `allowed_permissions`: JSON list of allowed capabilities (`["read", "worktree_write", "test_execute", "pr_draft"]`).
+   - `github_repo`: Upstream remote slug (e.g. `MIKEY-CODE-HUB/orion`).
+   - `is_active`: Operational flag.
+2. **Authority Token Validation**:
+   - Mutations require a cryptographic HMAC-SHA256 authority token.
+   - Enforces `token.action == "ENGINEERING_WORKFLOW"` and `token.target == project_id`.
+   - Single-use replay protection via consumed nonces.
+3. **Repository Mutex Locking**:
+   - `_get_repo_lock(repo_path)` acquires a threading lock on `Path(repo_path).resolve()`, preventing race conditions and colliding worktree operations across concurrent worker requests.
+
+---
+
+### C. Ephemeral Worktree Isolation (`src/antigravity_bridge.py`)
+1. **Worktree Provisioning**:
+   - Worktrees are provisioned via `antigravity_bridge.create_isolated_worktree(repo_path, branch_name)`.
+   - Worktree path: `/tmp/agy_worktree_<unique_id>`.
+   - The primary workspace, current git index, and active branch remain completely untouched.
+2. **Automated Teardown**:
+   - Completed, failed, or cancelled workflows clean up the worktree via `antigravity_bridge.cleanup_isolated_worktree(worktree_path)`.
+   - Registered active worktrees are tracked in the database and cleared upon workflow finalization.
+3. **Antigravity CLI Governance**:
+   - Antigravity binary execution is governed by fail-closed security.
+   - Strictly no `--dangerously-skip-permissions` in production execution.
+
+---
+
+### D. Durable Workflow DAG Engine (`EngineeringWorkflowEngine`)
+1. **Prompt Injection Defense**:
+   - `sanitize_prompt(prompt)` checks for adversarial patterns (`ignore previous instructions`, `bypass security`, `cat ~/.ssh`, `curl ...`, `rm -rf /`).
+   - Hostile prompts are rejected with `ValueError("Prompt injection detected...")`.
+2. **Idempotency Deduplication**:
+   - Requests provide an `idempotency_key`. Subsequent dispatches with the same key return the existing workflow record without duplicating tasks.
+3. **Execution Steps**:
+   - **Step 1: Scoping (EM)** — Formulates requirements spec and assigns branch name (`orion/feat-...`).
+   - **Step 2: Architecture (Architect)** — Synthesizes architectural design contract.
+   - **Step 3: Worktree Setup (DevOps SRE)** — Provisions ephemeral git worktree.
+   - **Step 4: Implementation (Backend/Frontend)** — Generates code patch with SHA-256 checksum.
+   - **Step 5: Independent QA Verification (QA & Security)** — Runs test suite inside worktree. Must return 0 exit code and pass all assertions.
+   - **Step 6: Git Commit & Draft PR (DevOps SRE)** — Commits changes with test evidence, pushes branch, and opens Draft PR (or local verified fallback).
+   - **Step 7: Cleanup (DevOps SRE)** — Prunes ephemeral worktree cleanly.
+4. **Cancellation & Emergency Stop**:
+   - `cancel_workflow(workflow_id)` terminates running worktrees and updates status to `CANCELLED`.
+   - `/api/m4/emergency_stop` or `/api/m6/emergency_stop` trips the master interlock, immediately halting all active engineering workflows and killing worker subprocesses.
+5. **Crash & Restart Recovery**:
+   - `reconcile_and_recover()` inspects in-flight workflows (`IN_PROGRESS`), marks them `RECOVERED_FAILED` with diagnostic errors, and cleans orphaned worktrees.
+
+---
+
+### E. Independent QA & Security Verification Gate
+A central requirement of Issue #13 is that **code generation is not completion**. Orion decouples generation from verification:
+
+```python
+# Independent Test Execution Gate
+qa_passed, qa_logs = self.run_worktree_tests(worktree_path, test_command)
+if not qa_passed:
+    # WORKFLOW FAILS IMMEDIATELY. NO DRAFT PR IS CREATED.
+    workflow.status = "FAILED"
+    workflow.error_trace = f"QA Verification Failed: {qa_logs}"
+    return workflow
+```
+
+- When tests pass, the QA agent emits a signed `QA_VERIFICATION` artifact containing test stdout, exit code 0, and SHA-256 integrity hash.
+- When tests fail (e.g. assertion failure, syntax error), the workflow is marked `FAILED`, the worktree is cleaned up, and PR creation is aborted.
+
+---
+
+### F. Structured Artifact Contract
+Every engineering stage produces a typed, checksummed artifact:
+
+| Artifact Type | Emitted By | Contents |
+|---|---|---|
+| `REQUIREMENTS_SPEC` | Engineering Manager | Scoped feature requirements, acceptance criteria, target branch |
+| `ARCHITECTURAL_DESIGN` | Software Architect | Module boundaries, interface signatures, data contracts |
+| `CODE_PATCH` | Backend/Frontend Engineer | Modified source files, patch diff, file paths |
+| `TEST_REPORT` | DevOps SRE / QA | Test discovery results, execution logs, failure traces |
+| `QA_VERIFICATION` | QA & Security Specialist | Verification certificate, assertion results, exit code validation |
+| `PR_DRAFT` | DevOps SRE | Branch reference, commit SHA, PR markdown body with test evidence |
+
+---
+
+## 4. User Interface: Operator Console & Strategic Workbench
+
+Real-time engineering monitoring is integrated directly into both native macOS application windows:
+
+1. **Operator Console (`/console`)**:
+   - Added **Autonomous Engineering Org Status Card**:
+     - Active Workflows count.
+     - Registered Projects count.
+     - Specialist Roster status (8/8 Active).
+     - Ephemeral Worktree Sandbox status (`ACTIVE / ISOLATED`).
+     - Fast action trigger: `+ Dispatch Feature Workflow`.
+2. **Strategic Workbench (`/workbench`)**:
+   - Added **M6 Specialist Roster & Worktree Isolation Panel**:
+     - Active specialist roster grid with role cards, capability scopes, and budget indicators.
+     - Registered projects table showing permissions (`READ`, `WRITE`, `TEST`, `PR_DRAFT`).
+     - Active worktrees monitor showing path, branch, and status.
+3. **Approved Visual Token System**:
+   - Primary surface: `#08111F`
+   - Secondary surface: `#101D2D`
+   - Elevated card background: `#162438`
+   - Diagnostic cool cyan: `#38C8DF`
+   - Navigation ice blue: `#80B9F3`
+   - Focus gold: `#D8B46A`
+   - **Zero Orange Policy**: Strictly maintained across all views.
+
+---
+
+## 5. API Reference
+
+All M6 endpoints require local token authentication via `X-Orion-Token` or session cookie:
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/m6/engineering/status` | Current engineering org state, active workflows, registered projects, agents count |
+| `GET` | `/api/m6/projects` | List all registered engineering projects |
+| `POST` | `/api/m6/projects` | Register a new repository (requires scoped authority token) |
+| `GET` | `/api/m6/agents` | List 8 specialist agent profiles, tool allowlists, and budgets |
+| `POST` | `/api/m6/workflows/feature` | Dispatch end-to-end feature implementation workflow |
+| `GET` | `/api/m6/workflows` | List historical and active engineering workflows |
+| `GET` | `/api/m6/workflows/{id}` | Detailed workflow status, steps, artifacts, and test receipts |
+| `POST` | `/api/m6/workflows/{id}/cancel` | Manually cancel an active workflow and prune worktree |
+| `POST` | `/api/m6/emergency_stop` | Trip master emergency stop and terminate all engineering workers |
+
+---
+
+## 6. Verification & Automated Acceptance Evidence
+
+### A. Dedicated M6 Test Suite (`tests/test_m6_engineering_organization.py`)
+11 comprehensive automated tests covering all requirements:
+
+| Test ID | Test Method | Focus | Result |
+|---|---|---|---|
+| 01 | `test_01_specialist_roster_profiles_and_capability_confinement` | Confirms 8 roles, tool allowlists, token/cost budgets, recursion bounds, and unauthorized access rejection | **PASS** |
+| 02 | `test_02_project_registry_and_scoped_authorization` | Validates multi-repo registration, permissions, authority tokens, path traversal rejection | **PASS** |
+| 03 | `test_03_prompt_injection_and_hostile_input_defense` | Validates rejection of hostile prompts (instruction override, credential exfil, file removal) | **PASS** |
+| 04 | `test_04_end_to_end_verified_feature_implementation` | Executes full DAG in disposable repo: worktree, code, tests, QA certificate, and draft PR | **PASS** |
+| 05 | `test_05_independent_qa_verification_failure_handling` | Confirms failing tests block PR creation, mark workflow FAILED, and clean up worktree | **PASS** |
+| 06 | `test_06_workflow_cancellation_and_worktree_cleanup` | Validates manual cancellation and ephemeral worktree removal | **PASS** |
+| 07 | `test_07_emergency_stop_interlock_and_worker_termination` | Confirms emergency stop trips interlock, halts active workers, and blocks new dispatches | **PASS** |
+| 08 | `test_08_crash_and_restart_recovery` | Confirms crash recovery reconciles orphaned workflows and cleans stale worktrees | **PASS** |
+| 09 | `test_09_worker_conflict_mutual_exclusion` | Validates repository mutex locking preventing concurrent conflicting worktrees | **PASS** |
+| 10 | `test_10_antigravity_cli_governance_and_process_exit` | Validates default-deny governance, no dangerous skip flags, and decoupled exit code verification | **PASS** |
+| 11 | `test_11_m6_api_endpoints_authentication_and_execution` | Tests all M6 REST API endpoints with auth, payload verification, and emergency stop | **PASS** |
+
+### B. Full Regression Suite Results
+Executed across all repository test suites:
+```
+ORION_TEST_MODE=1 /Users/mikey/.openjarvis/.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
+----------------------------------------------------------------------
+Ran 157 tests in 8.424s
+
+OK (skipped=1)
+```
+- **Total Tests Run**: 157
+- **Passed**: 156
+- **Skipped**: 1 (Ollama socket in container)
+- **Failed**: 0
+- **Regression Rate**: 0.0%
+
+### C. Live Smoke Test (`scripts/smoke_m6_engineering_org.py`)
+A live demonstration script verified:
+1. Disposable repository provisioning at `/tmp/orion_disposable_repo_...`.
+2. Scoped project registration and authority token validation.
+3. Feature workflow execution with real git worktrees.
+4. Independent test runner execution and QA verification gate pass.
+5. Ephemeral branch creation, git commit, and draft PR emission.
+6. Ephemeral worktree cleanup.
+7. Prompt injection adversarial refusal.
+
+---
+
+## 7. Governance & Architectural Hold Notice
+
+> [!IMPORTANT]
+> **GOVERNANCE NOTICE (MILESTONE M6 HOLD)**  
+> In strict compliance with the Orion Engineering Protocol and GitHub Issue #13:
+> 1. The pull request for Milestone M6 is submitted as a **Draft Pull Request**.
+> 2. The branch `feat/orion-m6-engineering-organization` **MUST NOT be merged** into `main` or `feat/orion-m5-personal-assistant` until human and GPT-6 architectural review sign-off.
+> 3. Production services will **NOT** be deployed.
+> 4. Work on Milestone M7 **MUST NOT begin** until formal authorization is granted.

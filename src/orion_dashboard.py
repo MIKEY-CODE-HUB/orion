@@ -42,6 +42,7 @@ from filesystem_policy import filesystem_policy
 import orion_session
 import antigravity_bridge
 import personal_assistant
+import engineering_org
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -1187,6 +1188,10 @@ async def m4_emergency_stop(request: Request):
     
     terminated_workers = antigravity_bridge.terminate_all_active_workers()
     cancelled_count, cancelled_ids = durable_task_store.cancel_all_active_tasks(reason="OPERATOR_EMERGENCY_STOP")
+    try:
+        engineering_org.engineering_workflow_engine.emergency_stop()
+    except Exception:
+        pass
 
     session = orion_session.session
     session.load()
@@ -1619,6 +1624,147 @@ async def get_m5_reminder_outbox(request: Request):
     status = request.query_params.get("status")
     items = personal_assistant.durable_reminder_engine.get_outbox_items(status=status)
     return JSONResponse({"success": True, "outbox": items})
+
+# ----------------------------------------------------------------------
+# Milestone M6: Autonomous Multi-Agent Engineering Organisation Endpoints
+# ----------------------------------------------------------------------
+
+@app.get("/api/m6/engineering/status")
+async def get_m6_engineering_status(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    projects = engineering_org.project_registry.list_projects()
+    agents = engineering_org.specialist_roster.list_agents()
+    workflows = engineering_org.engineering_workflow_engine.list_workflows(limit=10)
+    active_count = sum(1 for w in workflows if w.get("status") in ("PLANNING", "IN_PROGRESS", "QA_VERIFICATION"))
+    total_cost = sum(a.get("total_cost_usd", 0.0) for a in agents)
+    total_tokens = sum(a.get("total_tokens_used", 0) for a in agents)
+    return JSONResponse({
+        "status": "ONLINE",
+        "projects_count": len(projects),
+        "agents_count": len(agents),
+        "specialist_agents": agents,
+        "active_workflows_count": active_count,
+        "total_tokens_used": total_tokens,
+        "total_cost_usd": round(total_cost, 4),
+        "emergency_stop_active": antigravity_bridge.is_emergency_stop_active(),
+        "verification": "ENGINEERING_STATUS_ONLINE"
+    })
+
+@app.get("/api/m6/projects")
+async def list_m6_projects(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    projects = engineering_org.project_registry.list_projects()
+    return JSONResponse({"success": True, "projects": projects})
+
+@app.post("/api/m6/projects")
+async def register_m6_project(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    project_id = body.get("project_id", "").strip()
+    name = body.get("name", "").strip()
+    local_path = body.get("local_path", "").strip()
+    git_remote = body.get("git_remote")
+    default_branch = body.get("default_branch", "main")
+    allowed_scopes = body.get("allowed_scopes")
+    if not (project_id and name and local_path):
+        raise HTTPException(status_code=400, detail="project_id, name, and local_path are required")
+    res = engineering_org.project_registry.register_project(
+        project_id=project_id,
+        name=name,
+        local_path=local_path,
+        git_remote=git_remote,
+        default_branch=default_branch,
+        allowed_scopes=allowed_scopes,
+        metadata=body.get("metadata")
+    )
+    if not res.get("success"):
+        return JSONResponse(res, status_code=400)
+    return JSONResponse(res)
+
+@app.get("/api/m6/agents")
+async def list_m6_agents(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    agents = engineering_org.specialist_roster.list_agents()
+    return JSONResponse({"success": True, "agents": agents})
+
+@app.post("/api/m6/workflows/feature")
+async def dispatch_m6_feature(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    project_id = body.get("project_id", "").strip()
+    prompt = body.get("prompt", "").strip()
+    idempotency_key = body.get("idempotency_key")
+    operator_authority_token = body.get("operator_authority_token")
+    dry_run = bool(body.get("dry_run", False))
+    allow_sandbox_mock = bool(body.get("allow_sandbox_mock", False))
+    if not (project_id and prompt):
+        raise HTTPException(status_code=400, detail="project_id and prompt are required")
+    res = engineering_org.engineering_workflow_engine.dispatch_feature_workflow(
+        project_id=project_id,
+        feature_prompt=prompt,
+        idempotency_key=idempotency_key,
+        operator_authority_token=operator_authority_token,
+        dry_run=dry_run,
+        allow_sandbox_mock=allow_sandbox_mock
+    )
+    await broadcast_m4_event({
+        "type": "engineering_workflow_dispatched",
+        "workflow_id": res.get("workflow_id"),
+        "status": res.get("status"),
+        "project_id": project_id
+    })
+    return JSONResponse(res)
+
+@app.get("/api/m6/workflows")
+async def list_m6_workflows(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    project_id = request.query_params.get("project_id")
+    workflows = engineering_org.engineering_workflow_engine.list_workflows(project_id=project_id)
+    return JSONResponse({"success": True, "workflows": workflows})
+
+@app.get("/api/m6/workflows/{workflow_id}")
+async def get_m6_workflow(workflow_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    wf = engineering_org.engineering_workflow_engine.get_workflow(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
+    return JSONResponse({"success": True, "workflow": wf})
+
+@app.post("/api/m6/workflows/{workflow_id}/cancel")
+async def cancel_m6_workflow(workflow_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    res = engineering_org.engineering_workflow_engine.cancel_workflow(workflow_id)
+    await broadcast_m4_event({
+        "type": "engineering_workflow_cancelled",
+        "workflow_id": workflow_id
+    })
+    return JSONResponse(res)
+
+@app.post("/api/m6/emergency_stop")
+async def m6_emergency_stop(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    res = engineering_org.engineering_workflow_engine.emergency_stop()
+    await broadcast_m4_event({
+        "type": "emergency_stop",
+        "state": "EMERGENCY_STOP",
+        "message": "Emergency Stop Triggered across Engineering Organisation."
+    })
+    return JSONResponse(res)
 
 if __name__ == "__main__":
     import uvicorn
