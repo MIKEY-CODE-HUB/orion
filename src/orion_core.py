@@ -638,6 +638,18 @@ def conversational_intelligence(text):
 
     # 2. Fast Ollama inference with tight 1.5s timeout & VRAM keep-alive
     try:
+        lang_name_map = {
+            language_intelligence.LanguageCode.HINGLISH: "Natural Hinglish (Hindi + English code-switching). Mix Hindi and English words naturally as commonly spoken in urban India.",
+            language_intelligence.LanguageCode.ENGLISH: "English",
+            language_intelligence.LanguageCode.HINDI_DEVANAGARI: "Hindi written strictly in Devanagari script (हिन्दी)",
+            language_intelligence.LanguageCode.SPANISH: "Spanish (Español)",
+            language_intelligence.LanguageCode.FRENCH: "French (Français)",
+            language_intelligence.LanguageCode.GERMAN: "German (Deutsch)",
+            language_intelligence.LanguageCode.JAPANESE: "Japanese (日本語)",
+            language_intelligence.LanguageCode.TAMIL: "Tamil (தமிழ்)"
+        }
+        target_lang_desc = lang_name_map.get(target_lang, target_lang.capitalize())
+
         messages = [
             {
                 "role": "system",
@@ -646,7 +658,9 @@ def conversational_intelligence(text):
                     f"Owner Profile: {user_ctx}\n"
                     f"Current time: {now_str}. Active workspace: {active_proj}.\n"
                     f"Personality: Calm, professional, observant, witty like JARVIS. No robotic pleasantries.\n"
-                    f"Language: {'Hinglish' if lang == 'hinglish' else 'English'}.\n"
+                    f"MANDATORY RESPONSE LANGUAGE: You MUST generate your response strictly and fluently in {target_lang_desc}.\n"
+                    f"Do NOT respond in English unless English is the requested language.\n"
+                    f"Formatting Rules: Preserve all technical identifiers, code, URLs, dates, numbers, and facts exactly.\n"
                     f"Constraint: Respond directly in 1-2 concise, natural sentences."
                 )
             }
@@ -681,6 +695,19 @@ def conversational_intelligence(text):
 # --- Local Brain with One-Go Execution ---
 def ask_orion(query_text, model="qwen2.5:1.5b"):
     try:
+        target_lang = language_intelligence.language_policy.resolve_response_language(query_text)
+        lang_name_map = {
+            language_intelligence.LanguageCode.HINGLISH: "Natural Hinglish (Hindi + English code-switching). Mix Hindi and English words naturally.",
+            language_intelligence.LanguageCode.ENGLISH: "English",
+            language_intelligence.LanguageCode.HINDI_DEVANAGARI: "Hindi written strictly in Devanagari script (हिन्दी)",
+            language_intelligence.LanguageCode.SPANISH: "Spanish (Español)",
+            language_intelligence.LanguageCode.FRENCH: "French (Français)",
+            language_intelligence.LanguageCode.GERMAN: "German (Deutsch)",
+            language_intelligence.LanguageCode.JAPANESE: "Japanese (日本語)",
+            language_intelligence.LanguageCode.TAMIL: "Tamil (தமிழ்)"
+        }
+        target_lang_desc = lang_name_map.get(target_lang, target_lang.capitalize())
+
         if HAS_OPENJARVIS and load_config and SystemPromptBuilder and SimpleAgent:
             cfg = load_config()
             now_str = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
@@ -688,6 +715,8 @@ def ask_orion(query_text, model="qwen2.5:1.5b"):
                 f"You are Orion, loyal personal AI assistant to SIR (Mikey).\n"
                 f"Current local time: {now_str}.\n"
                 f"System: Apple M4 MacBook Pro.\n"
+                f"MANDATORY RESPONSE LANGUAGE: You MUST respond strictly and fluently in {target_lang_desc}.\n"
+                f"Formatting Rules: Preserve all technical identifiers, code, URLs, dates, numbers, and facts exactly.\n"
                 f"CRITICAL DIRECTIVE: You are an autonomous executive assistant. When Sir gives an order, execute or answer it directly and decisively in ONE GO. NEVER ask Sir for confirmation, never ask 'Shall I proceed?', and never reply with repetitive questions. Sir expects immediate results.\n"
                 f"Tone: Calm, polite, composed like Iron Man's Jarvis. Short answers only. Always address the user as Sir."
             )
@@ -705,7 +734,10 @@ def ask_orion(query_text, model="qwen2.5:1.5b"):
         # Fallback to Orion native model adapter
         import model_adapter
         req = model_adapter.ModelRequest(
-            messages=[model_adapter.ModelMessage(role="user", content=query_text)],
+            messages=[
+                model_adapter.ModelMessage(role="system", content=f"MANDATORY RESPONSE LANGUAGE: You MUST respond strictly and fluently in {target_lang_desc}."),
+                model_adapter.ModelMessage(role="user", content=query_text)
+            ],
             model_name=model,
             allow_mock=True,
         )

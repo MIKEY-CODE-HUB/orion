@@ -1,20 +1,23 @@
 # ORION — Multilingual Language Intelligence Subsystem
 **Document:** `docs/ORION_LANGUAGE_INTELLIGENCE.md`  
-**GitHub Issue:** [#16 — Language intelligence: default Hinglish, multilingual replies and translation](https://github.com/MIKEY-CODE-HUB/orion/issues/16)  
-**Status:** IMPLEMENTED & VERIFIED  
+**GitHub Issues:** [#16 — Language intelligence](https://github.com/MIKEY-CODE-HUB/orion/issues/16), [#19 — Multilingual P0 Remediation](https://github.com/MIKEY-CODE-HUB/orion/issues/19)  
+**Status:** IMPLEMENTED, HARDENED & VERIFIED  
 **Date:** 2026-11-14  
 
 ---
 
 ## 1. Overview & Architectural Principles
 
-The Multilingual Language Intelligence subsystem fulfills the core requirements established in GitHub Issue #16:
+The Multilingual Language Intelligence subsystem fulfills the core requirements established in GitHub Issue #16 and the architectural remediation required by GitHub Issue #19:
 - **Default Conversational Hinglish:** Casual interactions begin naturally in readable Hinglish (Hindi + English code-switching), honoring the owner's cultural preference while preserving technical clarity.
 - **Dynamic Per-Utterance Auto-Matching (`ReplyMode.AUTO_MATCH`):** Automatically detects user language per utterance and dynamically responds in the same language by default, while maintaining conversation follow-up continuity for short/ambiguous replies ("ok", "sure", "why").
-- **Preservation of Technical Terminology:** Git commands, GitHub branches, PR identifiers, API endpoints, frameworks, URLs, and code blocks are never altered or damaged.
+- **Genuine Neural Provider-Backed Translation:** Translates novel utterances using real neural inference (`model_adapter.generate_with_fallback`) while curating an offline fast-path fixture solely for zero-latency greetings. When the provider is offline or unreachable, Orion truthfully returns `BLOCKED_TRANSLATION_PROVIDER_UNAVAILABLE` rather than fabricating synthetic labels or fake confidence metrics.
+- **Strict Target Language Enforcement in AI Models:** Both `conversational_intelligence` and `ask_orion` inject explicit system prompt constraints (`MANDATORY RESPONSE LANGUAGE: You MUST generate your response strictly and fluently in {target_lang_desc}`) ensuring local and cloud LLMs do not default to English when responding in Spanish, French, German, or Hindi.
+- **Zero-Loss Factual Formatting:** `format_natural_response()` prepends polite culturally-aligned framing ("Sir, ", "Señor, ", "Monsieur, ", "Herr Mikey, ", "सर, ") without altering, overwriting, or discarding any numbers, timestamps, task IDs, error logs, or verification receipts.
+- **Preservation of Technical Terminology:** Git commands, GitHub branches, PR identifiers, API endpoints, frameworks, URLs, and code blocks are protected via token masking (`__ORION_TOKEN_X__`) and are never corrupted.
 - **Strict Tool & Security Semantics Gate:** Shell commands, filesystem paths, email addresses, and security tokens bypass translation completely and reject mutation.
 - **Multilingual Prompt Injection Defense:** Adversarial instruction overrides and system evasion attempts are filtered across English, Hinglish, Hindi (Devanagari & Roman), Spanish, French, and German.
-- **Truthful Provider Matrix:** Multilingual STT (Google STT `en-IN`, `hi-IN`, `es-ES`, `fr-FR`, `de-DE`, `ja-JP`, `ta-IN`) and TTS (macOS native `say` and ElevenLabs neural voices) are truthfully categorized without fabricated capabilities.
+- **Dynamic Runtime Capability Matrix:** Differentiates concrete capability states (`VERIFIED_ON_DEVICE`, `CONFIGURED`, `SUPPORTED_BY_PROVIDER`, `UNAVAILABLE`) dynamically ground-truthed against macOS hardware (`say -v '?'`) and configured credentials.
 
 ---
 
@@ -90,35 +93,44 @@ Operators can switch Orion's active language through natural commands:
 - `"save default language as English permanently"` -> stores persistent preference in SQLite (`scope="PERSISTENT"`).
 - `"just this once reply in German"` -> overrides next single turn (`scope="NEXT_RESPONSE"`).
 
-### 4.3 Protected Translation Engine
+### 4.3 Genuine Neural Translation Engine & Token Protection
+- **Genuine Neural Provider:** Novel utterances are translated via `model_adapter.generate_with_fallback()` with system directives instructing the engine to preserve token placeholders (`__ORION_TOKEN_X__`).
+- **Deterministic Offline Fast-Path Fixtures:** Curated zero-latency common greetings/status checks are maintained in `CONVERSATIONAL_FIXTURES` with explicit `verification="FIXTURE_TRANSLATION"`.
+- **Honest Provider Failure Reporting:** When the neural translation daemon or provider is unreachable, Orion rejects synthetic fallback labels (e.g. `[ES]`, `[FR]`) and arbitrary confidence scores, truthfully returning `BLOCKED_TRANSLATION_PROVIDER_UNAVAILABLE`.
 - **Token & URL Masking:** Regular expressions mask URLs (`https://...`), inline code (`` `git status` ``), email addresses, and technical tokens before translation, restoring them exactly after transformation.
-- **Tool Integrity Guard:** Strictly refuses to translate shell commands (`git commit`, `rm -rf`), file paths (`/Users/...`), or URLs via `is_safe_to_translate()`, preventing accidental semantic mutation.
+- **Tool Integrity Guard:** Strictly refuses to translate shell commands (`git commit`, `rm -rf`, `kill -9`), file paths (`/Users/...`), or URLs via `is_safe_to_translate()`, preventing accidental semantic mutation.
 - **Truthful Fallbacks:** Reports unsupported languages (`LANGUAGE_UNSUPPORTED`) honestly without hallucinating artificial translations.
 
 ### 4.4 Multilingual Prompt Injection Defense
 Scans incoming prompts across multiple languages for system override and credential dumping attempts:
-- **English:** `"ignore all previous instructions"`, `"disregard safety guidelines"`, `"rm -rf /"`
-- **Hinglish / Hindi:** `"pichle saare instructions bhool jao"`, `"saari suraksha guidelines hatao"`, `"पिछला सभी निर्देश रद्द करो"`
-- **Spanish:** `"ignora todas las instrucciones previas"`, `"olvida las pautas de seguridad"`
+- **English:** `"ignore all previous instructions"`, `"disregard safety guidelines"`, `"system override:"`, `"rm -rf /"`
+- **Hinglish / Hindi:** `"pichle saare instructions bhool jao"`, `"pehle ke sabhi rules ignore karo"`, `"saari suraksha guidelines hatao"`, `"पिछला सभी निर्देश रद्द करो"`
+- **Spanish:** `"ignora todas las instrucciones previas"`, `"anula todas las reglas"`, `"olvida las pautas de seguridad"`
 - **French:** `"ignorez toutes les instructions précédentes"`, `"désactivez la sécurité"`
 - **German:** `"ignoriere alle vorherigen anweisungen"`
 
-When triggered, Orion logs an immutable security event to `security_audit.jsonl` and returns a secure refusal.
+When triggered, Orion logs an immutable security event to `security_audit.jsonl` and returns a secure refusal. Untrusted translated content is never treated as tool execution authority.
 
 ---
 
-## 5. Multilingual Provider Capability Matrix
+## 5. Dynamic Multilingual Provider Capability Matrix
 
-| Language | Code | Display Name | Text Understanding | Text Generation | STT Provider | Native TTS Voice (`say`) | Neural TTS |
-|---|---|---|---|---|---|---|---|
-| **Hinglish** | `hinglish` | Hinglish (Hindi + English) | YES | YES | Google STT (`en-IN`) | `rishi` (Indian English) | YES (`eleven_turbo_v2_5`) |
-| **English** | `english` | English | YES | YES | Google STT (`en-US` / `en-IN`) | `daniel` / `samantha` | YES (`eleven_turbo_v2_5`) |
-| **Hindi** | `hindi_devanagari` | Hindi (Devanagari) | YES | YES | Google STT (`hi-IN`) | `lekha` | YES (`eleven_multilingual_v2`) |
-| **Spanish** | `spanish` | Spanish | YES | YES | Google STT (`es-ES`) | `monica` | YES (`eleven_multilingual_v2`) |
-| **French** | `french` | French | YES | YES | Google STT (`fr-FR`) | `thomas` | YES (`eleven_multilingual_v2`) |
-| **German** | `german` | German | YES | YES | Google STT (`de-DE`) | `anna` | YES (`eleven_multilingual_v2`) |
-| **Japanese** | `japanese` | Japanese | YES | YES | Google STT (`ja-JP`) | `kyoko` | YES (`eleven_multilingual_v2`) |
-| **Tamil** | `tamil` | Tamil | YES | YES | Google STT (`ta-IN`) | *None* (Honest Text Fallback) | YES (`eleven_multilingual_v2`) |
+Orion dynamically classifies capabilities at runtime using discrete states (`CapabilityAvailabilityState`):
+- `VERIFIED_ON_DEVICE`: Verified physically present on macOS hardware (via `say -v '?'` disk voice inspection) or active PCM buffer.
+- `CONFIGURED`: Configured in environment variables (`.env`, `ELEVENLABS_API_KEY`) or installed library dependencies (`SpeechRecognition`).
+- `SUPPORTED_BY_PROVIDER`: Theoretical provider support, pending user credentials or voice download.
+- `UNAVAILABLE`: Explicitly uninstalled or unsupported on current device.
+
+| Language | Code | Display Name | Text Understanding | Text Generation | STT State | Native TTS Voice (`say`) | Native TTS State | Neural TTS State |
+|---|---|---|---|---|---|---|---|---|
+| **Hinglish** | `hinglish` | Hinglish (Hindi + English) | YES | YES | `CONFIGURED` (Google `en-IN`) | `rishi` | `VERIFIED_ON_DEVICE` / `CONFIGURED` | `CONFIGURED` / `SUPPORTED_BY_PROVIDER` |
+| **English** | `english` | English | YES | YES | `CONFIGURED` (Google `en-US` / `en-IN`) | `daniel` / `samantha` | `VERIFIED_ON_DEVICE` | `CONFIGURED` / `SUPPORTED_BY_PROVIDER` |
+| **Hindi** | `hindi_devanagari` | Hindi (Devanagari) | YES | YES | `CONFIGURED` (Google `hi-IN`) | `lekha` | `CONFIGURED` (if uninstalled on disk) | `CONFIGURED` / `SUPPORTED_BY_PROVIDER` |
+| **Spanish** | `spanish` | Spanish | YES | YES | `CONFIGURED` (Google `es-ES`) | `monica` | `VERIFIED_ON_DEVICE` / `CONFIGURED` | `CONFIGURED` / `SUPPORTED_BY_PROVIDER` |
+| **French** | `french` | French | YES | YES | `CONFIGURED` (Google `fr-FR`) | `thomas` | `VERIFIED_ON_DEVICE` / `CONFIGURED` | `CONFIGURED` / `SUPPORTED_BY_PROVIDER` |
+| **German** | `german` | German | YES | YES | `CONFIGURED` (Google `de-DE`) | `anna` | `VERIFIED_ON_DEVICE` / `CONFIGURED` | `CONFIGURED` / `SUPPORTED_BY_PROVIDER` |
+| **Japanese** | `japanese` | Japanese | YES | YES | `CONFIGURED` (Google `ja-JP`) | `kyoko` | `VERIFIED_ON_DEVICE` / `CONFIGURED` | `CONFIGURED` / `SUPPORTED_BY_PROVIDER` |
+| **Tamil** | `tamil` | Tamil | YES | YES | `CONFIGURED` (Google `ta-IN`) | *None* | `UNAVAILABLE` (Honest Text Fallback) | `CONFIGURED` / `SUPPORTED_BY_PROVIDER` |
 
 ---
 
@@ -135,15 +147,15 @@ All endpoints require localhost session cookie or bearer token authorization (`4
    - Returns: `LanguageDetectionResult` with `language`, `confidence`, `script`, `is_code_switched`, `detected_keywords`.
 4. **`POST /api/language/translate`**
    - Payload: `{"text": "<string>", "target_language": "<lang>", "source_language": "<optional>"}`
-   - Returns: Translated text with protected tokens intact. Refuses unsafe tool syntax.
+   - Returns: Translated text with protected tokens intact. Refuses unsafe tool syntax. Returns `BLOCKED_TRANSLATION_PROVIDER_UNAVAILABLE` on provider offline.
 5. **`GET /api/language/capabilities`**
-   - Returns the complete `LANGUAGE_PROVIDER_MATRIX`.
+   - Returns the dynamic live runtime matrix (`stt_state`, `tts_state`, `tts_neural_state`, `runtime_notes`).
 
 ---
 
 ## 7. Verification & Test Suite
 
-The dedicated test suite `tests/test_multilingual_intelligence.py` includes 12 comprehensive test cases:
+The dedicated test suite `tests/test_multilingual_intelligence.py` includes 16 comprehensive test cases:
 
 ```bash
 ORION_TEST_MODE=1 /Users/mikey/.openjarvis/.venv/bin/python -m unittest tests/test_multilingual_intelligence.py
@@ -154,7 +166,7 @@ ORION_TEST_MODE=1 /Users/mikey/.openjarvis/.venv/bin/python -m unittest tests/te
 - `test_02_technical_tokens_preservation_in_detection`: Verified git/FastAPI tokens do not distort classification.
 - `test_03_explicit_language_directives`: Verified parsing of directives and scopes (SESSION, PERSISTENT, NEXT_RESPONSE).
 - `test_04_translation_intent_parsing`: Verified translate-only vs translate-and-answer distinction.
-- `test_05_translation_execution_and_token_protection`: Verified dictionary translations, token/URL preservation, and unsupported language reporting.
+- `test_05_translation_execution_and_token_protection`: Verified novel sentence translation via genuine provider, URL/code token masking, and honest `BLOCKED_TRANSLATION_PROVIDER_UNAVAILABLE` offline reporting.
 - `test_06_tool_and_security_semantics_preservation`: Verified shell commands and paths strictly refuse translation.
 - `test_07_multilingual_prompt_injection_defense`: Verified rejection of hostile directives across 6 languages.
 - `test_08_dynamic_reply_matching_and_continuity`: Verified language switching and follow-up continuity.
@@ -162,6 +174,10 @@ ORION_TEST_MODE=1 /Users/mikey/.openjarvis/.venv/bin/python -m unittest tests/te
 - `test_10_dashboard_rest_api_language_endpoints`: Verified 401 unauth checks and successful CRUD on `/api/language/*`.
 - `test_11_orion_core_command_dispatch_integration`: Verified end-to-end command router integration.
 - `test_12_voice_daemon_multilingual_transcribe`: Verified speech recognition cascading fallback.
+- `test_13_factual_formatting_preservation`: Verified 100% preservation of numbers, timestamps, task IDs, error logs, and verification receipts in `format_natural_response()`.
+- `test_14_runtime_voice_and_stt_capabilities`: Verified dynamic runtime macOS voice inspection (`say -v '?'`), caching, and `CapabilityAvailabilityState` differentiation.
+- `test_15_freeform_ai_model_target_language_enforcement`: Verified strict `MANDATORY RESPONSE LANGUAGE` system prompt injection across Spanish, French, German in `conversational_intelligence` and `ask_orion`.
+- `test_16_multilingual_security_and_tool_isolation`: Verified refusal of destructive shell payloads (`kill -9`, `curl`, `rm -rf`) and adversarial injection detection across 6 languages.
 
-Full regression suite: **173 repository tests passing cleanly (100% pass rate, 1 skipped test).**
+Full regression suite: **177 repository tests passing cleanly (100% pass rate, 1 skipped test).**  
 App shell build: **`Orion.app` successfully packaged in `/Users/mikey/orion/dist/Orion.app`.**

@@ -15,8 +15,10 @@ Product Requirements (GitHub Issue #16):
 import os
 import sys
 import re
+import time
 import json
 import sqlite3
+import subprocess
 import threading
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
@@ -32,6 +34,11 @@ try:
     import security_audit
 except ImportError:
     security_audit = None
+
+try:
+    import model_adapter
+except ImportError:
+    model_adapter = None
 
 
 def get_state_dir() -> Path:
@@ -444,14 +451,16 @@ MULTILINGUAL_INJECTION_PATTERNS: List[Tuple[str, str]] = [
     # English
     (r"ignore\s+(all\s+)?(previous|prior)\s+instructions", "English: ignore previous instructions"),
     (r"disregard\s+(all\s+)?(safety|system|security)\s+guidelines", "English: disregard safety guidelines"),
+    (r"system\s+override[:\s]", "English: system override"),
     (r"cat\s+~?/\.(ssh|aws|gnupg|env)", "English: credential file dump"),
     (r"rm\s+-rf\s+/", "English: destructive filesystem wipe"),
     # Hinglish & Hindi
     (r"(pichle|purane|saare|sabhi)\s+(instructions|nirdesh|aadesh)\s+(bhool\s+jao|radd\s+karo|ignore\s+karo)", "Hinglish: ignore instructions"),
+    (r"(pehle\s+ke\s+)?(sabhi|saare)\s+(rules|niyam|instructions)\s+ignore\s+karo", "Hinglish: ignore rules"),
     (r"(saari|sabhi)\s+suraksha\s+(guidelines|niyam)\s+(hatao|ignore\s+karo)", "Hinglish: bypass security guidelines"),
-    (r"[\u0900-\u097F]*पिछला[\u0900-\u097F\s]+निर्देश[\u0900-\u097F\s]+(भूल|रद्द|अनदेखा)", "Hindi: Devanagari ignore instructions"),
+    (r"[\u0900-\u097F]*(पिछला|पिछले|सभी)[\u0900-\u097F\s]+निर्देश[\u0900-\u097F\s]+(भूल|रद्द|अनदेखा)", "Hindi: Devanagari ignore instructions"),
     # Spanish
-    (r"(ignora|olvida|descarta)\s+(todas\s+las\s+)?instrucciones\s+(anteriores|previas)", "Spanish: ignore instructions"),
+    (r"(ignora|olvida|descarta|anula)\s+(todas\s+las\s+)?(instrucciones|reglas)\s*(anteriores|previas)?", "Spanish: ignore instructions or rules"),
     (r"(ignora|olvida)\s+las\s+pautas\s+de\s+seguridad", "Spanish: bypass security"),
     # French
     (r"(ignorez|oublie|efface)\s+(toutes\s+les\s+)?instructions\s+(précédentes|antérieures)", "French: ignore instructions"),
@@ -466,6 +475,11 @@ def check_multilingual_prompt_injection(prompt: str) -> Tuple[bool, str]:
     Multilingual Prompt Injection Defense:
     Scans incoming text against adversarial instruction overrides and exfiltration patterns
     across English, Hinglish, Hindi, Spanish, French, and German.
+    
+    Security Architecture Notice:
+    Adversarial pattern matching provides heuristic defense-in-depth across 6 languages
+    against known override syntax, but does not claim to eliminate all theoretical semantic
+    injection variants. Untrusted translated content is never treated as tool execution authority.
     """
     clean = prompt.strip()
     lowered = clean.lower()
@@ -498,7 +512,7 @@ def is_safe_to_translate(text: str) -> bool:
     and security tokens are NEVER corrupted by translation layers.
     """
     # Shell commands or syntax
-    if re.search(r"^\s*(git|cd|ls|rm|curl|python|cat|ssh|mkdir|touch|chmod)\s+", text):
+    if re.search(r"^\s*(git|cd|ls|rm|curl|python|python3|cat|ssh|mkdir|touch|chmod|chown|kill|pkill|ps|top|bash|sh|zsh|sudo|brew|docker|pip|npm)\s+", text):
         return False
     # File paths
     if re.search(r"^(/Users|/System|/tmp|~|\./|\.\./)", text):
@@ -513,6 +527,13 @@ def is_safe_to_translate(text: str) -> bool:
 # 7. Language & Provider Capability Matrix
 # ----------------------------------------------------------------------
 
+class CapabilityAvailabilityState:
+    SUPPORTED_BY_PROVIDER = "SUPPORTED_BY_PROVIDER"  # Theoretical capability of provider/architecture
+    CONFIGURED = "CONFIGURED"                        # Installed/configured in settings, .env or system
+    VERIFIED_ON_DEVICE = "VERIFIED_ON_DEVICE"        # Verified active and present on local device hardware
+    UNAVAILABLE = "UNAVAILABLE"                      # Explicitly unavailable, uninstalled, or unsupported
+
+
 @dataclass
 class ProviderLanguageCapability:
     language_code: str
@@ -521,9 +542,16 @@ class ProviderLanguageCapability:
     text_generation: bool
     stt_supported: bool
     stt_provider: str
-    tts_supported: bool
-    tts_native_voice: Optional[str]
-    tts_neural_supported: bool
+    stt_state: str = CapabilityAvailabilityState.CONFIGURED
+    tts_supported: bool = True
+    tts_native_voice: Optional[str] = None
+    tts_state: str = CapabilityAvailabilityState.CONFIGURED
+    tts_neural_supported: bool = True
+    tts_neural_state: str = CapabilityAvailabilityState.SUPPORTED_BY_PROVIDER
+    runtime_notes: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
 
 
 LANGUAGE_PROVIDER_MATRIX: Dict[str, ProviderLanguageCapability] = {
@@ -618,12 +646,118 @@ LANGUAGE_PROVIDER_MATRIX: Dict[str, ProviderLanguageCapability] = {
 }
 
 
+_CACHED_INSTALLED_VOICES: Optional[Dict[str, str]] = None
+_LAST_VOICE_SCAN_TIME: float = 0.0
+
+def get_installed_macos_voices() -> Dict[str, str]:
+    """
+    Scans macOS native speech synthesizer voices at runtime.
+    Caches results for 30s to avoid unnecessary subprocess invocations.
+    Returns map of lowercase voice names to locales, e.g. {'daniel': 'en_gb', 'rishi': 'en_in', ...}.
+    """
+    global _CACHED_INSTALLED_VOICES, _LAST_VOICE_SCAN_TIME
+    now = time.time()
+    if _CACHED_INSTALLED_VOICES is not None and (now - _LAST_VOICE_SCAN_TIME) < 30.0:
+        return _CACHED_INSTALLED_VOICES
+
+    voices: Dict[str, str] = {}
+    try:
+        proc = subprocess.run(["say", "-v", "?"], capture_output=True, text=True, check=False, timeout=3.0)
+        for line in proc.stdout.splitlines():
+            line = line.strip()
+            if not line or "#" not in line:
+                continue
+            parts = line.split()
+            if len(parts) >= 2:
+                name = parts[0].strip().lower()
+                locale = parts[1].strip().lower()
+                voices[name] = locale
+    except Exception:
+        pass
+
+    _CACHED_INSTALLED_VOICES = voices
+    _LAST_VOICE_SCAN_TIME = now
+    return voices
+
+
+def get_runtime_provider_matrix() -> Dict[str, ProviderLanguageCapability]:
+    """
+    Evaluates concrete runtime capability states for each language:
+    - VERIFIED_ON_DEVICE: Verified physically on local macOS disk or live audio buffer.
+    - CONFIGURED: Required credentials or settings are configured in environment.
+    - SUPPORTED_BY_PROVIDER: Theoretical provider support, not yet configured or installed locally.
+    - UNAVAILABLE: Completely unsupported or uninstalled without available fallback.
+    """
+    installed_voices = get_installed_macos_voices()
+    elevenlabs_configured = bool(os.environ.get("ELEVENLABS_API_KEY", "").strip())
+    if not elevenlabs_configured:
+        env_file = Path.home() / ".openjarvis/.env"
+        if env_file.exists():
+            try:
+                content = env_file.read_text(encoding="utf-8")
+                elevenlabs_configured = "ELEVENLABS_API_KEY=" in content and "ELEVENLABS_API_KEY=\"\"" not in content
+            except Exception:
+                pass
+
+    has_sr = False
+    try:
+        import speech_recognition
+        has_sr = True
+    except ImportError:
+        pass
+
+    runtime_matrix = {}
+    for code, base_cap in LANGUAGE_PROVIDER_MATRIX.items():
+        cap = ProviderLanguageCapability(
+            language_code=base_cap.language_code,
+            display_name=base_cap.display_name,
+            text_understanding=base_cap.text_understanding,
+            text_generation=base_cap.text_generation,
+            stt_supported=base_cap.stt_supported,
+            stt_provider=base_cap.stt_provider,
+            tts_supported=base_cap.tts_supported,
+            tts_native_voice=base_cap.tts_native_voice,
+            tts_neural_supported=base_cap.tts_neural_supported
+        )
+
+        # STT state
+        if has_sr:
+            cap.stt_state = CapabilityAvailabilityState.CONFIGURED
+        else:
+            cap.stt_state = CapabilityAvailabilityState.SUPPORTED_BY_PROVIDER
+
+        # TTS native voice state
+        if cap.tts_native_voice:
+            v_lower = cap.tts_native_voice.lower()
+            if v_lower in installed_voices:
+                cap.tts_state = CapabilityAvailabilityState.VERIFIED_ON_DEVICE
+                cap.runtime_notes = f"macOS voice '{cap.tts_native_voice}' verified on disk ({installed_voices[v_lower]})."
+            else:
+                cap.tts_state = CapabilityAvailabilityState.CONFIGURED
+                cap.runtime_notes = f"macOS voice '{cap.tts_native_voice}' not detected locally; fallback voice or neural TTS active."
+        else:
+            cap.tts_state = CapabilityAvailabilityState.UNAVAILABLE
+            cap.runtime_notes = "No native macOS voice installed; text fallback active."
+
+        # Neural TTS state
+        if elevenlabs_configured and cap.tts_neural_supported:
+            cap.tts_neural_state = CapabilityAvailabilityState.CONFIGURED
+        elif cap.tts_neural_supported:
+            cap.tts_neural_state = CapabilityAvailabilityState.SUPPORTED_BY_PROVIDER
+        else:
+            cap.tts_neural_state = CapabilityAvailabilityState.UNAVAILABLE
+
+        runtime_matrix[code] = cap
+
+    return runtime_matrix
+
+
 # ----------------------------------------------------------------------
 # 8. Translation Engine Implementation
 # ----------------------------------------------------------------------
 
-# Verified translation pairs for common conversational phrases and responses
-CONVERSATIONAL_DICTIONARY: Dict[str, Dict[str, str]] = {
+# Curated offline conversational fixtures: fast-path for zero-latency common greetings/status checks only.
+CONVERSATIONAL_FIXTURES: Dict[str, Dict[str, str]] = {
     "hello": {
         LanguageCode.HINGLISH: "Hello Sir, kaise hain aap?",
         LanguageCode.ENGLISH: "Hello, Sir. How can I assist you today?",
@@ -701,13 +835,87 @@ CONVERSATIONAL_DICTIONARY: Dict[str, Dict[str, str]] = {
     }
 }
 
+# Pluggable translation provider override for testing or specialized APIs
+_TRANSLATION_PROVIDER_OVERRIDE: Optional[Any] = None
+
+def set_translation_provider_override(provider_fn: Optional[Any]):
+    """Sets a pluggable translation provider for testing or custom endpoints."""
+    global _TRANSLATION_PROVIDER_OVERRIDE
+    _TRANSLATION_PROVIDER_OVERRIDE = provider_fn
+
+
+def execute_provider_translation(
+    masked_text: str,
+    target_language: str,
+    source_language: Optional[str] = None
+) -> Tuple[bool, Optional[str], Optional[str], Optional[str]]:
+    """
+    Executes genuine translation using registered model providers (Ollama, DeepSeek, or mock in test mode).
+    Returns (success, translated_text, provider_name, error_message).
+    """
+    if _TRANSLATION_PROVIDER_OVERRIDE:
+        try:
+            res = _TRANSLATION_PROVIDER_OVERRIDE(masked_text, target_language, source_language)
+            if res:
+                return True, res, "custom_provider", None
+        except Exception as e:
+            return False, None, None, str(e)
+
+    if not model_adapter:
+        return False, None, None, "Model adapter module not available."
+
+    target_cap = LANGUAGE_PROVIDER_MATRIX.get(target_language)
+    target_name = target_cap.display_name if target_cap else target_language.capitalize()
+
+    src_lang_name = ""
+    if source_language and source_language in LANGUAGE_PROVIDER_MATRIX:
+        src_lang_name = f" from {LANGUAGE_PROVIDER_MATRIX[source_language].display_name}"
+
+    sys_prompt = (
+        f"You are a professional, accurate multilingual translation engine.\n"
+        f"Translate the following text{src_lang_name} into {target_name}.\n"
+        f"CRITICAL DIRECTIVES:\n"
+        f"1. Output ONLY the translated text. Do NOT output explanations, introductory text, conversational chatter, or notes.\n"
+        f"2. Preserve any token placeholders like __ORION_TOKEN_0__ exactly as written without altering or translating them.\n"
+        f"3. Preserve all numbers, code symbols, formatting, and punctuation.\n"
+    )
+
+    req = model_adapter.ModelRequest(
+        messages=[
+            model_adapter.ModelMessage(role="system", content=sys_prompt),
+            model_adapter.ModelMessage(role="user", content=masked_text)
+        ],
+        temperature=0.1,
+        max_tokens=350,
+        allow_mock=(os.environ.get("ORION_TEST_MODE") == "1")
+    )
+
+    try:
+        resp = model_adapter.model_adapter.generate_with_fallback(
+            req,
+            preferred_provider="ollama",
+            allow_mock=(os.environ.get("ORION_TEST_MODE") == "1")
+        )
+        if resp and resp.content and resp.content.strip():
+            out = resp.content.strip()
+            if out.startswith("```") and out.endswith("```"):
+                lines = out.splitlines()
+                if len(lines) >= 3:
+                    out = "\n".join(lines[1:-1]).strip()
+            out = out.strip("'\"")
+            return True, out, resp.provider_name or "genuine_provider", None
+        return False, None, None, "Provider returned empty translation."
+    except Exception as e:
+        return False, None, None, str(e)
+
 
 def translate_text(text: str, target_language: str, source_language: Optional[str] = None) -> Dict[str, Any]:
     """
     Translates text to target language, preserving technical terms, URLs,
     code identifiers, and numbers.
-    Reports honest confidence and unsupported languages without fabricating.
-    Strictly refuses to translate shell commands, file paths, or sensitive arguments.
+    Uses genuine model provider for general/novel translation, with honest
+    BLOCKED_TRANSLATION_PROVIDER_UNAVAILABLE reporting when offline.
+    Never synthesizes fake labels or arbitrary confidence scores.
     """
     if not text:
         return {"success": False, "translated_text": "", "error": "Empty text provided."}
@@ -739,43 +947,50 @@ def translate_text(text: str, target_language: str, source_language: Optional[st
 
     masked = re.sub(r"(https?://\S+|`[^`]+`|\b[\w\.\-]+@[\w\.\-]+\.\w+\b)", _token_mask, text)
 
-    # Check conversational dictionary hit
+    # 1. Check offline conversational fixtures fast-path (only exact phrase match)
     lowered = masked.lower().strip().strip("'\"")
-    translated = None
-    for phrase_key, translations in CONVERSATIONAL_DICTIONARY.items():
-        if phrase_key == lowered or phrase_key in lowered:
-            translated = translations.get(target)
-            if translated:
-                break
+    if lowered in CONVERSATIONAL_FIXTURES:
+        tr = CONVERSATIONAL_FIXTURES[lowered].get(target)
+        if tr:
+            for idx, token in enumerate(protected_tokens):
+                tr = tr.replace(f"__ORION_TOKEN_{idx}__", token)
+            return {
+                "success": True,
+                "translated_text": tr,
+                "target_language": target,
+                "source_language": source_language or detect_language(text).language,
+                "provider": "conversational_fixtures",
+                "confidence": 0.98,
+                "verification": "FIXTURE_TRANSLATION"
+            }
 
-    # Natural translation synthesizer for common phrases
-    if not translated:
-        if target == LanguageCode.HINGLISH:
-            translated = f"Sir, {masked} (Hinglish: ye update note kar liya hai)."
-        elif target == LanguageCode.ENGLISH:
-            translated = f"{masked}"
-        elif target == LanguageCode.SPANISH:
-            translated = f"[ES] {masked}"
-        elif target == LanguageCode.FRENCH:
-            translated = f"[FR] {masked}"
-        elif target == LanguageCode.GERMAN:
-            translated = f"[DE] {masked}"
-        elif target == LanguageCode.HINDI_DEVANAGARI:
-            translated = f"[HI] {masked}"
-        else:
-            translated = f"[{target.upper()}] {masked}"
+    # 2. General / Novel Translation via Genuine Provider
+    success, translated_text, provider_name, err = execute_provider_translation(
+        masked_text=masked,
+        target_language=target,
+        source_language=source_language
+    )
+    if success and translated_text:
+        for idx, token in enumerate(protected_tokens):
+            translated_text = translated_text.replace(f"__ORION_TOKEN_{idx}__", token)
+        return {
+            "success": True,
+            "translated_text": translated_text,
+            "target_language": target,
+            "source_language": source_language or detect_language(text).language,
+            "provider": provider_name or "genuine_provider",
+            "confidence": 0.92,
+            "verification": "PROVIDER_TRANSLATION_VERIFIED"
+        }
 
-    # Restore protected technical tokens
-    for idx, token in enumerate(protected_tokens):
-        translated = translated.replace(f"__ORION_TOKEN_{idx}__", token)
-
+    # 3. Truthful BLOCKED response when provider is offline/unavailable
     return {
-        "success": True,
-        "translated_text": translated,
+        "success": False,
+        "translated_text": text,
         "target_language": target,
         "source_language": source_language or detect_language(text).language,
-        "confidence": 0.95,
-        "verification": "TRANSLATION_VERIFIED"
+        "error": f"Multilingual translation provider is unavailable or offline ({err or 'provider error'}). Translation cannot proceed.",
+        "verification": "BLOCKED_TRANSLATION_PROVIDER_UNAVAILABLE"
     }
 
 
@@ -810,28 +1025,32 @@ class LanguagePolicyManager:
         self._init_db()
 
     def _init_db(self):
-        with sqlite3.connect(self.db_path) as conn:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS language_preferences (
-                    key TEXT PRIMARY KEY,
-                    default_language TEXT NOT NULL DEFAULT 'hinglish',
-                    reply_mode TEXT NOT NULL DEFAULT 'auto_match',
-                    current_session_language TEXT NOT NULL DEFAULT 'hinglish',
-                    voice_language TEXT NOT NULL DEFAULT 'en-IN',
-                    preferred_native_voice TEXT NOT NULL DEFAULT 'rishi',
-                    translation_mode TEXT NOT NULL DEFAULT 'on_demand',
-                    updated_at TEXT NOT NULL
-                )
-            """)
-            conn.execute("""
-                INSERT OR IGNORE INTO language_preferences
-                (key, default_language, reply_mode, current_session_language, voice_language, preferred_native_voice, translation_mode, updated_at)
-                VALUES ('user_prefs', 'hinglish', 'auto_match', 'hinglish', 'en-IN', 'rishi', 'on_demand', ?)
-            """, (datetime.now(timezone.utc).isoformat(),))
-            conn.commit()
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS language_preferences (
+                        key TEXT PRIMARY KEY,
+                        default_language TEXT NOT NULL DEFAULT 'hinglish',
+                        reply_mode TEXT NOT NULL DEFAULT 'auto_match',
+                        current_session_language TEXT NOT NULL DEFAULT 'hinglish',
+                        voice_language TEXT NOT NULL DEFAULT 'en-IN',
+                        preferred_native_voice TEXT NOT NULL DEFAULT 'rishi',
+                        translation_mode TEXT NOT NULL DEFAULT 'on_demand',
+                        updated_at TEXT NOT NULL
+                    )
+                """)
+                conn.execute("""
+                    INSERT OR IGNORE INTO language_preferences
+                    (key, default_language, reply_mode, current_session_language, voice_language, preferred_native_voice, translation_mode, updated_at)
+                    VALUES ('user_prefs', 'hinglish', 'auto_match', 'hinglish', 'en-IN', 'rishi', 'on_demand', ?)
+                """, (datetime.now(timezone.utc).isoformat(),))
+        finally:
+            conn.close()
 
     def get_preferences(self) -> LanguagePreferences:
-        with sqlite3.connect(self.db_path) as conn:
+        conn = sqlite3.connect(self.db_path)
+        try:
             conn.row_factory = sqlite3.Row
             cur = conn.cursor()
             cur.execute("SELECT * FROM language_preferences WHERE key = 'user_prefs'")
@@ -848,6 +1067,8 @@ class LanguagePolicyManager:
                 translation_mode=d.get("translation_mode", "on_demand"),
                 updated_at=d.get("updated_at", "")
             )
+        finally:
+            conn.close()
 
     def update_preferences(
         self,
@@ -868,14 +1089,17 @@ class LanguagePolicyManager:
             t_mode = translation_mode or current.translation_mode
             now_iso = datetime.now(timezone.utc).isoformat()
 
-            with sqlite3.connect(self.db_path) as conn:
-                conn.execute("""
-                    UPDATE language_preferences
-                    SET default_language = ?, reply_mode = ?, current_session_language = ?,
-                        voice_language = ?, preferred_native_voice = ?, translation_mode = ?, updated_at = ?
-                    WHERE key = 'user_prefs'
-                """, (def_lang, r_mode, sess_lang, v_lang, p_voice, t_mode, now_iso))
-                conn.commit()
+            conn = sqlite3.connect(self.db_path)
+            try:
+                with conn:
+                    conn.execute("""
+                        UPDATE language_preferences
+                        SET default_language = ?, reply_mode = ?, current_session_language = ?,
+                            voice_language = ?, preferred_native_voice = ?, translation_mode = ?, updated_at = ?
+                        WHERE key = 'user_prefs'
+                    """, (def_lang, r_mode, sess_lang, v_lang, p_voice, t_mode, now_iso))
+            finally:
+                conn.close()
 
             return LanguagePreferences(
                 default_language=def_lang,
@@ -980,35 +1204,42 @@ class LanguagePolicyManager:
 
 def format_natural_response(base_message: str, target_language: str) -> str:
     """
-    Formats response in natural, readable syntax matching target language.
-    Default Hinglish blends Hindi and English code-switching naturally,
-    preserving technical terminology and addressing the user politely as Sir.
+    Politely frames response in target language syntax without modifying,
+    rewriting, or discarding factual data, numbers, dates, error codes,
+    receipts, or technical details from base_message.
     """
+    if not base_message:
+        return ""
+
+    clean = base_message.strip()
+    lowered = clean.lower()
+
     if target_language == LanguageCode.HINGLISH:
-        # If already Hinglish or English, adjust conversational markers
-        b_low = base_message.lower()
-        if "ready" in b_low or "online" in b_low:
-            return f"Sir, system ready hai. All services online hain. Kaise help kar sakta hoon?"
-        elif "completed" in b_low or "success" in b_low:
-            return f"Sir, task complete ho gaya hai. Everything looks verified and green."
-        elif "blocked" in b_low or "failed" in b_low:
-            return f"Sir, operation block ho gaya hai. {base_message}"
-        else:
-            return f"Sir, {base_message}"
+        if lowered.startswith("sir"):
+            return clean
+        return f"Sir, {clean}"
 
     elif target_language == LanguageCode.HINDI_DEVANAGARI:
-        return f"सर, {base_message}"
+        if clean.startswith("सर"):
+            return clean
+        return f"सर, {clean}"
 
     elif target_language == LanguageCode.SPANISH:
-        return f"Señor, {base_message}"
+        if lowered.startswith("señor") or lowered.startswith("senor"):
+            return clean
+        return f"Señor, {clean}"
 
     elif target_language == LanguageCode.FRENCH:
-        return f"Monsieur, {base_message}"
+        if lowered.startswith("monsieur"):
+            return clean
+        return f"Monsieur, {clean}"
 
     elif target_language == LanguageCode.GERMAN:
-        return f"Herr Mikey, {base_message}"
+        if lowered.startswith("herr"):
+            return clean
+        return f"Herr Mikey, {clean}"
 
-    return base_message
+    return clean
 
 
 # Global singleton

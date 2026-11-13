@@ -1839,8 +1839,8 @@ async def get_language_capabilities(request: Request):
     if not is_authenticated(request):
         raise HTTPException(status_code=401, detail="Unauthorized")
     matrix = {
-        k: language_intelligence.asdict(v)
-        for k, v in language_intelligence.LANGUAGE_PROVIDER_MATRIX.items()
+        k: v.to_dict()
+        for k, v in language_intelligence.get_runtime_provider_matrix().items()
     }
     return JSONResponse({"success": True, "capabilities": matrix})
 
