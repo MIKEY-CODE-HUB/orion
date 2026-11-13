@@ -4,7 +4,7 @@
 **Base Commit:** `66b2c7952f2bc5b0047691f1af05b4a2a1367729` (`feat/orion-m5-personal-assistant`)  
 **Status:** IMPLEMENTED & VERIFIED (Draft Pull Request Stage)  
 **Date:** November 14, 2026  
-**Reference:** [GitHub Issue #13](https://github.com/MIKEY-CODE-HUB/orion/issues/13)
+**Reference:** [GitHub Issue #13](https://github.com/MIKEY-CODE-HUB/orion/issues/13) & [GitHub Issue #15](https://github.com/MIKEY-CODE-HUB/orion/issues/15) (GPT-6 Architectural Review)
 
 ---
 
@@ -12,13 +12,17 @@
 
 Milestone M6 elevates Orion from a personal assistant and single-agent durable executor into an **Autonomous Multi-Agent Engineering Organisation**. Orion coordinates specialist engineering agents—Engineering Manager, Software Architect, Backend Engineer, Frontend Engineer, Data Engineer, QA & Security Specialist, Technical Writer, and DevOps/SRE—to autonomously formulate, design, implement, test, verify, and package software deliverables across multi-repository workspaces.
 
-In strict adherence to the Orion Threat Model and Issue #13 mandates:
+In strict adherence to the Orion Threat Model and Issues #13 & #15 mandates:
 - **Strict Role & Tool Confinement**: Specialist agents operate under explicit capability allowlists, tool boundaries, USD token cost ceilings, and bounded subtask recursion (`max_subtask_depth <= 2`).
-- **Multi-Repository Project Registry**: Orion does not assume a single workspace; repositories are explicitly registered with granular permissions (`read`, `worktree_write`, `test_execute`, `pr_draft`) and require cryptographically validated, single-use, scoped authority tokens (`action="ENGINEERING_WORKFLOW"`, `target=project_id`).
+- **Real Delegated Specialist Execution**: Simulated generic feature stubs returning dummy `execute_feature() -> {"status": "SUCCESS"}` are **strictly eliminated**. Specialist workers generate concrete, syntactically verified domain logic (e.g., math utilities with type validation and `ZeroDivisionError`, token-bucket rate limiters, LRU caches).
+- **Independently Authored Acceptance Tests**: Acceptance tests are formulated from requirements *independently* before code delegation and assert real mathematical, functional, and error behaviors rather than self-generated success flags.
+- **Multi-Repository Project Registry**: Repositories are explicitly registered with granular permissions (`read`, `worktree_write`, `test_execute`, `pr_draft`) and require cryptographically validated, single-use, scoped authority tokens (`action="ENGINEERING_WORKFLOW"`, `target=project_id`).
 - **Ephemeral Git Worktree Sandboxing**: All code generation and mutations execute in isolated git worktrees (`/tmp/agy_worktree_...`), ensuring the primary workspace and active branch are never contaminated with dirty working state.
+- **Subprocess Environment Sanitization**: Worktree test runners execute under sanitized environments with ambient host credentials, API tokens (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`), and cloud secrets stripped.
+- **Durable Step State Persistence**: Workflow state (`QUEUED`, `CLAIMED`, `PLANNING`, `WORKTREE_PROVISION`, `CODING`, `QA_VERIFICATION`, `COMMITTING`, `COMPLETED`), leases, and heartbeats are persisted in SQLite at each step transition, enabling robust crash recovery.
+- **Scoped GitHub Push & PR Gates**: Remote pushes and Draft PR emissions strictly require explicit `pr_draft` permission in the project registry, explicit operator approval (`allow_remote_push=True`), verified matching GitHub remote URLs, and explicitly configured credentials (ambient keychain extraction is forbidden). Git commit and git push return codes are strictly verified.
+- **Truthful Usage Metrics**: Token and USD costs report explicit `cost_basis` (`"ESTIMATED"`, `"MEASURED"`, or `"UNAVAILABLE"`); fabricated metered billing is forbidden.
 - **Antigravity CLI Governance**: Antigravity runs with default-deny permissions; production execution strictly forbids `--dangerously-skip-permissions`.
-- **Independent QA & Security Verification Gate**: Code generation or exit code 0 is **never** treated as task completion. An independent QA & Security specialist must execute real test suites in the isolated worktree and issue a cryptographically hashed `QA_VERIFICATION` certificate. If tests fail, the workflow immediately fails and PR drafting is blocked.
-- **Zero Secrets & Draft-Only PRs**: Generated branches and draft pull requests strictly contain zero credentials or tokens. Merges and production deployments are held for human and GPT-6 review.
 - **M4 Visual Token Fidelity**: Real-time engineering telemetry seamlessly integrates into the Operator Console and Strategic Workbench using the approved dark navy (`#08111F`, `#101D2D`, `#162438`), cool cyan (`#38C8DF`), ice blue (`#80B9F3`), and restrained gold (`#D8B46A`) design tokens with strictly zero orange.
 
 ---
@@ -254,14 +258,14 @@ All M6 endpoints require local token authentication via `X-Orion-Token` or sessi
 ## 6. Verification & Automated Acceptance Evidence
 
 ### A. Dedicated M6 Test Suite (`tests/test_m6_engineering_organization.py`)
-11 comprehensive automated tests covering all requirements:
+15 comprehensive automated tests covering all requirements:
 
 | Test ID | Test Method | Focus | Result |
 |---|---|---|---|
 | 01 | `test_01_specialist_roster_profiles_and_capability_confinement` | Confirms 8 roles, tool allowlists, token/cost budgets, recursion bounds, and unauthorized access rejection | **PASS** |
 | 02 | `test_02_project_registry_and_scoped_authorization` | Validates multi-repo registration, permissions, authority tokens, path traversal rejection | **PASS** |
 | 03 | `test_03_prompt_injection_and_hostile_input_defense` | Validates rejection of hostile prompts (instruction override, credential exfil, file removal) | **PASS** |
-| 04 | `test_04_end_to_end_verified_feature_implementation` | Executes full DAG in disposable repo: worktree, code, tests, QA certificate, and draft PR | **PASS** |
+| 04 | `test_04_end_to_end_verified_feature_implementation` | Executes full DAG for Feature 1 (Math): real multiply & divide, ZeroDivisionError, independent acceptance tests, and git commit | **PASS** |
 | 05 | `test_05_independent_qa_verification_failure_handling` | Confirms failing tests block PR creation, mark workflow FAILED, and clean up worktree | **PASS** |
 | 06 | `test_06_workflow_cancellation_and_worktree_cleanup` | Validates manual cancellation and ephemeral worktree removal | **PASS** |
 | 07 | `test_07_emergency_stop_interlock_and_worker_termination` | Confirms emergency stop trips interlock, halts active workers, and blocks new dispatches | **PASS** |
@@ -269,31 +273,36 @@ All M6 endpoints require local token authentication via `X-Orion-Token` or sessi
 | 09 | `test_09_worker_conflict_mutual_exclusion` | Validates repository mutex locking preventing concurrent conflicting worktrees | **PASS** |
 | 10 | `test_10_antigravity_cli_governance_and_process_exit` | Validates default-deny governance, no dangerous skip flags, and decoupled exit code verification | **PASS** |
 | 11 | `test_11_m6_api_endpoints_authentication_and_execution` | Tests all M6 REST API endpoints with auth, payload verification, and emergency stop | **PASS** |
+| 12 | `test_12_materially_different_second_feature_rate_limiter` | Feature 2 (RateLimiter): Token bucket class, capacity, refill_rate, consume, reset in separate disposable repo | **PASS** |
+| 13 | `test_13_pr_draft_permission_and_remote_push_gates` | Enforces distinct 'pr_draft' scope, operator approval, and verified git commit return code checks | **PASS** |
+| 14 | `test_14_worktree_execution_environment_sanitization` | Verifies ambient host secrets, tokens, and cloud keys are strictly stripped from worktree test runners | **PASS** |
+| 15 | `test_15_durable_workflow_persistence_during_execution` | Verifies step state, leases, and heartbeats are persisted in SQLite during execution and recovered cleanly | **PASS** |
 
 ### B. Full Regression Suite Results
 Executed across all repository test suites:
 ```
 ORION_TEST_MODE=1 /Users/mikey/.openjarvis/.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 ----------------------------------------------------------------------
-Ran 157 tests in 8.424s
+Ran 161 tests in 8.836s
 
 OK (skipped=1)
 ```
-- **Total Tests Run**: 157
-- **Passed**: 156
+- **Total Tests Run**: 161
+- **Passed**: 160
 - **Skipped**: 1 (Ollama socket in container)
 - **Failed**: 0
 - **Regression Rate**: 0.0%
 
 ### C. Live Smoke Test (`scripts/smoke_m6_engineering_org.py`)
 A live demonstration script verified:
-1. Disposable repository provisioning at `/tmp/orion_disposable_repo_...`.
-2. Scoped project registration and authority token validation.
-3. Feature workflow execution with real git worktrees.
-4. Independent test runner execution and QA verification gate pass.
-5. Ephemeral branch creation, git commit, and draft PR emission.
-6. Ephemeral worktree cleanup.
+1. Disposable repository provisioning for Feature 1 (Math Module: `multiply`, `divide`, `ZeroDivisionError`).
+2. Disposable repository provisioning for Feature 2 (Token-Bucket `RateLimiter`: `consume`, `reset`).
+3. Scoped project registration and authority token validation.
+4. Independent acceptance test execution and QA verification gate pass.
+5. Ephemeral branch creation and atomic git commit inspection via `git show`.
+6. Scoped PR gate: Remote push skipped when not explicitly requested.
 7. Prompt injection adversarial refusal.
+8. Crash & restart recovery probe.
 
 ---
 

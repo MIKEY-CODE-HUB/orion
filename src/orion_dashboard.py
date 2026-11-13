@@ -1708,6 +1708,8 @@ async def dispatch_m6_feature(request: Request):
     operator_authority_token = body.get("operator_authority_token")
     dry_run = bool(body.get("dry_run", False))
     allow_sandbox_mock = bool(body.get("allow_sandbox_mock", False))
+    acceptance_tests = body.get("acceptance_tests")
+    allow_remote_push = bool(body.get("allow_remote_push", False))
     if not (project_id and prompt):
         raise HTTPException(status_code=400, detail="project_id and prompt are required")
     res = engineering_org.engineering_workflow_engine.dispatch_feature_workflow(
@@ -1716,7 +1718,9 @@ async def dispatch_m6_feature(request: Request):
         idempotency_key=idempotency_key,
         operator_authority_token=operator_authority_token,
         dry_run=dry_run,
-        allow_sandbox_mock=allow_sandbox_mock
+        allow_sandbox_mock=allow_sandbox_mock,
+        acceptance_tests=acceptance_tests,
+        allow_remote_push=allow_remote_push
     )
     await broadcast_m4_event({
         "type": "engineering_workflow_dispatched",
