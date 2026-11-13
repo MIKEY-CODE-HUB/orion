@@ -87,6 +87,26 @@ def issue_authority_token(
     return AuthorityToken.create(principal_id=principal_id, role=role, ttl_seconds=ttl_seconds)
 
 
+def verify_authority_token(token: Any) -> bool:
+    """Verifies an AuthorityToken instance, dict representation, or serialized string."""
+    if isinstance(token, AuthorityToken):
+        return token.verify()
+    if isinstance(token, dict):
+        try:
+            tok = AuthorityToken(**token)
+            return tok.verify()
+        except Exception:
+            return False
+    if isinstance(token, str):
+        try:
+            data = json.loads(token)
+            tok = AuthorityToken(**data)
+            return tok.verify()
+        except Exception:
+            return False
+    return False
+
+
 @dataclass
 class PolicyDecision:
     allowed: bool
@@ -290,6 +310,10 @@ class FilesystemPolicy:
             norm = os.path.realpath(os.path.expanduser(str(path)))
             if norm in self._custom_allowed_roots:
                 self._custom_allowed_roots.remove(norm)
+
+    def verify_authority_token(self, token: Any) -> bool:
+        """Verifies authority token validity, signature, and expiration."""
+        return verify_authority_token(token)
 
     def get_allowed_roots(self) -> List[str]:
         """Aggregate all authorized project workspaces and user content roots."""

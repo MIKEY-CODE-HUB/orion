@@ -1407,10 +1407,11 @@ WORKBENCH_HTML = """<!DOCTYPE html>
                     
                     <div style="font-family: var(--font-mono); font-size: 11px; line-height: 1.8; color: var(--text-primary); margin-top: 4px;">
                         <div>• Registered Contacts: <span style="color: var(--cyan-core);" id="m5-contacts-count">4 Registered</span></div>
-                        <div>• Calendar Drafts / Events: <span style="color: var(--ice-blue);" id="m5-calendar-status">0 Drafts / 2 Confirmed</span></div>
-                        <div>• Telephony Engine: <span style="color: var(--gold-primary);" id="m5-calling-status">VoIP BLOCKED (Unconfigured)</span></div>
+                        <div>• Calendar Integration: <span style="color: var(--ice-blue);" id="m5-calendar-status">CALENDAR_LOCAL (0 Confirmed)</span></div>
+                        <div>• Email Integration: <span style="color: var(--cyan-core);" id="m5-email-status">EMAIL_DRAFT_ONLY</span></div>
+                        <div>• Telephony Engine: <span style="color: var(--gold-primary);" id="m5-calling-status">CALLING_UNCONFIGURED</span></div>
                         <div>• Continuity Status: <span style="color: var(--text-muted);">iPhone Raw Audio Not Exposed by macOS</span></div>
-                        <div>• Durable Reminders: <span style="color: var(--status-success);" id="m5-reminders-status">Active with Wake Recovery</span></div>
+                        <div>• Durable Reminders: <span style="color: var(--status-success);" id="m5-reminders-status">Active (Durable Outbox)</span></div>
                     </div>
                 </div>
             </section>
@@ -1491,14 +1492,17 @@ WORKBENCH_HTML = """<!DOCTYPE html>
                 const cEl = document.getElementById('m5-contacts-count');
                 if (cEl) cEl.innerText = (state.m5_assistant.contacts_count || 0) + ' Registered';
                 const calEl = document.getElementById('m5-calendar-status');
-                if (calEl) calEl.innerText = `${state.m5_assistant.calendar_drafts_count || 0} Drafts / ${state.m5_assistant.calendar_events_count || 0} Confirmed`;
+                if (calEl) calEl.innerText = `${state.m5_assistant.calendar_status || 'CALENDAR_LOCAL'} (${state.m5_assistant.calendar_events_count || 0} Confirmed)`;
+                const mailEl = document.getElementById('m5-email-status');
+                if (mailEl) mailEl.innerText = `${state.m5_assistant.email_status || 'EMAIL_DRAFT_ONLY'} (${state.m5_assistant.email_drafts_count || 0} Drafts)`;
                 const callEl = document.getElementById('m5-calling-status');
                 if (callEl) {
-                    callEl.innerText = state.m5_assistant.calling_status === 'AVAILABLE' ? 'VoIP ONLINE' : 'VoIP BLOCKED (Unconfigured)';
-                    callEl.style.color = state.m5_assistant.calling_status === 'AVAILABLE' ? 'var(--status-success)' : 'var(--gold-primary)';
+                    const isAvail = state.m5_assistant.calling_status === 'AVAILABLE';
+                    callEl.innerText = isAvail ? 'VoIP ONLINE' : 'CALLING_UNCONFIGURED';
+                    callEl.style.color = isAvail ? 'var(--status-success)' : 'var(--gold-primary)';
                 }
                 const remEl = document.getElementById('m5-reminders-status');
-                if (remEl) remEl.innerText = `${state.m5_assistant.reminders_count || 0} Active (Wake Reconciled)`;
+                if (remEl) remEl.innerText = `${state.m5_assistant.reminders_count || 0} Scheduled (Durable Outbox)`;
             }
         }
 

@@ -389,10 +389,16 @@ def send_email_with_token(draft_id, token, allow_sandbox_mock=False):
     rcpt = personal_assistant.email_draft_store.send_with_confirmation(draft_id, token, allow_sandbox_mock=allow_sandbox_mock)
     return {"success": rcpt.status == "SUCCESS", "receipt": rcpt.to_dict(), "message": rcpt.details.get("reason") or "Email dispatched."}
 
-def initiate_voice_call(target_number, purpose, recipient_response=None, allow_sandbox_mock=False):
+def initiate_voice_call(target_number, purpose, recipient_response=None, allow_sandbox_mock=False, operator_approval_token=None):
     if not personal_assistant:
         return {"status": "BLOCKED", "error": "Personal assistant module not loaded."}
-    return personal_assistant.CallingAdapter.initiate_call(target_number, purpose, recipient_response=recipient_response, allow_sandbox_mock=allow_sandbox_mock)
+    return personal_assistant.CallingAdapter.initiate_call(
+        target_number,
+        purpose,
+        recipient_response=recipient_response,
+        allow_sandbox_mock=allow_sandbox_mock,
+        operator_approval_token=operator_approval_token
+    )
 
 def schedule_durable_followup(title, epoch_time, notes="", idempotency_key=None, payload=None):
     if not personal_assistant:

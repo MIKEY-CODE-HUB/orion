@@ -209,23 +209,23 @@ Both Operator Console (`/console`) and Strategic Workbench (`/workbench`) reflec
 
 ## 5. Verification & Acceptance Evidence
 
-### A. Full Test Suite Execution (142 Tests)
+### A. Full Test Suite Execution (143 Tests)
 ```
-Ran 142 tests in 6.168s
+Ran 143 tests in 6.376s
 
 OK (skipped=1)
 ```
 
 | Suite | Tests | Result | Focus Areas |
 | :--- | :---: | :---: | :--- |
-| `test_m5_personal_assistant.py` | 14 | **PASS** | Voice wake ("Hello/Yoo Orion"), Mac app allowlist, browser policy, AppleScript safety, contacts SQLite, calendar/email draft-first auth, VoIP disclosure & refusal, durable reminder idempotency & wake recovery, Host header poisoning rejection, M5 API routes |
+| `test_m5_personal_assistant.py` | 15 | **PASS** | Voice wake ("Hello/Yoo Orion"), Mac app allowlist, browser policy, TypedAppleScriptAdapter & raw code prohibition, contacts SQLite, calendar clean initial state (CALENDAR_LOCAL) & scoped auth, email draft-first & truthful SMTP failure, VoIP disclosure, refusal, operator authority & Twilio call SID gating, durable reminder outbox (SCHEDULED -> DUE -> DISPATCHING -> DELIVERED) with crash recovery, Host header poisoning rejection, M5 API routes, conversational secret refusal & Antigravity permission governance |
 | `test_m4_console_workbench.py` | 17 | **PASS** | Visual tokens (no orange), session auth, transactional persistence, emergency stop, CSRF/Origin defenses, WebSocket tickets |
 | `test_m3_durable_orchestration.py` | 13 | **PASS** | Durable task store, worker claiming, lease heartbeat, DAG dependencies, transactional failure HTTP 500 |
 | `test_m2_memory_model_delegation.py` | 9 | **PASS** | Scoped memory, namespace confidentiality, model routing, subtask delegation |
 | `test_m1_vertical_slice.py` | 9 | **PASS** | Read-only folder inspection, policy enforcement, receipt disk verification |
 | `test_p0_security_correctness.py` | 16 | **PASS** | Least privilege, HMAC authority token, filesystem boundaries |
 | Legacy E2E & Unit Suites | 64 | **PASS** | Intent normalization, memory mutation, recovery, Telegram sync |
-| **Total** | **142** | **100% PASS** | Zero regressions across M0–M5 |
+| **Total** | **143** | **100% PASS** | Zero regressions across M0–M5 |
 
 ### B. Live macOS WebKit Window Screenshots
 Captured via `scripts/capture_m4_screenshots.py` connected to live backend on port `8426`:
@@ -259,7 +259,21 @@ When any of these keys are omitted, Orion truthfully reports `BLOCKED (Requires 
 
 ---
 
-## 7. Next Steps & Governance
+## 7. Issue #11 Audit Remediation Summary (P0/P1 Gates)
+
+| Finding ID | Severity | Remediation Strategy | Verification State |
+| :--- | :---: | :--- | :--- |
+| **P0.1: Email SENT Without Verification** | **P0** | Purged simulated success. Added live `smtplib` dispatch with delivery receipt. When SMTP unconfigured and outside test mode, returns `BLOCKED_PROVIDER_UNCONFIGURED`. Rejects client `allow_sandbox_mock` when `ORION_TEST_MODE != "1"`. | **VERIFIED PASS** (`test_09_email_draft_and_truthful_dispatch`) |
+| **P0.2: Calling False QUEUED_LIVE** | **P0** | Enforced requirement for authentic operator authority token (`issue_authority_token`) and real Twilio API dispatch yielding verifiable Twilio Call SID `CA...`. Unconfigured provider returns `BLOCKED_PROVIDER_SETUP_REQUIRED`. Missing token returns `APPROVAL_REQUIRED`. | **VERIFIED PASS** (`test_11_calling_adapter_voip_and_consent_safety`) |
+| **P0.3: Raw AppleScript Execution** | **P0** | Implemented `TypedAppleScriptAdapter` with strict template allowlisting (`GET_FRONTMOST_APP`, `ACTIVATE_APP`, `GET_SAFARI_FRONT_URL`, `GET_AUDIO_VOLUME`, `SET_AUDIO_VOLUME`, `QUIT_APP`). Raw AppleScript strings from API/chat are strictly rejected with `RAW_APPLESCRIPT_FORBIDDEN`. | **VERIFIED PASS** (`test_05_safe_applescript_adapter`, `test_14_m5_api_endpoints_authentication_and_execution`) |
+| **P1.1: Fictional Calendar Events** | **P1** | Purged fictional Nov 14, 2026 seed appointments from production `CalendarStore._init_db()`. Calendar starts clean with 0 events (`CALENDAR_LOCAL`). Test fixtures moved to test-only helper `seed_test_calendar_fixtures()`. | **VERIFIED PASS** (`test_08_calendar_draft_first_scoped_authorization`) |
+| **P1.2: Reminders Outbox State Machine** | **P1** | Upgraded `DurableReminderEngine` to explicit outbox state machine: `SCHEDULED` -> `DUE` -> `DISPATCHING` -> `DELIVERED`. `reconcile_and_recover()` transitions overdue reminders to `DUE`. `dispatch_due_reminder()` transitions to `DELIVERED` with `rcpt_rem_...` receipt. Crashed `DISPATCHING` tasks recovered to `DUE`. | **VERIFIED PASS** (`test_12_durable_reminders_idempotency_and_recovery`) |
+| **P1.3: Client-Side Sandbox Spoofing** | **P1** | Client requests providing `allow_sandbox_mock=True` are strictly ignored unless server is explicitly booted in test mode (`ORION_TEST_MODE == "1"`). In production, mock bypass is impossible. | **VERIFIED PASS** (`test_09`, `test_11`, `test_14`) |
+| **Conversational Secrets & Antigravity Governance** | **P1** | Intercepts conversational submissions of API tokens (`ghp_...`, `github_pat_...`) and returns explicit `Security Policy Violation` instructing operator to configure `.env` directly. Confirmed zero `--dangerously-skip-permissions` in production Antigravity bridge. | **VERIFIED PASS** (`test_15_conversational_secrets_and_antigravity_governance`) |
+
+---
+
+## 8. Next Steps & Governance
 
 1. Branch `feat/orion-m5-personal-assistant` pushed to GitHub.
 2. Open Draft Pull Request for Milestone M5 targeting `feat/orion-m4-console-workbench` (or `main`).

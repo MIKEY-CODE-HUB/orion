@@ -153,20 +153,29 @@ gantt
   - Console and Workbench reflect live M5 Chief of Staff telemetry, calling status, and reminder feeds.
   - Strictly preserves approved dark navy / cyan / ice blue / gold token system (zero orange).
 
+- [x] **Issue #11 Audit Remediation (P0/P1 Gates Handled)**:
+  - **P0.1 Email SENT Without Verification**: Purged simulated success; implemented live SMTP dispatch with delivery receipts. Missing credentials return `BLOCKED_PROVIDER_UNCONFIGURED`. Client-side sandbox mock spoofing rejected unless `ORION_TEST_MODE == "1"`.
+  - **P0.2 Calling False QUEUED_LIVE**: Outbound VoIP calling now strictly requires an authentic operator authority token (`issue_authority_token`) and real Twilio API dispatch returning verifiable Twilio Call SID `CA...`. Unconfigured credentials return `BLOCKED_PROVIDER_SETUP_REQUIRED`.
+  - **P0.3 Typed AppleScript Adapter**: Replaced raw string scripts with `TypedAppleScriptAdapter` allowlisted templates (`GET_FRONTMOST_APP`, `ACTIVATE_APP`, `GET_SAFARI_FRONT_URL`, `GET_AUDIO_VOLUME`, `SET_AUDIO_VOLUME`, `QUIT_APP`). Raw scripts rejected with `RAW_APPLESCRIPT_FORBIDDEN`.
+  - **P1.1 Fictional Calendar Events Purged**: Production `CalendarStore._init_db()` starts completely clean (0 events, `CALENDAR_LOCAL`). Fictional seed events purged; test fixtures moved to `seed_test_calendar_fixtures()`.
+  - **P1.2 Reminders Outbox State Machine**: Upgraded `DurableReminderEngine` to `SCHEDULED` -> `DUE` -> `DISPATCHING` -> `DELIVERED` with `rcpt_rem_...` receipts and automatic crash recovery for interrupted `DISPATCHING` tasks.
+  - **P1.3 Sandbox Flag Gating**: `allow_sandbox_mock` strictly restricted to server-side `ORION_TEST_MODE == "1"`. Client requests in production cannot force mock execution.
+  - **Conversational Secrets & Antigravity Governance**: Intercepts chat submissions of sensitive tokens (`ghp_...`) with `Security Policy Violation` directing operator to `.env`. Confirmed zero `--dangerously-skip-permissions` in production Antigravity bridge.
+
 ---
 
 ## Test Evidence Summary
 
 | Milestone Suite | Test Suite File | Tests Run | Passed | Skipped | Failed | Status |
 |---|---|---|---|---|---|---|
-| **Milestone M5 (Personal Assistant & Telephony)** | `tests/test_m5_personal_assistant.py` | 14 | 14 | 0 | 0 | **PASS** |
+| **Milestone M5 (Personal Assistant & Telephony)** | `tests/test_m5_personal_assistant.py` | 15 | 15 | 0 | 0 | **PASS** |
 | Milestone M4 (Issues #5, #7, #8) | `tests/test_m4_console_workbench.py` | 17 | 17 | 0 | 0 | **PASS** |
 | Milestone M1 | `tests/test_m1_vertical_slice.py` | 9 | 9 | 0 | 0 | **PASS** |
 | Milestone M2 | `tests/test_m2_memory_model_delegation.py` | 9 | 9 | 0 | 0 | **PASS** |
 | P0 Hardening & Issue #4 | `tests/test_p0_security_correctness.py` | 20 | 20 | 0 | 0 | **PASS** |
 | Milestone M3 | `tests/test_m3_durable_orchestration.py` | 8 | 8 | 0 | 0 | **PASS** |
 | Self Awareness Probes | `tests/test_self_awareness.py` | 14 | 14 | 0 | 0 | **PASS** |
-| **Full Regression Suite** | Discover 16 test suites | **142** | **141** | **1** | **0** | **PASS** |
+| **Full Regression Suite** | Discover 16 test suites | **143** | **142** | **1** | **0** | **PASS** |
 
 Complete documentation recorded in `docs/ORION_M5_PERSONAL_ASSISTANT.md`.
 

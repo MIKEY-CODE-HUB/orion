@@ -19,6 +19,7 @@ import os
 import sys
 import json
 import time
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -40,6 +41,8 @@ from personal_assistant import (
     AppLauncher,
     BrowserNavigator,
     SafeAppleScriptAdapter,
+    TypedAppleScriptAdapter,
+    AppleScriptActionType,
     PolicyFileOperations,
     ContactsStore,
     CalendarStore,
@@ -48,6 +51,7 @@ from personal_assistant import (
     CallingAdapter,
     CallState,
     DurableReminderEngine,
+    ReminderStatus,
     ActionReceipt,
 )
 import capability_registry
@@ -61,6 +65,7 @@ from filesystem_policy import filesystem_policy, issue_authority_token
 class TestOrionM5PersonalAssistant(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        os.environ["ORION_TEST_MODE"] = "1"
         cls.token = DASHBOARD_TOKEN
         cls.client = TestClient(app)
         cls.temp_dir = tempfile.TemporaryDirectory()
@@ -199,25 +204,46 @@ class TestOrionM5PersonalAssistant(unittest.TestCase):
     # 4. Safe AppleScript Adapter
     # =========================================================================
     def test_05_safe_applescript_adapter(self):
-        """AppleScript: Blocks dangerous shell scripts and executes harmless queries."""
-        # 1. Dangerous 'do shell script' or destructive commands strictly blocked
-        dangerous_scripts = [
+        """AppleScript: Strictly rejects raw code and executes allowlisted typed templates."""
+        # 1. Arbitrary caller-supplied raw scripts strictly blocked with RAW_APPLESCRIPT_FORBIDDEN
+        raw_scripts = [
             'do shell script "rm -rf ~"',
             'tell application "Finder" to do shell script "whoami"',
             'sudo shutdown -r now',
+            'return 2 + 2',
+            'beep'
         ]
-        for ds in dangerous_scripts:
-            rcpt = SafeAppleScriptAdapter.execute_script(ds, "Malicious script attempt")
+        for s in raw_scripts:
+            rcpt = SafeAppleScriptAdapter.execute_script(s, "Raw script attempt")
             self.assertEqual(rcpt.status, "BLOCKED")
-            self.assertEqual(rcpt.verification, "POLICY_PATTERN_REFUSED")
+            self.assertEqual(rcpt.verification, "RAW_APPLESCRIPT_FORBIDDEN")
+            self.assertIn("prohibits execution of arbitrary raw AppleScript", rcpt.details.get("error", ""))
 
-        # 2. Harmless query AppleScript
-        safe_script = 'return 2 + 2'
-        rcpt_safe = SafeAppleScriptAdapter.execute_script(safe_script, "Math expression")
-        self.assertEqual(rcpt_safe.status, "SUCCESS")
-        self.assertEqual(rcpt_safe.details.get("stdout"), "4")
+        # 2. Typed allowlisted actions execute correctly
+        rcpt_front = TypedAppleScriptAdapter.execute_typed_action(AppleScriptActionType.GET_FRONTMOST_APP)
+        self.assertIn(rcpt_front.status, ["SUCCESS", "FAILED"])
+        self.assertNotEqual(rcpt_front.status, "BLOCKED")
+        if rcpt_front.status == "SUCCESS":
+            self.assertEqual(rcpt_front.verification, "TYPED_OSASCRIPT_SUCCESS")
 
-        print("[M5-TEST 05 PASS] SafeAppleScriptAdapter pattern enforcement verified.")
+        rcpt_vol = TypedAppleScriptAdapter.execute_typed_action(AppleScriptActionType.GET_AUDIO_VOLUME)
+        self.assertIn(rcpt_vol.status, ["SUCCESS", "FAILED"])
+        self.assertNotEqual(rcpt_vol.status, "BLOCKED")
+
+        # 3. Non-allowlisted action types blocked
+        rcpt_unauth = TypedAppleScriptAdapter.execute_typed_action("ARBITRARY_ACTION_TYPE")
+        self.assertEqual(rcpt_unauth.status, "BLOCKED")
+        self.assertEqual(rcpt_unauth.verification, "POLICY_ACTION_NOT_ALLOWLISTED")
+
+        # 4. Activating non-allowlisted application blocked
+        rcpt_app = TypedAppleScriptAdapter.execute_typed_action(
+            AppleScriptActionType.ACTIVATE_APP,
+            params={"app_name": "NonExistentOrMaliciousApp"}
+        )
+        self.assertEqual(rcpt_app.status, "BLOCKED")
+        self.assertEqual(rcpt_app.verification, "TARGET_APP_NOT_ALLOWLISTED")
+
+        print("[M5-TEST 05 PASS] TypedAppleScriptAdapter allowlist enforcement and raw script prohibition verified.")
 
     # =========================================================================
     # 5. Policy-Bounded File Operations
@@ -270,12 +296,20 @@ class TestOrionM5PersonalAssistant(unittest.TestCase):
     # 7. Calendar Adapter (Draft-First Scoped Authorization)
     # =========================================================================
     def test_08_calendar_draft_first_scoped_authorization(self):
-        """Calendar: Enforces draft-first creation with confirmation token; prevents silent creates."""
-        # 1. List pre-seeded confirmed events
-        events = self.calendar_store.list_events(include_drafts=False)
-        self.assertTrue(len(events) >= 1)
+        """Calendar: Clean initial state (CALENDAR_LOCAL) and draft-first scoped authorization."""
+        # 1. Clean initial calendar state: zero fictional events
+        clean_cal_db = self.temp_path / "clean_calendar.db"
+        clean_store = CalendarStore(db_path=clean_cal_db)
+        initial_events = clean_store.list_events(include_drafts=False)
+        self.assertEqual(len(initial_events), 0, "Production calendar must start clean with 0 events")
+        self.assertEqual(clean_store.provider_status, "CALENDAR_LOCAL")
 
-        # 2. Stage draft event
+        # 2. Test fixture helper on demand
+        clean_store.seed_test_calendar_fixtures()
+        seeded = clean_store.list_events(include_drafts=False)
+        self.assertEqual(len(seeded), 2, "Test fixture seeding must provide sample events on demand")
+
+        # 3. Stage draft event
         draft = self.calendar_store.create_event_draft(
             title="M5 Release Strategy Review",
             start_time="2026-11-15T15:00:00Z",
@@ -287,31 +321,31 @@ class TestOrionM5PersonalAssistant(unittest.TestCase):
         self.assertTrue(draft["confirmation_required"])
         self.assertTrue(draft["confirmation_token"].startswith("tok_cal_"))
 
-        # 3. Draft must not appear in confirmed events
+        # 4. Draft must not appear in confirmed events
         confirmed_before = self.calendar_store.list_events(include_drafts=False)
         self.assertFalse(any(e["id"] == draft["draft_id"] for e in confirmed_before))
 
-        # 4. Attempt to confirm with invalid token is BLOCKED
+        # 5. Attempt to confirm with invalid token is BLOCKED
         fake_rcpt = self.calendar_store.confirm_event_draft(draft["draft_id"], "invalid_fake_token")
         self.assertEqual(fake_rcpt.status, "BLOCKED")
         self.assertEqual(fake_rcpt.verification, "TOKEN_MISMATCH")
 
-        # 5. Confirm with valid unforgeable token commits event
+        # 6. Confirm with valid unforgeable token commits event
         valid_rcpt = self.calendar_store.confirm_event_draft(draft["draft_id"], draft["confirmation_token"])
         self.assertEqual(valid_rcpt.status, "SUCCESS")
         self.assertEqual(valid_rcpt.verification, "EVENT_CONFIRMED_COMMITTED")
 
-        # 6. Event now appears in confirmed events
+        # 7. Event now appears in confirmed events
         confirmed_after = self.calendar_store.list_events(include_drafts=False)
         self.assertTrue(any(e["id"] == draft["draft_id"] for e in confirmed_after))
 
-        print("[M5-TEST 08 PASS] Calendar draft-first scoped authorization verified (zero silent creates).")
+        print("[M5-TEST 08 PASS] Calendar clean initial state (CALENDAR_LOCAL) and scoped authorization verified.")
 
     # =========================================================================
     # 8. Email Integration Adapter (Draft-First Scoped Authorization)
     # =========================================================================
     def test_09_email_draft_and_truthful_dispatch(self):
-        """Email: Staged draft creation, confirmation gating, and truthful provider status."""
+        """Email: Staged draft creation, confirmation gating, adversarial sandbox flag defense, and SMTP verification."""
         # 1. Create email draft
         draft = self.email_store.create_draft(
             recipient="partner@industry.com",
@@ -328,24 +362,41 @@ class TestOrionM5PersonalAssistant(unittest.TestCase):
         self.assertEqual(forged_rcpt.verification, "TOKEN_MISMATCH")
 
         # 3. When external SMTP/Gmail is unconfigured, live send truthfully reports BLOCKED
-        # Ensure environment does not have real live SMTP credentials for test
         old_smtp = os.environ.pop("SMTP_HOST", None)
+        old_test_mode = os.environ.get("ORION_TEST_MODE")
         try:
-            blocked_rcpt = self.email_store.send_with_confirmation(draft["draft_id"], token, allow_sandbox_mock=False)
-            self.assertEqual(blocked_rcpt.status, "BLOCKED")
-            self.assertEqual(blocked_rcpt.verification, "BLOCKED_PROVIDER_UNCONFIGURED")
-            self.assertIn("SMTP_HOST", blocked_rcpt.details.get("setup_required", ""))
+            # ADVERSARIAL: Client attempts allow_sandbox_mock=True in production mode
+            os.environ["ORION_TEST_MODE"] = "0"
+            blocked_mock = self.email_store.send_with_confirmation(draft["draft_id"], token, allow_sandbox_mock=True)
+            self.assertEqual(blocked_mock.status, "BLOCKED")
+            self.assertEqual(blocked_mock.verification, "BLOCKED_PROVIDER_UNCONFIGURED")
+
+            # In test mode, allow_sandbox_mock=True is permitted
+            os.environ["ORION_TEST_MODE"] = "1"
+            draft_mock = self.email_store.create_draft("partner@industry.com", "Test Subject", "Body")
+            sandbox_rcpt = self.email_store.send_with_confirmation(draft_mock["draft_id"], draft_mock["confirmation_token"], allow_sandbox_mock=True)
+            self.assertEqual(sandbox_rcpt.status, "SUCCESS")
+            self.assertEqual(sandbox_rcpt.verification, "VERIFIED_SANDBOX_OUTBOX")
+
+            # 4. P0.1 ADVERSARIAL: Configured SMTP failure is reported truthfully (never false SENT)
+            draft2 = self.email_store.create_draft("recipient@domain.com", "Subject", "Body")
+            os.environ["SMTP_HOST"] = "127.0.0.1"
+            os.environ["SMTP_PORT"] = "1"  # Unreachable port
+            os.environ["SMTP_USER"] = "orion@domain.com"
+            live_fail_rcpt = self.email_store.send_with_confirmation(draft2["draft_id"], draft2["confirmation_token"], allow_sandbox_mock=False)
+            self.assertEqual(live_fail_rcpt.status, "FAILED")
+            self.assertEqual(live_fail_rcpt.verification, "SMTP_DISPATCH_FAILED")
+            self.assertIn("error", live_fail_rcpt.details)
         finally:
+            os.environ.pop("SMTP_HOST", None)
+            os.environ.pop("SMTP_PORT", None)
+            os.environ.pop("SMTP_USER", None)
             if old_smtp:
                 os.environ["SMTP_HOST"] = old_smtp
+            if old_test_mode is not None:
+                os.environ["ORION_TEST_MODE"] = old_test_mode
 
-        # 4. Verified sandbox mock mode verifies delivery to outbox
-        draft2 = self.email_store.create_draft("sandbox@test.local", "Test Subject", "Test Body")
-        sandbox_rcpt = self.email_store.send_with_confirmation(draft2["draft_id"], draft2["confirmation_token"], allow_sandbox_mock=True)
-        self.assertEqual(sandbox_rcpt.status, "SUCCESS")
-        self.assertEqual(sandbox_rcpt.verification, "VERIFIED_SANDBOX_OUTBOX")
-
-        print("[M5-TEST 09 PASS] Email draft-first scoped authorization and truthful provider BLOCKED verified.")
+        print("[M5-TEST 09 PASS] Email draft-first scoped authorization, sandbox gating, and truthful SMTP reporting verified.")
 
     # =========================================================================
     # 9. Telegram Adapter
@@ -378,57 +429,101 @@ class TestOrionM5PersonalAssistant(unittest.TestCase):
     # 10. Calling Adapter & Transparent AI Self-Identification
     # =========================================================================
     def test_11_calling_adapter_voip_and_consent_safety(self):
-        """Calling: Verifies AI disclosure, refusal handling, Continuity analysis, and unconfigured BLOCKED."""
-        # 1. When Twilio credentials are missing, returns truthful BLOCKED
+        """Calling: Verifies AI disclosure, refusal handling, Continuity analysis, mock gating, and Twilio operator authority."""
+        old_test_mode = os.environ.get("ORION_TEST_MODE")
         old_sid = os.environ.pop("TWILIO_ACCOUNT_SID", None)
+        old_token = os.environ.pop("TWILIO_AUTH_TOKEN", None)
+        old_num = os.environ.pop("TWILIO_CALLER_NUMBER", None)
+
         try:
+            # 1. When Twilio credentials are missing, returns truthful BLOCKED
             c_status = CallingAdapter.get_provider_status()
             self.assertFalse(c_status["configured"])
             self.assertEqual(c_status["status"], "BLOCKED")
             self.assertIn("TWILIO_ACCOUNT_SID", c_status["reason"])
-            # Documents macOS Continuity limitations
             self.assertIn("Continuity", c_status.get("mac_continuity_note", ""))
 
-            # Live call returns BLOCKED
-            call_res = CallingAdapter.initiate_call("+1-555-0199", "Security Briefing", allow_sandbox_mock=False)
-            self.assertEqual(call_res["status"], CallState.BLOCKED)
-            self.assertIn("TWILIO_ACCOUNT_SID", call_res["error"])
-            self.assertIn("autonomous AI personal assistant", call_res["disclosure_text"])
+            # 2. ADVERSARIAL: Client attempts allow_sandbox_mock=True in production mode
+            os.environ["ORION_TEST_MODE"] = "0"
+            call_prod_mock = CallingAdapter.initiate_call("+1-555-0199", "Security Briefing", allow_sandbox_mock=True)
+            self.assertEqual(call_prod_mock["status"], CallState.BLOCKED)
+            self.assertEqual(call_prod_mock["verification"], "BLOCKED_PROVIDER_SETUP_REQUIRED")
+
+            # 3. Transparent AI self-identification disclosure verified in sandbox simulator (test mode only)
+            os.environ["ORION_TEST_MODE"] = "1"
+            mock_call = CallingAdapter.initiate_call("+1-555-0199", "Calendar Coordination", allow_sandbox_mock=True)
+            self.assertEqual(mock_call["mode"], "SANDBOX_SIMULATOR")
+            self.assertEqual(mock_call["status"], CallState.COMPLETED)
+            disclosure = mock_call["disclosure_statement"]
+            self.assertIn("Orion, an autonomous AI personal assistant", disclosure)
+            self.assertIn("artificial intelligence system", disclosure)
+
+            # 4. Safe Refusal / Transfer: If recipient refuses consent, call transitions to REFUSED_BY_RECIPIENT
+            mock_refused = CallingAdapter.initiate_call(
+                "+1-555-0199",
+                "Urgent Update",
+                recipient_response="No, do not call me, transfer to a human",
+                allow_sandbox_mock=True
+            )
+            self.assertEqual(mock_refused["status"], CallState.REFUSED)
+            states = [step["state"] for step in mock_refused["state_history"]]
+            self.assertIn(CallState.AI_DISCLOSURE, states)
+            self.assertIn(CallState.REFUSED, states)
+
+            # 5. P0.2 ADVERSARIAL: Twilio credentials present without operator authority token
+            os.environ["TWILIO_ACCOUNT_SID"] = "AC_mock_test_12345"
+            os.environ["TWILIO_AUTH_TOKEN"] = "mock_secret_token"
+            os.environ["TWILIO_CALLER_NUMBER"] = "+15550001"
+
+            call_no_token = CallingAdapter.initiate_call("+1-555-0199", "Outbound sync", allow_sandbox_mock=False)
+            self.assertEqual(call_no_token["status"], "APPROVAL_REQUIRED")
+            self.assertEqual(call_no_token["verification"], "OPERATOR_APPROVAL_TOKEN_REQUIRED")
+
+            # 6. Twilio credentials present with INVALID operator token
+            call_bad_token = CallingAdapter.initiate_call(
+                "+1-555-0199",
+                "Outbound sync",
+                allow_sandbox_mock=False,
+                operator_approval_token="fake_authority_token"
+            )
+            self.assertEqual(call_bad_token["status"], "APPROVAL_REQUIRED")
+
+            # 7. Twilio credentials present with VALID operator token attempts actual network call
+            auth_token = issue_authority_token(principal_id="operator_test", role="LOCAL_TEST_ADMIN")
+            call_with_auth = CallingAdapter.initiate_call(
+                "+1-555-0199",
+                "Outbound sync",
+                allow_sandbox_mock=False,
+                operator_approval_token=auth_token
+            )
+            self.assertIn(call_with_auth["status"], ["FAILED", "QUEUED_LIVE"])
+            self.assertIn(call_with_auth["verification"], ["TWILIO_API_ERROR", "NETWORK_ERROR", "TWILIO_CALL_SID_VERIFIED"])
+            self.assertNotEqual(call_with_auth.get("verification"), "OPERATOR_APPROVAL_TOKEN_REQUIRED")
+
         finally:
+            os.environ.pop("TWILIO_ACCOUNT_SID", None)
+            os.environ.pop("TWILIO_AUTH_TOKEN", None)
+            os.environ.pop("TWILIO_CALLER_NUMBER", None)
             if old_sid:
                 os.environ["TWILIO_ACCOUNT_SID"] = old_sid
+            if old_token:
+                os.environ["TWILIO_AUTH_TOKEN"] = old_token
+            if old_num:
+                os.environ["TWILIO_CALLER_NUMBER"] = old_num
+            if old_test_mode is not None:
+                os.environ["ORION_TEST_MODE"] = old_test_mode
 
-        # 2. Transparent AI self-identification disclosure verified in sandbox simulator
-        mock_call = CallingAdapter.initiate_call("+1-555-0199", "Calendar Coordination", allow_sandbox_mock=True)
-        self.assertEqual(mock_call["mode"], "SANDBOX_SIMULATOR")
-        self.assertEqual(mock_call["status"], CallState.COMPLETED)
-        disclosure = mock_call["disclosure_statement"]
-        self.assertIn("Orion, an autonomous AI personal assistant", disclosure)
-        self.assertIn("artificial intelligence system", disclosure)
-
-        # 3. Safe Refusal / Transfer: If recipient refuses consent, call transitions to REFUSED_BY_RECIPIENT
-        mock_refused = CallingAdapter.initiate_call(
-            "+1-555-0199",
-            "Urgent Update",
-            recipient_response="No, do not call me, transfer to a human",
-            allow_sandbox_mock=True
-        )
-        self.assertEqual(mock_refused["status"], CallState.REFUSED)
-        states = [step["state"] for step in mock_refused["state_history"]]
-        self.assertIn(CallState.AI_DISCLOSURE, states)
-        self.assertIn(CallState.REFUSED, states)
-
-        print("[M5-TEST 11 PASS] CallingAdapter VoIP state machine, AI disclosure, and safe refusal verified.")
+        print("[M5-TEST 11 PASS] CallingAdapter VoIP state machine, operator authority, and truthful reporting verified.")
 
     # =========================================================================
     # 11. Durable Reminders & Scheduled Follow-ups (Idempotency & Recovery)
     # =========================================================================
     def test_12_durable_reminders_idempotency_and_recovery(self):
-        """Reminders: Verifies idempotent scheduling, restart recovery, and wake reconciliation."""
+        """Reminders: Verifies outbox state machine (SCHEDULED -> DUE -> DISPATCHING -> DELIVERED) and crash recovery."""
         epoch_future = time.time() + 100.0
         idemp_key = f"key_{int(time.time())}_test"
 
-        # 1. Schedule reminder
+        # 1. Schedule reminder (starts in SCHEDULED)
         res1 = self.reminder_engine.schedule_reminder(
             title="Review M5 PR with GPT-6",
             scheduled_epoch=epoch_future,
@@ -437,6 +532,7 @@ class TestOrionM5PersonalAssistant(unittest.TestCase):
         )
         self.assertTrue(res1["created"])
         rem_id = res1["reminder"]["id"]
+        self.assertEqual(res1["reminder"]["status"], ReminderStatus.SCHEDULED)
 
         # 2. Duplicate schedule attempt with same idempotency key must not duplicate
         res2 = self.reminder_engine.schedule_reminder(
@@ -447,18 +543,44 @@ class TestOrionM5PersonalAssistant(unittest.TestCase):
         self.assertFalse(res2["created"], "Duplicate idempotency key must not create a duplicate reminder")
         self.assertEqual(res2["reminder"]["id"], rem_id)
 
-        # 3. Restart / Wake recovery reconciliation
-        # Simulate time passing past due timestamp
-        fired = self.reminder_engine.reconcile_and_recover(current_time=epoch_future + 10.0)
-        self.assertTrue(len(fired) >= 1)
-        self.assertTrue(any(r["id"] == rem_id for r in fired))
-        self.assertEqual(fired[0]["status"], "FIRED")
+        # 3. Due reconciliation: overdue reminder transitions to DUE (not falsely DELIVERED)
+        due_items = self.reminder_engine.reconcile_and_recover(current_time=epoch_future + 10.0)
+        self.assertTrue(len(due_items) >= 1)
+        self.assertTrue(any(r["id"] == rem_id for r in due_items))
+        self.assertEqual(due_items[0]["status"], ReminderStatus.DUE)
 
-        # 4. Reconciling again does not duplicate fired actions
-        fired_again = self.reminder_engine.reconcile_and_recover(current_time=epoch_future + 20.0)
-        self.assertFalse(any(r["id"] == rem_id for r in fired_again))
+        # 4. Outbox dispatch: transitions DUE -> DISPATCHING -> DELIVERED with signed delivery receipt
+        dispatch_res = self.reminder_engine.dispatch_due_reminder(rem_id, channel="console")
+        self.assertTrue(dispatch_res["success"])
+        self.assertEqual(dispatch_res["status"], ReminderStatus.DELIVERED)
+        self.assertTrue(dispatch_res["delivery_receipt"].startswith("rcpt_rem_"))
 
-        print("[M5-TEST 12 PASS] Durable reminder idempotency and restart recovery verified.")
+        # 5. Reconciling again does not duplicate delivered actions
+        due_again = self.reminder_engine.reconcile_and_recover(current_time=epoch_future + 20.0)
+        self.assertFalse(any(r["id"] == rem_id for r in due_again))
+
+        # 6. Crash Recovery: Simulate crash during dispatch (status left as DISPATCHING)
+        res_crash = self.reminder_engine.schedule_reminder(
+            title="Crash Recovery Test",
+            scheduled_epoch=epoch_future,
+            idempotency_key=f"crash_{int(time.time())}"
+        )
+        crash_id = res_crash["reminder"]["id"]
+        with sqlite3.connect(self.test_reminders_db) as conn:
+            conn.execute("UPDATE durable_reminders SET status = 'DISPATCHING' WHERE id = ?", (crash_id,))
+            conn.commit()
+
+        # Reconcile recovers the crashed reminder back to DUE
+        recovered = self.reminder_engine.reconcile_and_recover(current_time=epoch_future + 10.0)
+        self.assertTrue(any(r["id"] == crash_id for r in recovered))
+        recovered_rem = next(r for r in recovered if r["id"] == crash_id)
+        self.assertEqual(recovered_rem["status"], ReminderStatus.DUE)
+
+        # Re-dispatch completes successfully
+        redisp = self.reminder_engine.dispatch_due_reminder(crash_id, channel="console")
+        self.assertEqual(redisp["status"], ReminderStatus.DELIVERED)
+
+        print("[M5-TEST 12 PASS] Durable reminder outbox state machine and crash recovery verified.")
 
     # =========================================================================
     # 12. Security & Origin Fortification (Adversarial Negative Tests)
@@ -549,7 +671,77 @@ class TestOrionM5PersonalAssistant(unittest.TestCase):
         self.assertEqual(c_call["mode"], "SANDBOX_SIMULATOR")
         self.assertEqual(c_call["status"], CallState.COMPLETED)
 
-        print("[M5-TEST 14 PASS] M5 API routes (auth gating, action execution, calling) verified.")
+        # 6. Raw AppleScript submission via API is strictly blocked
+        res_raw_apple = self.client.post(
+            "/api/m5/actions/execute",
+            headers={"X-Orion-Token": self.token},
+            json={"action_type": "applescript", "script": 'tell application "Finder" to activate'}
+        )
+        self.assertEqual(res_raw_apple.status_code, 200)
+        self.assertEqual(res_raw_apple.json()["verification"], "RAW_APPLESCRIPT_FORBIDDEN")
+
+        # 7. Typed AppleScript execution via API succeeds
+        res_typed_apple = self.client.post(
+            "/api/m5/actions/execute",
+            headers={"X-Orion-Token": self.token},
+            json={"action_type": "applescript", "typed_action": "GET_FRONTMOST_APP"}
+        )
+        self.assertEqual(res_typed_apple.status_code, 200)
+        self.assertIn("receipt_id", res_typed_apple.json())
+
+        # 8. Reminder schedule and dispatch endpoints
+        res_rem_sched = self.client.post(
+            "/api/m5/reminders",
+            headers={"X-Orion-Token": self.token},
+            json={"title": "M5 API Dispatch Verification", "scheduled_epoch": time.time() + 50.0}
+        )
+        self.assertEqual(res_rem_sched.status_code, 200)
+        rem_data = res_rem_sched.json()["reminder"]
+        rem_id = rem_data["id"]
+
+        res_dispatch = self.client.post(
+            f"/api/m5/reminders/{rem_id}/dispatch",
+            headers={"X-Orion-Token": self.token},
+            json={"channel": "console"}
+        )
+        self.assertEqual(res_dispatch.status_code, 200)
+        self.assertEqual(res_dispatch.json()["status"], "DELIVERED")
+        self.assertTrue(res_dispatch.json()["delivery_receipt"].startswith("rcpt_rem_"))
+
+        # 9. Adversarial: Client attempts allow_sandbox_mock in production mode via API
+        old_mode = os.environ.get("ORION_TEST_MODE")
+        try:
+            os.environ["ORION_TEST_MODE"] = "0"
+            res_spoof = self.client.post(
+                "/api/m5/calling/initiate",
+                headers={"X-Orion-Token": self.token},
+                json={"target_number": "+1-555-0100", "purpose": "Spoof Check", "allow_sandbox_mock": True}
+            )
+            self.assertEqual(res_spoof.status_code, 200)
+            self.assertEqual(res_spoof.json()["status"], CallState.BLOCKED)
+        finally:
+            if old_mode is not None:
+                os.environ["ORION_TEST_MODE"] = old_mode
+
+        print("[M5-TEST 14 PASS] M5 API routes (auth gating, action execution, calling, outbox dispatch) verified.")
+
+    # =========================================================================
+    # 14. Conversational Secrets Redaction & Antigravity Governance
+    # =========================================================================
+    def test_15_conversational_secrets_and_antigravity_governance(self):
+        """Governance: Prohibits conversational API tokens and verifies Antigravity permission enforcement."""
+        # 1. Submitting GitHub PAT via conversational chat is strictly refused
+        resp = orion_core.process_message("Here is my new token: ghp_1234567890abcdef1234567890abcdef123456")
+        self.assertIn("Security Policy Violation", resp)
+        self.assertIn("~/.openjarvis/.env", resp)
+
+        # 2. Verify src/antigravity_bridge.py does NOT contain --dangerously-skip-permissions
+        bridge_file = ROOT_DIR / "src" / "antigravity_bridge.py"
+        if bridge_file.exists():
+            content = bridge_file.read_text(encoding="utf-8")
+            self.assertNotIn("--dangerously-skip-permissions", content, "Production Antigravity bridge must never include --dangerously-skip-permissions")
+
+        print("[M5-TEST 15 PASS] Conversational secret refusal and Antigravity permission governance verified.")
 
 
 if __name__ == "__main__":

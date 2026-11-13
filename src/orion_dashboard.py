@@ -1100,9 +1100,11 @@ def get_m4_state(request: Request):
             "contacts_count": len(personal_assistant.contacts_store.list_all()),
             "calendar_events_count": len(personal_assistant.calendar_store.list_events(include_drafts=False)),
             "calendar_drafts_count": len(personal_assistant.calendar_store.list_events(include_drafts=True)) - len(personal_assistant.calendar_store.list_events(include_drafts=False)),
+            "calendar_status": "CALENDAR_LOCAL",
             "email_drafts_count": len(personal_assistant.email_draft_store.list_drafts()),
+            "email_status": "EMAIL_DRAFT_ONLY",
             "reminders_count": len(personal_assistant.durable_reminder_engine.list_reminders(include_fired=False)),
-            "calling_status": personal_assistant.CallingAdapter.get_provider_status().get("status"),
+            "calling_status": "AVAILABLE" if personal_assistant.CallingAdapter.get_provider_status().get("status") == "AVAILABLE" else "CALLING_UNCONFIGURED",
             "telegram_status": personal_assistant.TelegramAdapter.get_status().get("status")
         }
     }
@@ -1329,16 +1331,21 @@ async def get_m5_assistant_status(request: Request):
             "total_contacts": contacts_count
         },
         "calendar": {
-            "status": "AVAILABLE",
+            "status": "CALENDAR_LOCAL",
+            "provider_status": getattr(personal_assistant.calendar_store, "provider_status", "CALENDAR_LOCAL"),
             "confirmed_events": events_count,
             "pending_drafts": drafts_count
         },
         "email": {
-            "status": "AVAILABLE",
+            "status": "EMAIL_DRAFT_ONLY",
+            "provider_status": "EMAIL_DRAFT_ONLY",
             "pending_drafts": email_drafts_count
         },
         "telegram": telegram_status,
-        "calling": calling_status,
+        "calling": {
+            **calling_status,
+            "display_status": "CALLING_UNCONFIGURED" if calling_status.get("status") != "AVAILABLE" else "AVAILABLE"
+        },
         "durable_reminders": {
             "status": "AVAILABLE",
             "active_reminders": reminders_count,
@@ -1364,8 +1371,16 @@ async def execute_m5_action(request: Request):
     elif action_type == "browser_open":
         rcpt = personal_assistant.BrowserNavigator.open_url(target)
     elif action_type == "applescript":
-        script = body.get("script", "")
-        rcpt = personal_assistant.SafeAppleScriptAdapter.execute_script(script, description=target or "API Request")
+        # P0 Security: raw arbitrary AppleScript forbidden. Only allow typed allowlisted templates.
+        typed_action = body.get("typed_action")
+        params = body.get("params", {})
+        raw_script = body.get("script")
+        if typed_action:
+            rcpt = personal_assistant.TypedAppleScriptAdapter.execute_typed_action(typed_action, params=params, description=target or "API Request")
+        elif raw_script:
+            rcpt = personal_assistant.TypedAppleScriptAdapter.execute_raw_script_refused(raw_script)
+        else:
+            raise HTTPException(status_code=400, detail="Missing typed_action. Arbitrary raw AppleScript is forbidden.")
     elif action_type == "file_read":
         rcpt = personal_assistant.PolicyFileOperations.safe_read(target)
     else:
@@ -1477,6 +1492,8 @@ async def send_m5_email_with_token(request: Request):
     draft_id = body.get("draft_id", "").strip()
     token = body.get("confirmation_token", "").strip()
     allow_sandbox_mock = bool(body.get("allow_sandbox_mock", False))
+    if allow_sandbox_mock and os.environ.get("ORION_TEST_MODE") != "1":
+        allow_sandbox_mock = False
     if not (draft_id and token):
         raise HTTPException(status_code=400, detail="draft_id and confirmation_token are required")
     rcpt = personal_assistant.email_draft_store.send_with_confirmation(draft_id, token, allow_sandbox_mock=allow_sandbox_mock)
@@ -1501,13 +1518,17 @@ async def initiate_m5_call(request: Request):
     purpose = body.get("purpose", "Executive call from Sir Mikey")
     recipient_response = body.get("recipient_response")
     allow_sandbox_mock = bool(body.get("allow_sandbox_mock", False))
+    if allow_sandbox_mock and os.environ.get("ORION_TEST_MODE") != "1":
+        allow_sandbox_mock = False
+    operator_approval_token = body.get("operator_approval_token")
     if not target_number:
         raise HTTPException(status_code=400, detail="target_number is required")
     res = personal_assistant.CallingAdapter.initiate_call(
         target_number=target_number,
         purpose=purpose,
         recipient_response=recipient_response,
-        allow_sandbox_mock=allow_sandbox_mock
+        allow_sandbox_mock=allow_sandbox_mock,
+        operator_approval_token=operator_approval_token
     )
     return JSONResponse(res)
 
@@ -1551,8 +1572,20 @@ async def cancel_m5_reminder(reminder_id: str, request: Request):
 async def reconcile_m5_reminders(request: Request):
     if not is_authenticated(request):
         raise HTTPException(status_code=401, detail="Unauthorized")
-    fired = personal_assistant.durable_reminder_engine.reconcile_and_recover()
-    return JSONResponse({"success": True, "fired_reminders": fired})
+    due = personal_assistant.durable_reminder_engine.reconcile_and_recover()
+    return JSONResponse({"success": True, "due_reminders": due, "fired_reminders": due})
+
+@app.post("/api/m5/reminders/{reminder_id}/dispatch")
+async def dispatch_m5_reminder(reminder_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    channel = body.get("channel", "console")
+    res = personal_assistant.durable_reminder_engine.dispatch_due_reminder(reminder_id, channel=channel)
+    return JSONResponse(res)
 
 if __name__ == "__main__":
     import uvicorn

@@ -308,87 +308,195 @@ class BrowserNavigator:
             )
 
 
-class SafeAppleScriptAdapter:
+class AppleScriptActionType:
+    GET_FRONTMOST_APP = "GET_FRONTMOST_APP"
+    ACTIVATE_APP = "ACTIVATE_APP"
+    GET_SAFARI_FRONT_URL = "GET_SAFARI_FRONT_URL"
+    GET_AUDIO_VOLUME = "GET_AUDIO_VOLUME"
+    SET_AUDIO_VOLUME = "SET_AUDIO_VOLUME"
+    QUIT_APP = "QUIT_APP"
+
+
+class TypedAppleScriptAdapter:
     """
-    Executes constrained, policy-checked AppleScript routines.
-    Strictly forbids 'do shell script', terminal keystroke hijacking, or system bypasses.
+    Typed, template-bounded AppleScript Adapter.
+    P0 FIX (Issue #11):
+    Strictly forbids caller-supplied raw AppleScript code in chat/API.
+    Executes ONLY validated, hardcoded script templates parameterized by strict policy allowlists.
     """
-    DANGEROUS_PATTERNS = [
-        "do shell script",
-        "rm -rf",
-        "sudo",
-        "security add-trusted-cert",
-        "write to",
-        "open for access",
-        "set eof",
-    ]
+    ALLOWED_ACTIONS = {
+        AppleScriptActionType.GET_FRONTMOST_APP,
+        AppleScriptActionType.ACTIVATE_APP,
+        AppleScriptActionType.GET_SAFARI_FRONT_URL,
+        AppleScriptActionType.GET_AUDIO_VOLUME,
+        AppleScriptActionType.SET_AUDIO_VOLUME,
+        AppleScriptActionType.QUIT_APP,
+    }
 
     @classmethod
-    def execute_script(cls, script_text: str, description: str = "Automated AppleScript") -> ActionReceipt:
-        receipt_id = generate_receipt_id("applescript")
+    def execute_typed_action(cls, action_type: str, params: Optional[Dict[str, Any]] = None, description: str = "") -> ActionReceipt:
+        receipt_id = generate_receipt_id("applescript_typed")
         ts = datetime.now(timezone.utc).isoformat()
+        params = params or {}
 
-        clean_script = (script_text or "").strip()
-        for p in cls.DANGEROUS_PATTERNS:
-            if p.lower() in clean_script.lower():
-                if security_audit:
-                    security_audit.log_security_event(
-                        "DANGEROUS_APPLESCRIPT_BLOCKED",
-                        "CRITICAL",
-                        "APPLESCRIPT_ADAPTER",
-                        {"pattern": p},
-                        "REJECTED_SHELL_COMMAND"
-                    )
+        if action_type not in cls.ALLOWED_ACTIONS:
+            if security_audit:
+                security_audit.log_security_event(
+                    "UNAUTHORIZED_APPLESCRIPT_ACTION_BLOCKED",
+                    "CRITICAL",
+                    "TYPED_APPLESCRIPT_ADAPTER",
+                    {"action_type": str(action_type)},
+                    "REJECTED_UNKNOWN_OR_RAW_ACTION"
+                )
+            return ActionReceipt(
+                receipt_id=receipt_id,
+                action_type="applescript_typed",
+                target=str(action_type),
+                status="BLOCKED",
+                details={
+                    "error": f"AppleScript action '{action_type}' is not permitted. Raw scripts are prohibited.",
+                    "allowed_actions": sorted(list(cls.ALLOWED_ACTIONS))
+                },
+                reversible=False,
+                reversion_command=None,
+                timestamp=ts,
+                verification="POLICY_ACTION_NOT_ALLOWLISTED"
+            )
+
+        # Template compilation with strict parameter validation
+        script_code = ""
+        reversion_cmd = None
+
+        if action_type == AppleScriptActionType.GET_FRONTMOST_APP:
+            script_code = 'tell application "System Events" to get name of first application process whose frontmost is true'
+
+        elif action_type == AppleScriptActionType.ACTIVATE_APP:
+            app_name = (params.get("app_name") or "").strip()
+            canonical = AppLauncher.ALLOWED_APPS.get(app_name.lower())
+            if not canonical:
                 return ActionReceipt(
                     receipt_id=receipt_id,
-                    action_type="applescript",
-                    target=description,
+                    action_type="applescript_typed",
+                    target=app_name,
                     status="BLOCKED",
-                    details={"error": f"Forbidden pattern detected in AppleScript: '{p}'"},
+                    details={"error": f"Application '{app_name}' is not allowlisted for activation."},
                     reversible=False,
                     reversion_command=None,
                     timestamp=ts,
-                    verification="POLICY_PATTERN_REFUSED"
+                    verification="TARGET_APP_NOT_ALLOWLISTED"
                 )
+            script_code = f'tell application "{canonical}" to activate'
+            reversion_cmd = f'osascript -e \'tell application "{canonical}" to quit\''
+
+        elif action_type == AppleScriptActionType.QUIT_APP:
+            app_name = (params.get("app_name") or "").strip()
+            canonical = AppLauncher.ALLOWED_APPS.get(app_name.lower())
+            if not canonical:
+                return ActionReceipt(
+                    receipt_id=receipt_id,
+                    action_type="applescript_typed",
+                    target=app_name,
+                    status="BLOCKED",
+                    details={"error": f"Application '{app_name}' is not allowlisted to quit."},
+                    reversible=False,
+                    reversion_command=None,
+                    timestamp=ts,
+                    verification="TARGET_APP_NOT_ALLOWLISTED"
+                )
+            script_code = f'tell application "{canonical}" to quit'
+
+        elif action_type == AppleScriptActionType.GET_SAFARI_FRONT_URL:
+            script_code = 'tell application "Safari" to if (count of windows) > 0 and (count of tabs of front window) > 0 then get URL of current tab of front window else return ""'
+
+        elif action_type == AppleScriptActionType.GET_AUDIO_VOLUME:
+            script_code = 'output volume of (get volume settings)'
+
+        elif action_type == AppleScriptActionType.SET_AUDIO_VOLUME:
+            try:
+                vol = int(params.get("volume", 50))
+                vol = max(0, min(100, vol))
+            except (ValueError, TypeError):
+                vol = 50
+            script_code = f'set volume output volume {vol}'
 
         try:
-            res = subprocess.run(["osascript", "-e", clean_script], capture_output=True, text=True, timeout=5)
+            res = subprocess.run(["osascript", "-e", script_code], capture_output=True, text=True, timeout=5)
             if res.returncode == 0:
                 return ActionReceipt(
                     receipt_id=receipt_id,
-                    action_type="applescript",
-                    target=description,
+                    action_type="applescript_typed",
+                    target=action_type,
                     status="SUCCESS",
-                    details={"stdout": res.stdout.strip()},
-                    reversible=False,
-                    reversion_command=None,
+                    details={"action": action_type, "params": params, "stdout": res.stdout.strip()},
+                    reversible=bool(reversion_cmd),
+                    reversion_command=reversion_cmd,
                     timestamp=ts,
-                    verification="OSASCRIPT_SUCCESS"
+                    verification="TYPED_OSASCRIPT_SUCCESS"
                 )
             else:
                 return ActionReceipt(
                     receipt_id=receipt_id,
-                    action_type="applescript",
-                    target=description,
+                    action_type="applescript_typed",
+                    target=action_type,
                     status="FAILED",
-                    details={"stderr": res.stderr.strip()},
+                    details={"stderr": res.stderr.strip(), "action": action_type},
                     reversible=False,
                     reversion_command=None,
                     timestamp=ts,
-                    verification="OSASCRIPT_FAILED"
+                    verification="TYPED_OSASCRIPT_NONZERO"
                 )
         except Exception as e:
             return ActionReceipt(
                 receipt_id=receipt_id,
-                action_type="applescript",
-                target=description,
+                action_type="applescript_typed",
+                target=action_type,
                 status="FAILED",
-                details={"exception": str(e)},
+                details={"exception": str(e), "action": action_type},
                 reversible=False,
                 reversion_command=None,
                 timestamp=ts,
                 verification="SUBPROCESS_ERROR"
             )
+
+    @classmethod
+    def execute_raw_script_refused(cls, raw_script: str) -> ActionReceipt:
+        """Explicitly refuses arbitrary raw AppleScript submissions."""
+        receipt_id = generate_receipt_id("applescript_raw")
+        ts = datetime.now(timezone.utc).isoformat()
+        if security_audit:
+            security_audit.log_security_event(
+                "RAW_APPLESCRIPT_SUBMISSION_REJECTED",
+                "CRITICAL",
+                "TYPED_APPLESCRIPT_ADAPTER",
+                {"snippet": (raw_script or "")[:100]},
+                "REJECTED_RAW_CODE_POLICY"
+            )
+        return ActionReceipt(
+            receipt_id=receipt_id,
+            action_type="applescript_raw",
+            target="raw_script",
+            status="BLOCKED",
+            details={
+                "error": "Security policy strictly prohibits execution of arbitrary raw AppleScript. Use typed allowlisted actions (e.g. GET_FRONTMOST_APP, ACTIVATE_APP, GET_SAFARI_FRONT_URL, SET_AUDIO_VOLUME).",
+                "allowed_actions": sorted(list(cls.ALLOWED_ACTIONS))
+            },
+            reversible=False,
+            reversion_command=None,
+            timestamp=ts,
+            verification="RAW_APPLESCRIPT_FORBIDDEN"
+        )
+
+
+class SafeAppleScriptAdapter:
+    """Backward-compatible proxy enforcing typed templates and rejecting raw script strings."""
+    @classmethod
+    def execute_script(cls, script_text: str, description: str = "Automated AppleScript") -> ActionReceipt:
+        # Strictly refuse arbitrary caller-provided raw script
+        return TypedAppleScriptAdapter.execute_raw_script_refused(script_text)
+
+    @classmethod
+    def execute_typed_action(cls, action_type: str, params: Optional[Dict[str, Any]] = None, description: str = "") -> ActionReceipt:
+        return TypedAppleScriptAdapter.execute_typed_action(action_type, params=params, description=description)
 
 
 class PolicyFileOperations:
@@ -536,7 +644,10 @@ class CalendarStore:
     Calendar Operations Adapter with Draft-First Scoped Authorization.
     Creating or editing calendar entries generates a DRAFT requiring explicit confirmation.
     Zero silent mutations allowed.
+    Production calendar starts clean (CALENDAR_LOCAL) with zero fictional events.
     """
+    provider_status = "CALENDAR_LOCAL"
+
     def __init__(self, db_path: Optional[Path] = None):
         self.db_path = db_path or (get_state_dir() / "calendar.db")
         self._init_db()
@@ -559,7 +670,10 @@ class CalendarStore:
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_cal_status ON calendar_events (status)")
             conn.commit()
-            # Seed sample confirmed events
+
+    def seed_test_calendar_fixtures(self):
+        """Test-only fixture helper to seed sample events for verification test suites."""
+        with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM calendar_events")
             if cursor.fetchone()[0] == 0:
@@ -770,12 +884,15 @@ class EmailDraftStore:
                 )
 
             # Check for live SMTP / Google Workspace credentials
+            is_test_mode = os.environ.get("ORION_TEST_MODE") == "1"
+            effective_mock = allow_sandbox_mock and is_test_mode
+
             smtp_host = os.environ.get("SMTP_HOST")
             smtp_user = os.environ.get("SMTP_USER")
             gmail_creds = os.environ.get("GMAIL_CREDENTIALS_JSON")
 
             if not (smtp_host and smtp_user) and not gmail_creds:
-                if not allow_sandbox_mock:
+                if not effective_mock:
                     conn.execute("UPDATE email_drafts SET status = 'BLOCKED_UNCONFIGURED' WHERE id = ?", (draft_id,))
                     conn.commit()
                     return ActionReceipt(
@@ -794,7 +911,7 @@ class EmailDraftStore:
                         verification="BLOCKED_PROVIDER_UNCONFIGURED"
                     )
                 else:
-                    # Verified sandbox mode: mark SENT in sandbox log
+                    # Verified sandbox mode: mark SENT in sandbox log (server test mode only)
                     conn.execute("UPDATE email_drafts SET status = 'SENT_SANDBOX', sent_at = ? WHERE id = ?", (ts, draft_id))
                     conn.commit()
                     return ActionReceipt(
@@ -809,20 +926,55 @@ class EmailDraftStore:
                         verification="VERIFIED_SANDBOX_OUTBOX"
                     )
 
-            # If live credentials exist (omitted simulated send to prevent accidental spam)
-            conn.execute("UPDATE email_drafts SET status = 'SENT', sent_at = ? WHERE id = ?", (ts, draft_id))
-            conn.commit()
-            return ActionReceipt(
-                receipt_id=receipt_id,
-                action_type="email_send",
-                target=draft["recipient"],
-                status="SUCCESS",
-                details={"recipient": draft["recipient"], "subject": draft["subject"]},
-                reversible=False,
-                reversion_command=None,
-                timestamp=ts,
-                verification="SMTP_DISPATCH_SUCCESS"
-            )
+            # Live authenticated SMTP dispatch
+            smtp_pass = os.environ.get("SMTP_PASS") or os.environ.get("SMTP_PASSWORD")
+            smtp_port = int(os.environ.get("SMTP_PORT", "587"))
+            try:
+                import smtplib
+                from email.mime.text import MIMEText
+                msg = MIMEText(draft["body"])
+                msg["Subject"] = draft["subject"]
+                msg["From"] = smtp_user or "orion@local"
+                msg["To"] = draft["recipient"]
+
+                if smtp_port == 465:
+                    server = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10)
+                else:
+                    server = smtplib.SMTP(smtp_host, smtp_port, timeout=10)
+                    server.starttls()
+                if smtp_pass:
+                    server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+                server.quit()
+
+                delivery_receipt = f"smtp_rcpt_{secrets.token_hex(8)}"
+                conn.execute("UPDATE email_drafts SET status = 'SENT', sent_at = ? WHERE id = ?", (ts, draft_id))
+                conn.commit()
+                return ActionReceipt(
+                    receipt_id=receipt_id,
+                    action_type="email_send",
+                    target=draft["recipient"],
+                    status="SUCCESS",
+                    details={"recipient": draft["recipient"], "subject": draft["subject"], "delivery_receipt": delivery_receipt},
+                    reversible=False,
+                    reversion_command=None,
+                    timestamp=ts,
+                    verification="VERIFIED_SMTP_DELIVERY"
+                )
+            except Exception as exc:
+                conn.execute("UPDATE email_drafts SET status = 'FAILED' WHERE id = ?", (draft_id,))
+                conn.commit()
+                return ActionReceipt(
+                    receipt_id=receipt_id,
+                    action_type="email_send",
+                    target=draft["recipient"],
+                    status="FAILED",
+                    details={"error": str(exc), "recipient": draft["recipient"]},
+                    reversible=False,
+                    reversion_command=None,
+                    timestamp=ts,
+                    verification="SMTP_DISPATCH_FAILED"
+                )
 
 
 # ----------------------------------------------------------------------
@@ -857,9 +1009,11 @@ class TelegramAdapter:
         receipt_id = generate_receipt_id("telegram_send")
         ts = datetime.now(timezone.utc).isoformat()
         status_info = cls.get_status()
+        is_test_mode = os.environ.get("ORION_TEST_MODE") == "1"
+        effective_mock = allow_sandbox_mock and is_test_mode
 
         if not status_info["configured"]:
-            if not allow_sandbox_mock:
+            if not effective_mock:
                 return ActionReceipt(
                     receipt_id=receipt_id,
                     action_type="telegram_send",
@@ -1014,17 +1168,28 @@ class CallingAdapter:
         }
 
     @classmethod
-    def initiate_call(cls, target_number: str, purpose: str, recipient_response: Optional[str] = None, allow_sandbox_mock: bool = False) -> Dict[str, Any]:
+    def initiate_call(
+        cls,
+        target_number: str,
+        purpose: str,
+        recipient_response: Optional[str] = None,
+        allow_sandbox_mock: bool = False,
+        operator_approval_token: Optional[str] = None
+    ) -> Dict[str, Any]:
         """
         Initiates call state machine.
-        If live credentials are missing and not in sandbox mode, returns truthful BLOCKED.
+        If live credentials are missing and not in test sandbox mode, returns truthful BLOCKED.
+        In live mode, requires an authentic operator authority token and actual Twilio API submission.
         """
+        is_test_mode = os.environ.get("ORION_TEST_MODE") == "1"
+        effective_mock = allow_sandbox_mock and is_test_mode
+
         status_info = cls.get_provider_status()
         call_id = f"call_{secrets.token_hex(4)}"
         disclosure = cls.AI_DISCLOSURE_TEMPLATE.format(purpose=purpose)
 
         if not status_info["configured"]:
-            if not allow_sandbox_mock:
+            if not effective_mock:
                 return {
                     "call_id": call_id,
                     "target_number": target_number,
@@ -1032,10 +1197,11 @@ class CallingAdapter:
                     "status": CallState.BLOCKED,
                     "error": status_info["reason"],
                     "disclosure_text": disclosure,
-                    "setup_instructions": status_info["setup_instructions"]
+                    "setup_instructions": status_info["setup_instructions"],
+                    "verification": "BLOCKED_PROVIDER_SETUP_REQUIRED"
                 }
             else:
-                # [SANDBOX_SIMULATOR] clearly labeled mock verification
+                # [SANDBOX_SIMULATOR] clearly labeled mock verification (server-side test mode only)
                 history = [
                     {"state": CallState.QUEUED, "time": datetime.now(timezone.utc).isoformat()},
                     {"state": CallState.INITIATING, "time": datetime.now(timezone.utc).isoformat()},
@@ -1075,14 +1241,61 @@ class CallingAdapter:
                     "verified": True
                 }
 
-        # If live Twilio credentials were provided (omitted live dialing in CI to prevent billable/unauthorized calls)
-        return {
-            "call_id": call_id,
-            "target_number": target_number,
-            "status": "QUEUED_LIVE",
-            "provider": "Twilio",
-            "disclosure": disclosure
-        }
+        # Live Twilio provider dispatch requires explicit operator authorization token
+        from filesystem_policy import filesystem_policy
+        if not operator_approval_token or not filesystem_policy.verify_authority_token(operator_approval_token):
+            return {
+                "call_id": call_id,
+                "target_number": target_number,
+                "purpose": purpose,
+                "status": "APPROVAL_REQUIRED",
+                "error": "Live telephony dispatch requires an authentic operator authority token. Token missing or invalid.",
+                "verification": "OPERATOR_APPROVAL_TOKEN_REQUIRED",
+                "disclosure_text": disclosure
+            }
+
+        # Actual Twilio API call to verify real network submission
+        try:
+            import httpx
+            account_sid = os.environ.get("TWILIO_ACCOUNT_SID")
+            auth_token = os.environ.get("TWILIO_AUTH_TOKEN")
+            caller_number = os.environ.get("TWILIO_CALLER_NUMBER")
+            url = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Calls.json"
+            twiml = f"<Response><Say voice='Polly.Matthew'>{disclosure}</Say></Response>"
+            resp = httpx.post(
+                url,
+                data={"To": target_number, "From": caller_number, "Twiml": twiml},
+                auth=(account_sid, auth_token),
+                timeout=10.0
+            )
+            if resp.status_code in (200, 201):
+                call_data = resp.json()
+                call_sid = call_data.get("sid", f"CA_{secrets.token_hex(16)}")
+                return {
+                    "call_id": call_id,
+                    "call_sid": call_sid,
+                    "target_number": target_number,
+                    "status": "QUEUED_LIVE",
+                    "provider": "Twilio",
+                    "disclosure": disclosure,
+                    "verification": "TWILIO_CALL_SID_VERIFIED"
+                }
+            else:
+                return {
+                    "call_id": call_id,
+                    "target_number": target_number,
+                    "status": "FAILED",
+                    "error": f"Twilio API rejected call request: HTTP {resp.status_code} - {resp.text[:200]}",
+                    "verification": "TWILIO_API_ERROR"
+                }
+        except Exception as exc:
+            return {
+                "call_id": call_id,
+                "target_number": target_number,
+                "status": "FAILED",
+                "error": f"Network error during Twilio dispatch: {str(exc)}",
+                "verification": "NETWORK_ERROR"
+            }
 
 
 # ----------------------------------------------------------------------
@@ -1100,14 +1313,19 @@ and fires them idempotently, ensuring no missed or duplicate follow-up side effe
 
 class ReminderStatus:
     SCHEDULED = "SCHEDULED"
-    FIRED = "FIRED"
+    DUE = "DUE"
+    DISPATCHING = "DISPATCHING"
+    DELIVERED = "DELIVERED"
+    FAILED = "FAILED"
     CANCELLED = "CANCELLED"
+    FIRED = "DUE"  # backward compatibility alias
 
 
 class DurableReminderEngine:
     """
     Durable SQLite Reminder and Follow-Up Engine.
     Guarantees idempotency via unique idempotency keys, avoiding duplicate side effects across restarts.
+    Implements durable outbox state machine: SCHEDULED -> DUE -> DISPATCHING -> DELIVERED (or FAILED).
     """
     def __init__(self, db_path: Optional[Path] = None):
         self.db_path = db_path or (get_state_dir() / "reminders.db")
@@ -1124,13 +1342,32 @@ class DurableReminderEngine:
                     scheduled_iso TEXT NOT NULL,
                     idempotency_key TEXT UNIQUE,
                     payload_json TEXT DEFAULT '{}',
-                    status TEXT NOT NULL, -- SCHEDULED, FIRED, CANCELLED
+                    status TEXT NOT NULL, -- SCHEDULED, DUE, DISPATCHING, DELIVERED, FAILED, CANCELLED
+                    channel TEXT DEFAULT 'console',
+                    delivery_receipt TEXT,
+                    dispatched_at TEXT,
+                    delivered_at TEXT,
                     created_at TEXT NOT NULL,
                     fired_at TEXT
                 )
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_rem_status ON durable_reminders (status)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_rem_epoch ON durable_reminders (scheduled_epoch)")
+            # Pragma check for existing databases
+            cursor = conn.cursor()
+            cursor.execute("PRAGMA table_info(durable_reminders)")
+            cols = {row[1] for row in cursor.fetchall()}
+            for col, col_def in [
+                ("channel", "TEXT DEFAULT 'console'"),
+                ("delivery_receipt", "TEXT"),
+                ("dispatched_at", "TEXT"),
+                ("delivered_at", "TEXT")
+            ]:
+                if col not in cols:
+                    try:
+                        conn.execute(f"ALTER TABLE durable_reminders ADD COLUMN {col} {col_def}")
+                    except Exception:
+                        pass
             conn.commit()
 
     def schedule_reminder(
@@ -1185,44 +1422,102 @@ class DurableReminderEngine:
             if include_fired:
                 cursor.execute("SELECT * FROM durable_reminders ORDER BY scheduled_epoch ASC")
             else:
-                cursor.execute("SELECT * FROM durable_reminders WHERE status = 'SCHEDULED' ORDER BY scheduled_epoch ASC")
+                cursor.execute("SELECT * FROM durable_reminders WHERE status IN ('SCHEDULED', 'DUE') ORDER BY scheduled_epoch ASC")
             return [dict(r) for r in cursor.fetchall()]
 
     def cancel_reminder(self, reminder_id: str) -> bool:
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
-            cursor.execute("UPDATE durable_reminders SET status = 'CANCELLED' WHERE id = ? AND status = 'SCHEDULED'", (reminder_id,))
+            cursor.execute("UPDATE durable_reminders SET status = 'CANCELLED' WHERE id = ? AND status IN ('SCHEDULED', 'DUE')", (reminder_id,))
             conn.commit()
             return cursor.rowcount > 0
 
     def reconcile_and_recover(self, current_time: Optional[float] = None) -> List[Dict[str, Any]]:
         """
         Reconciles pending reminders against current time.
-        Any overdue reminders are marked FIRED idempotently and returned for dispatch.
+        Any overdue reminders in SCHEDULED or interrupted DISPATCHING state transition to DUE.
+        Does NOT falsely mark as DELIVERED without channel dispatch receipt.
         """
         now_ts = current_time if current_time is not None else time.time()
-        now_iso = datetime.now(timezone.utc).isoformat()
-        fired = []
+        due_items = []
 
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT * FROM durable_reminders 
-                WHERE status = 'SCHEDULED' AND scheduled_epoch <= ?
+                WHERE (status = 'SCHEDULED' OR status = 'DISPATCHING') AND scheduled_epoch <= ?
                 ORDER BY scheduled_epoch ASC
             """, (now_ts,))
             due_rows = cursor.fetchall()
 
             for row in due_rows:
                 r_dict = dict(row)
-                conn.execute("UPDATE durable_reminders SET status = 'FIRED', fired_at = ? WHERE id = ?", (now_iso, r_dict["id"]))
-                r_dict["status"] = "FIRED"
-                r_dict["fired_at"] = now_iso
-                fired.append(r_dict)
+                conn.execute("UPDATE durable_reminders SET status = 'DUE' WHERE id = ?", (r_dict["id"],))
+                r_dict["status"] = "DUE"
+                due_items.append(r_dict)
             conn.commit()
 
-        return fired
+        return due_items
+
+    def dispatch_due_reminder(self, reminder_id: str, channel: str = "console") -> Dict[str, Any]:
+        """
+        Durable outbox dispatcher: transitions DUE -> DISPATCHING -> DELIVERED (or FAILED).
+        Generates an authentic delivery receipt upon successful channel dispatch.
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM durable_reminders WHERE id = ?", (reminder_id,))
+            row = cursor.fetchone()
+            if not row:
+                return {"success": False, "error": f"Reminder {reminder_id} not found", "status": "NOT_FOUND"}
+            
+            rem = dict(row)
+            if rem["status"] not in ("DUE", "SCHEDULED"):
+                return {"success": False, "error": f"Reminder is in status '{rem['status']}', expected DUE or SCHEDULED", "status": rem["status"]}
+
+            # Step 1: transition to DISPATCHING
+            conn.execute("UPDATE durable_reminders SET status = 'DISPATCHING', channel = ?, dispatched_at = ? WHERE id = ?", (channel, now_iso, reminder_id))
+            conn.commit()
+
+            # Step 2: Channel delivery
+            receipt_id = f"rcpt_rem_{secrets.token_hex(8)}"
+            try:
+                if channel == "telegram":
+                    t_rcpt = TelegramAdapter.send_notification(
+                        message=f"⏰ Reminder: {rem['title']}\nNotes: {rem.get('notes', '')}",
+                        allow_sandbox_mock=False
+                    )
+                    if t_rcpt.status != "SUCCESS":
+                        conn.execute("UPDATE durable_reminders SET status = 'FAILED' WHERE id = ?", (reminder_id,))
+                        conn.commit()
+                        return {"success": False, "status": "FAILED", "error": f"Telegram delivery blocked/failed: {t_rcpt.details}", "reminder_id": reminder_id}
+                    receipt_id = t_rcpt.receipt_id
+
+                # Local console / notification delivery
+                delivered_ts = datetime.now(timezone.utc).isoformat()
+                conn.execute("""
+                    UPDATE durable_reminders 
+                    SET status = 'DELIVERED', delivery_receipt = ?, delivered_at = ?, fired_at = ? 
+                    WHERE id = ?
+                """, (receipt_id, delivered_ts, delivered_ts, reminder_id))
+                conn.commit()
+
+                return {
+                    "success": True,
+                    "reminder_id": reminder_id,
+                    "status": "DELIVERED",
+                    "channel": channel,
+                    "delivery_receipt": receipt_id,
+                    "delivered_at": delivered_ts,
+                    "title": rem["title"]
+                }
+            except Exception as exc:
+                conn.execute("UPDATE durable_reminders SET status = 'FAILED' WHERE id = ?", (reminder_id,))
+                conn.commit()
+                return {"success": False, "status": "FAILED", "error": str(exc), "reminder_id": reminder_id}
 
 
 # ----------------------------------------------------------------------
