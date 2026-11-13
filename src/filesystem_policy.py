@@ -13,7 +13,7 @@ import secrets
 from pathlib import Path
 from dataclasses import dataclass
 from datetime import datetime
-from typing import List, Optional, Any
+from typing import List, Optional, Any, Dict
 
 # Add src directory to path
 SRC_DIR = Path(__file__).resolve().parent
@@ -39,6 +39,7 @@ class AuthorityToken:
     """
     Unforgeable cryptographically signed capability token for administrative filesystem actions.
     P0 FIX (Issue #4): Eliminates spoofable caller string parameters.
+    P1 FIX (Issue #12): Scoped to specific action and target, with single-use replay protection.
     """
     principal_id: str
     role: str  # 'OWNER', 'SUPERVISOR', 'LOCAL_TEST_ADMIN'
@@ -46,13 +47,26 @@ class AuthorityToken:
     issued_at: float
     expires_at: float
     signature: str
+    action: str = "*"
+    target: str = "*"
+    purpose: str = "*"
+    single_use: bool = True
 
     @classmethod
-    def create(cls, principal_id: str, role: str, ttl_seconds: float = 300.0) -> "AuthorityToken":
+    def create(
+        cls,
+        principal_id: str,
+        role: str,
+        ttl_seconds: float = 300.0,
+        action: str = "*",
+        target: str = "*",
+        purpose: str = "*",
+        single_use: bool = True
+    ) -> "AuthorityToken":
         nonce = secrets.token_hex(16)
         now = time.time()
         expires = now + ttl_seconds
-        payload = f"{principal_id}:{role}:{nonce}:{now}:{expires}".encode("utf-8")
+        payload = f"{principal_id}:{role}:{nonce}:{now}:{expires}:{action}:{target}:{purpose}:{int(single_use)}".encode("utf-8")
         sig = hmac.new(_SERVER_SECRET, payload, hashlib.sha256).hexdigest()
         return cls(
             principal_id=principal_id,
@@ -61,21 +75,52 @@ class AuthorityToken:
             issued_at=now,
             expires_at=expires,
             signature=sig,
+            action=action,
+            target=target,
+            purpose=purpose,
+            single_use=single_use
         )
 
     def verify(self) -> bool:
         """Verify HMAC signature integrity and token expiration."""
         if time.time() > self.expires_at:
             return False
-        payload = f"{self.principal_id}:{self.role}:{self.nonce}:{self.issued_at}:{self.expires_at}".encode("utf-8")
+        # 1. Try scoped payload
+        payload = f"{self.principal_id}:{self.role}:{self.nonce}:{self.issued_at}:{self.expires_at}:{self.action}:{self.target}:{self.purpose}:{int(self.single_use)}".encode("utf-8")
         expected_sig = hmac.new(_SERVER_SECRET, payload, hashlib.sha256).hexdigest()
-        return hmac.compare_digest(self.signature, expected_sig)
+        if hmac.compare_digest(self.signature, expected_sig):
+            return True
+        # 2. Backward compatibility fallback for legacy tokens without scope
+        legacy_payload = f"{self.principal_id}:{self.role}:{self.nonce}:{self.issued_at}:{self.expires_at}".encode("utf-8")
+        legacy_sig = hmac.new(_SERVER_SECRET, legacy_payload, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(self.signature, legacy_sig)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+_CONSUMED_NONCES = set()
+
+def consume_token_nonce(nonce: str) -> bool:
+    """Consumes a nonce once; returns False if already replayed."""
+    if nonce in _CONSUMED_NONCES:
+        return False
+    _CONSUMED_NONCES.add(nonce)
+    return True
+
+def reset_consumed_nonces_for_test():
+    """Testing helper to reset replay tracking."""
+    _CONSUMED_NONCES.clear()
 
 
 def issue_authority_token(
     principal_id: str = "orion_server_supervisor",
     role: str = "SUPERVISOR",
-    ttl_seconds: float = 300.0
+    ttl_seconds: float = 300.0,
+    action: str = "*",
+    target: str = "*",
+    purpose: str = "*",
+    single_use: bool = True
 ) -> AuthorityToken:
     """
     Issue an authentic server-side AuthorityToken.
@@ -84,7 +129,100 @@ def issue_authority_token(
     PERMITTED_ROLES = ["OWNER", "SUPERVISOR", "LOCAL_TEST_ADMIN"]
     if role not in PERMITTED_ROLES:
         raise PermissionError(f"Cannot issue authority token for unauthorized role: '{role}'")
-    return AuthorityToken.create(principal_id=principal_id, role=role, ttl_seconds=ttl_seconds)
+    return AuthorityToken.create(
+        principal_id=principal_id,
+        role=role,
+        ttl_seconds=ttl_seconds,
+        action=action,
+        target=target,
+        purpose=purpose,
+        single_use=single_use
+    )
+
+
+def issue_scoped_authority_token(
+    principal_id: str,
+    role: str,
+    action: str,
+    target: str,
+    purpose: str = "*",
+    ttl_seconds: float = 300.0,
+    single_use: bool = True
+) -> AuthorityToken:
+    """Issue a scoped authority token tightly bound to specific action and target."""
+    return issue_authority_token(
+        principal_id=principal_id,
+        role=role,
+        ttl_seconds=ttl_seconds,
+        action=action,
+        target=target,
+        purpose=purpose,
+        single_use=single_use
+    )
+
+
+def verify_authority_token(token: Any) -> bool:
+    """Verifies an AuthorityToken instance, dict representation, or serialized string."""
+    res = verify_scoped_authority_token(token, consume=False)
+    return res.get("valid", False)
+
+
+def verify_scoped_authority_token(
+    token: Any,
+    required_action: Optional[str] = None,
+    required_target: Optional[str] = None,
+    consume: bool = True
+) -> Dict[str, Any]:
+    """
+    Verifies an authority token against HMAC signature, expiry, action scope,
+    target scope, and single-use replay protection.
+    """
+    tok = None
+    if isinstance(token, AuthorityToken):
+        tok = token
+    elif isinstance(token, dict):
+        try:
+            tok = AuthorityToken(**token)
+        except Exception:
+            return {"valid": False, "reason": "TOKEN_DESERIALIZATION_FAILED", "token": None}
+    elif isinstance(token, str):
+        try:
+            data = json.loads(token)
+            tok = AuthorityToken(**data)
+        except Exception:
+            return {"valid": False, "reason": "TOKEN_FORMAT_INVALID", "token": None}
+    else:
+        return {"valid": False, "reason": "TOKEN_TYPE_UNSUPPORTED", "token": None}
+
+    # 1. Signature & expiration check
+    if not tok.verify():
+        return {"valid": False, "reason": "EXPIRED_OR_SIGNATURE_INVALID", "token": tok}
+
+    # 2. Replay protection for single-use tokens
+    if tok.single_use and tok.nonce in _CONSUMED_NONCES:
+        if security_audit:
+            security_audit.log_security_event(
+                "TOKEN_REPLAY_ATTACK_BLOCKED",
+                "CRITICAL",
+                "FILESYSTEM_POLICY",
+                {"nonce": tok.nonce, "principal": tok.principal_id},
+                "REJECTED_REPLAYED_TOKEN"
+            )
+        return {"valid": False, "reason": "TOKEN_REPLAY_DETECTED", "token": tok}
+
+    # 3. Action scope check
+    if required_action and tok.action != "*" and tok.action != required_action:
+        return {"valid": False, "reason": "SCOPE_ACTION_MISMATCH", "token": tok}
+
+    # 4. Target scope check
+    if required_target and tok.target != "*" and tok.target != required_target:
+        return {"valid": False, "reason": "SCOPE_TARGET_MISMATCH", "token": tok}
+
+    # 5. Consume if required
+    if consume and tok.single_use:
+        _CONSUMED_NONCES.add(tok.nonce)
+
+    return {"valid": True, "reason": "VALID", "token": tok}
 
 
 @dataclass
@@ -290,6 +428,20 @@ class FilesystemPolicy:
             norm = os.path.realpath(os.path.expanduser(str(path)))
             if norm in self._custom_allowed_roots:
                 self._custom_allowed_roots.remove(norm)
+
+    def verify_authority_token(self, token: Any) -> bool:
+        """Verifies authority token validity, signature, and expiration."""
+        return verify_authority_token(token)
+
+    def verify_scoped_authority_token(
+        self,
+        token: Any,
+        required_action: Optional[str] = None,
+        required_target: Optional[str] = None,
+        consume: bool = True
+    ) -> Dict[str, Any]:
+        """Verifies scoped authority token validity, action/target scope, and single-use replay protection."""
+        return verify_scoped_authority_token(token, required_action=required_action, required_target=required_target, consume=consume)
 
     def get_allowed_roots(self) -> List[str]:
         """Aggregate all authorized project workspaces and user content roots."""

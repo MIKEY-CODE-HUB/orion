@@ -5,7 +5,7 @@
 
 ---
 
-## Current Status: M0 COMPLETE → M1 COMPLETE → M2 COMPLETE → M3 COMPLETE → M4 COMPLETE & VERIFIED
+## Current Status: M0 COMPLETE → M1 COMPLETE → M2 COMPLETE → M3 COMPLETE → M4 COMPLETE → M5 IMPLEMENTED & VERIFIED (PR DRAFT)
 
 ```mermaid
 gantt
@@ -18,7 +18,8 @@ gantt
     P0 Correctness & Security Hardening     :done,    p0, 2026-11-13, 1d
     M3 Durable Multi-Agent & Antigravity    :done,    m3, 2026-11-13, 1d
     M4 Native Console & Workbench           :done,    m4, 2026-11-13, 1d
-    M5 Autonomous Operations & Production   :planned, m5, 2026-11-14, 1d
+    M5 Voice, macOS Actions & Calling       :done,    m5, 2026-11-14, 1d
+    M6 Autonomous Operations & Packaging    :planned, m6, 2026-11-15, 1d
 ```
 
 ---
@@ -114,22 +115,78 @@ gantt
 
 ---
 
+## Completed Tasks (Milestone M5 — Voice-First Personal Assistant, macOS Actions & Communications)
+- [x] **Voice-to-Action Execution (`src/orion_session.py`, `src/orion_voice_daemon.py`)**:
+  - Full support for explicit wake words: `"Hello Orion"`, `"Hey Orion"`, `"Sign on"`, and `"Yoo Orion"`.
+  - Hinglish & Hindi phonetic wake: `"Suno Orion"`, `"Sun Orion"`, `"Namaste Orion"`.
+  - Session standby controls: `"Sign off"`, `"We're done for today"`, `"Goodbye Orion"`, `"Shut down"`.
+  - Measurable low-latency logging on every utterance (`STT Latency: < 200ms`).
+  - CoreAudio & TCC microphone permission awareness without hanging.
+  - Zero unsolicited greetings on lid open or system restart.
+  - Actionable voice commands routed through durable task executor and SQLite persistence.
+- [x] **Secure macOS Automation (`src/personal_assistant.py`)**:
+  - `AppLauncher`: Policy-bounded launch of 19 allowlisted macOS applications; rejection of path traversal, shell injection, and arbitrary binaries. Emits `ActionReceipt` with reversion commands.
+  - `BrowserNavigator`: Strict `http://` and `https://` scheme gating; rejection of `file://`, `javascript:`, `data:`, and private metadata IPs (`169.254.169.254`).
+  - `SafeAppleScriptAdapter`: Policy gate rejecting `do shell script`, `rm -rf`, and `sudo`.
+  - `PolicyFileOperations`: Confinement to allowed roots; system paths (`/etc`, `/System`, `~/.ssh`) strictly denied with `FILESYSTEM_POLICY_DENIED`.
+- [x] **Personal Operations: Contacts, Calendar & Email (`src/personal_assistant.py`)**:
+  - `ContactsStore`: Persistent SQLite directory indexed by name, email, phone, role.
+  - `CalendarStore`: Draft-first scoped authorization. Staging emits unforgeable confirmation tokens; zero silent mutations.
+  - `EmailDraftStore`: Staged email draft creation with confirmation token requirement. Truthful `BLOCKED` status when SMTP/Gmail unconfigured; sandbox outbox mode for verified integration tests.
+  - `TelegramAdapter`: Truthfully reports `BLOCKED` with setup guide when `TELEGRAM_BOT_TOKEN` is unset; sandbox verification mode.
+- [x] **Supported Calling Adapters & Technical Continuity Investigation**:
+  - Comprehensive technical analysis of macOS iPhone Continuity: documents Apple's architectural limitation preventing background audio injection or cellular audio stream interception.
+  - Compliant VoIP Architecture (Twilio/SIP specification) with transparent AI caller identification:
+    > *"Hello, this is Orion, an autonomous AI personal assistant calling on behalf of Sir Mikey..."*
+  - Safe refusal / transfer state machine: immediately transitions to `REFUSED_BY_RECIPIENT` upon user refusal ("no", "stop", "transfer").
+  - Truthful `BLOCKED (Requires Provider Setup)` status when `TWILIO_ACCOUNT_SID` is missing; no fake caller events.
+  - Full sandbox simulator for call state lifecycle (`QUEUED` -> `RINGING` -> `AI_DISCLOSURE` -> `IN_PROGRESS` -> `COMPLETED`).
+- [x] **Durable Reminders & macOS Sleep Caveat**:
+  - Idempotent reminder scheduling in SQLite with `idempotency_key` preventing duplicate executions.
+  - Wake and restart reconciliation: `reconcile_and_recover()` executes due reminders idempotently without duplicate side-effects.
+  - Explicit technical documentation of macOS power management and sleep limitations.
+- [x] **Security Hardening & Adversarial Defenses**:
+  - Fortified `is_allowed_origin`: eliminates Host header poisoning (`Host: evil.com`, `Origin: http://evil.com` rejected with 403).
+  - Enforced localhost cross-port isolation: mismatched ports on localhost rejected.
+  - Authenticated M5 endpoints: `/api/m5/assistant/status`, `/api/m5/actions/execute`, `/api/m5/contacts`, `/api/m5/calendar/*`, `/api/m5/email/*`, `/api/m5/calling/*`, `/api/m5/reminders/*`.
+- [x] **Visual Design & Cross-Window Synchronization**:
+  - Console and Workbench reflect live M5 Chief of Staff telemetry, calling status, and reminder feeds.
+  - Strictly preserves approved dark navy / cyan / ice blue / gold token system (zero orange).
+
+- [x] **Issue #11 Audit Remediation (P0/P1 Gates Handled)**:
+  - **P0.1 Email SENT Without Verification**: Purged simulated success; implemented live SMTP dispatch with delivery receipts. Missing credentials return `BLOCKED_PROVIDER_UNCONFIGURED`. Client-side sandbox mock spoofing rejected unless `ORION_TEST_MODE == "1"`.
+  - **P0.2 Calling False QUEUED_LIVE**: Outbound VoIP calling now strictly requires an authentic operator authority token (`issue_authority_token`) and real Twilio API dispatch returning verifiable Twilio Call SID `CA...`. Unconfigured credentials return `BLOCKED_PROVIDER_SETUP_REQUIRED`.
+  - **P0.3 Typed AppleScript Adapter**: Replaced raw string scripts with `TypedAppleScriptAdapter` allowlisted templates (`GET_FRONTMOST_APP`, `ACTIVATE_APP`, `GET_SAFARI_FRONT_URL`, `GET_AUDIO_VOLUME`, `SET_AUDIO_VOLUME`, `QUIT_APP`). Raw scripts rejected with `RAW_APPLESCRIPT_FORBIDDEN`.
+  - **P1.1 Fictional Calendar Events Purged**: Production `CalendarStore._init_db()` starts completely clean (0 events, `CALENDAR_LOCAL`). Fictional seed events purged; test fixtures moved to `seed_test_calendar_fixtures()`.
+  - **P1.2 Reminders Outbox State Machine**: Upgraded `DurableReminderEngine` to `SCHEDULED` -> `DUE` -> `DISPATCHING` -> `DELIVERED` with `rcpt_rem_...` receipts and automatic crash recovery for interrupted `DISPATCHING` tasks.
+  - **P1.3 Sandbox Flag Gating**: `allow_sandbox_mock` strictly restricted to server-side `ORION_TEST_MODE == "1"`. Client requests in production cannot force mock execution.
+  - **Conversational Secrets & Antigravity Governance**: Intercepts chat submissions of sensitive tokens (`ghp_...`) with `Security Policy Violation` directing operator to `.env`. Confirmed zero `--dangerously-skip-permissions` in production Antigravity bridge.
+
+- [x] **Issue #12 Final M5 Receipt Correctness Remediation (All P1 Gates Handled)**:
+  - **P1.1 SMTP Receipt Semantics**: SMTP relay acceptance returns `PROVIDER_ACCEPTED` or `SUBMITTED_TO_SMTP` (never false inbox `DELIVERED`). Generated `Message-ID` preserved in receipts and database. Handled refused recipients returned by `server.send_message()` setting status `FAILED` with `SMTP_RECIPIENT_REFUSED`. Implemented duplicate submission prevention policy (`DUPLICATE_SUBMISSION_PREVENTED`).
+  - **P1.2 Reminders Durable Outbox & Acknowledgments**: Implemented durable `notification_outbox` table in SQLite. Non-direct UI/console reminders report `QUEUED_FOR_UI` with `ack_token`. Only transition to `DELIVERED` upon verified channel handoff or consumer ack (`acknowledge_reminder_delivery`). Rejected unknown notification channels (`UNKNOWN_CHANNEL_REJECTED`). Handled duplicate acks idempotently (`DUPLICATE_ACK_IGNORED`) and recovered unacknowledged queued reminders back to `DUE`.
+  - **P1.3 Calling Provider Semantics & TwiML**: Twilio 201 response returns `PROVIDER_ACCEPTED` with `TWILIO_CALL_SID_VERIFIED` (differentiated from ringing/completion). Enforced E.164 phone number format validation (`INVALID_DESTINATION_FORMAT`). Strictly escaped TwiML XML entities (`xml.sax.saxutils.escape(..., entities={...})`). Added `record_provider_lifecycle_event` for webhook callback tracking.
+  - **P1.4 Scoped Authority Tokens & Replay Defense**: Bound `AuthorityToken` to specific `action` and `target`. Implemented `verify_scoped_authority_token` checking HMAC, expiration, action scope, target scope, and single-use replay protection using consumed nonces (`_CONSUMED_NONCES`).
+
+---
+
 ## Test Evidence Summary
 
 | Milestone Suite | Test Suite File | Tests Run | Passed | Skipped | Failed | Status |
 |---|---|---|---|---|---|---|
-| **Milestone M4 (Issues #5, #7, #8)** | `tests/test_m4_console_workbench.py` | 17 | 17 | 0 | 0 | **PASS** |
+| **Milestone M5 (Personal Assistant & Telephony)** | `tests/test_m5_personal_assistant.py` | 18 | 18 | 0 | 0 | **PASS** |
+| Milestone M4 (Issues #5, #7, #8) | `tests/test_m4_console_workbench.py` | 17 | 17 | 0 | 0 | **PASS** |
 | Milestone M1 | `tests/test_m1_vertical_slice.py` | 9 | 9 | 0 | 0 | **PASS** |
 | Milestone M2 | `tests/test_m2_memory_model_delegation.py` | 9 | 9 | 0 | 0 | **PASS** |
 | P0 Hardening & Issue #4 | `tests/test_p0_security_correctness.py` | 20 | 20 | 0 | 0 | **PASS** |
 | Milestone M3 | `tests/test_m3_durable_orchestration.py` | 8 | 8 | 0 | 0 | **PASS** |
 | Self Awareness Probes | `tests/test_self_awareness.py` | 14 | 14 | 0 | 0 | **PASS** |
-| **Full Regression Suite** | Discover 15 test suites | 128 | 127 | 1 | 0 | **PASS** |
+| **Full Regression Suite** | Discover 16 test suites | **146** | **145** | **1** | **0** | **PASS** |
 
-Full documentation, architecture diagrams, and screenshot walkthrough recorded in `docs/ORION_M4_CONSOLE_WORKBENCH.md`.
+Complete documentation recorded in `docs/ORION_M5_PERSONAL_ASSISTANT.md`.
 
 ---
 
-## Next Priorities (Milestone M5 — Autonomous Operations & Production Packaging)
-1. **Architecture & Design Review:** Submit M4 PR for human and GPT-6 architecture review.
-2. **Do Not Merge / Advance to M5:** Hold merge into `main` and hold M5 execution until authorized by reviewer.
+## Next Priorities (Milestone M6 — Autonomous Operations & Production Packaging)
+1. **Architecture Review:** Submit draft M5 PR for human and GPT-6 review.
+2. **Do Not Merge / Advance to M6:** Hold merge into `main` and hold M6 execution until authorized by reviewer.

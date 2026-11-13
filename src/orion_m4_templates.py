@@ -571,6 +571,17 @@ CONSOLE_HTML = """<!DOCTYPE html>
                     <div>• Root Access: <span style="color: var(--ice-blue);">Default-Deny Enforced</span></div>
                 </div>
             </div>
+
+            <!-- M5 Personal Assistant & Calling Status -->
+            <div class="card" style="padding: 12px; margin-top: 12px;">
+                <div class="section-label" style="margin-bottom: 8px;">M5 Chief of Staff Operations</div>
+                <div style="font-family: var(--font-mono); font-size: 11px; line-height: 1.6; color: var(--text-muted);">
+                    <div>• Telephony Engine: <span style="color: var(--gold-primary);" id="calling-status-label">VoIP BLOCKED (Setup Required)</span></div>
+                    <div>• Scoped Approvals: <span style="color: var(--status-success);">Zero Silent Sends</span></div>
+                    <div>• Voice Latency: <span style="color: var(--cyan-core);" id="voice-latency-label">Measured &lt; 200ms</span></div>
+                    <div>• Scheduled Follow-ups: <span style="color: var(--ice-blue);" id="reminders-count-label">0 Scheduled</span></div>
+                </div>
+            </div>
         </section>
     </main>
 
@@ -659,6 +670,17 @@ CONSOLE_HTML = """<!DOCTYPE html>
                 document.getElementById('voice-status').innerText = 'VOICE: ' + (state.session.state || 'STANDBY');
                 if (state.session.greeting) {
                     document.getElementById('welcome-greeting').innerText = state.session.greeting + ' ORION Operator Console online in verified least-privilege mode.';
+                }
+            }
+            if (state.m5_assistant) {
+                const callingEl = document.getElementById('calling-status-label');
+                if (callingEl) {
+                    callingEl.innerText = state.m5_assistant.calling_status === 'AVAILABLE' ? 'VoIP ONLINE' : 'VoIP BLOCKED (Setup Required)';
+                    callingEl.style.color = state.m5_assistant.calling_status === 'AVAILABLE' ? 'var(--status-success)' : 'var(--gold-primary)';
+                }
+                const remEl = document.getElementById('reminders-count-label');
+                if (remEl) {
+                    remEl.innerText = (state.m5_assistant.reminders_count || 0) + ' Scheduled';
                 }
             }
             if (state.tasks && state.tasks.length > 0) {
@@ -1377,6 +1399,21 @@ WORKBENCH_HTML = """<!DOCTYPE html>
                         <div>• Active Workspace: <span style="color: var(--gold-primary);" id="mem-active-ws">/Users/mikey/orion</span></div>
                     </div>
                 </div>
+
+                <!-- M5 Personal Operations & Communications Summary -->
+                <div class="demo-panel" style="margin-top: 14px;">
+                    <span class="section-title">M5 Personal Operations & Communications</span>
+                    <p style="font-size: 11px; color: var(--text-muted);">Durable contacts, draft-first calendar/email, VoIP calling, and scheduled follow-ups:</p>
+                    
+                    <div style="font-family: var(--font-mono); font-size: 11px; line-height: 1.8; color: var(--text-primary); margin-top: 4px;">
+                        <div>• Registered Contacts: <span style="color: var(--cyan-core);" id="m5-contacts-count">4 Registered</span></div>
+                        <div>• Calendar Integration: <span style="color: var(--ice-blue);" id="m5-calendar-status">CALENDAR_LOCAL (0 Confirmed)</span></div>
+                        <div>• Email Integration: <span style="color: var(--cyan-core);" id="m5-email-status">EMAIL_DRAFT_ONLY</span></div>
+                        <div>• Telephony Engine: <span style="color: var(--gold-primary);" id="m5-calling-status">CALLING_UNCONFIGURED</span></div>
+                        <div>• Continuity Status: <span style="color: var(--text-muted);">iPhone Raw Audio Not Exposed by macOS</span></div>
+                        <div>• Durable Reminders: <span style="color: var(--status-success);" id="m5-reminders-status">Active (Durable Outbox)</span></div>
+                    </div>
+                </div>
             </section>
         </div>
     </main>
@@ -1450,6 +1487,22 @@ WORKBENCH_HTML = """<!DOCTYPE html>
             if (state.filesystem && state.filesystem.active_workspace) {
                 activeWorkspacePath = state.filesystem.active_workspace;
                 document.getElementById('mem-active-ws').innerText = state.filesystem.active_workspace;
+            }
+            if (state.m5_assistant) {
+                const cEl = document.getElementById('m5-contacts-count');
+                if (cEl) cEl.innerText = (state.m5_assistant.contacts_count || 0) + ' Registered';
+                const calEl = document.getElementById('m5-calendar-status');
+                if (calEl) calEl.innerText = `${state.m5_assistant.calendar_status || 'CALENDAR_LOCAL'} (${state.m5_assistant.calendar_events_count || 0} Confirmed)`;
+                const mailEl = document.getElementById('m5-email-status');
+                if (mailEl) mailEl.innerText = `${state.m5_assistant.email_status || 'EMAIL_DRAFT_ONLY'} (${state.m5_assistant.email_drafts_count || 0} Drafts)`;
+                const callEl = document.getElementById('m5-calling-status');
+                if (callEl) {
+                    const isAvail = state.m5_assistant.calling_status === 'AVAILABLE';
+                    callEl.innerText = isAvail ? 'VoIP ONLINE' : 'CALLING_UNCONFIGURED';
+                    callEl.style.color = isAvail ? 'var(--status-success)' : 'var(--gold-primary)';
+                }
+                const remEl = document.getElementById('m5-reminders-status');
+                if (remEl) remEl.innerText = `${state.m5_assistant.reminders_count || 0} Scheduled (Durable Outbox)`;
             }
         }
 

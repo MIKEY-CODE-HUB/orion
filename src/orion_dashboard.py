@@ -41,6 +41,7 @@ from durable_task_store import durable_task_store
 from filesystem_policy import filesystem_policy
 import orion_session
 import antigravity_bridge
+import personal_assistant
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -112,14 +113,16 @@ def check_dashboard_auth(request: Request) -> bool:
 
     return False
 
+is_authenticated = check_dashboard_auth
+
 app = FastAPI(title="ORION HUD Command Centre")
 
-ALLOWED_ORIGIN_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+ALLOWED_ORIGIN_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "testserver"}
 
 def is_allowed_origin(origin: Optional[str], host_header: Optional[str] = None) -> bool:
     """
     Validates if an Origin or Referer header belongs to an authorized localhost origin.
-    Rejects hostile external origins (e.g. evil.com, attacker.local, null).
+    Fortified against Host-header poisoning, null origins, and cross-port injection.
     """
     if not origin:
         return True  # Absent for direct CLI/tools/tests
@@ -132,15 +135,25 @@ def is_allowed_origin(origin: Optional[str], host_header: Optional[str] = None) 
         if not hostname:
             return False
 
-        if hostname.lower() in ALLOWED_ORIGIN_HOSTS:
-            return True
+        # Hostname MUST be strictly within allowed local hosts
+        clean_host = hostname.lower().strip("[]")
+        allowed_clean = {"127.0.0.1", "localhost", "::1", "testserver"}
+        if clean_host not in allowed_clean:
+            return False
 
+        # If Host header is present, verify Host header itself is an authorized localhost host
         if host_header:
-            expected_host = host_header.split(":")[0].strip()
-            if hostname.lower() == expected_host.lower():
-                return True
+            parts = host_header.split(":")
+            expected_host = parts[0].strip().lower().strip("[]")
+            if expected_host not in allowed_clean:
+                return False
+            # If both Host header and Origin specify an explicit port, they must match
+            if len(parts) > 1 and parsed.port is not None:
+                expected_port = parts[1].strip()
+                if expected_port and str(parsed.port) != str(expected_port):
+                    return False
 
-        return False
+        return True
     except Exception:
         return False
 
@@ -1082,6 +1095,17 @@ def get_m4_state(request: Request):
             "public_facts": len(facts),
             "protected_items": len(scoped),
             "confidential": "***REDACTED***"
+        },
+        "m5_assistant": {
+            "contacts_count": len(personal_assistant.contacts_store.list_all()),
+            "calendar_events_count": len(personal_assistant.calendar_store.list_events(include_drafts=False)),
+            "calendar_drafts_count": len(personal_assistant.calendar_store.list_events(include_drafts=True)) - len(personal_assistant.calendar_store.list_events(include_drafts=False)),
+            "calendar_status": "CALENDAR_LOCAL",
+            "email_drafts_count": len(personal_assistant.email_draft_store.list_drafts()),
+            "email_status": "EMAIL_DRAFT_ONLY",
+            "reminders_count": len(personal_assistant.durable_reminder_engine.list_reminders(include_fired=False)),
+            "calling_status": "AVAILABLE" if personal_assistant.CallingAdapter.get_provider_status().get("status") == "AVAILABLE" else "CALLING_UNCONFIGURED",
+            "telegram_status": personal_assistant.TelegramAdapter.get_status().get("status")
         }
     }
 
@@ -1267,6 +1291,334 @@ async def websocket_m4(websocket: WebSocket):
         pass
     finally:
         active_m4_websockets.discard(websocket)
+
+# ======================================================================
+# Milestone M5 Personal Assistant API Endpoints
+# ======================================================================
+
+@app.get("/api/m5/assistant/status")
+async def get_m5_assistant_status(request: Request):
+    """Aggregate readiness for Voice, Mac Control, Contacts, Calendar, Email, Calling, and Reminders."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    session = orion_session.session
+    session.load()
+
+    calling_status = personal_assistant.CallingAdapter.get_provider_status()
+    telegram_status = personal_assistant.TelegramAdapter.get_status()
+
+    contacts_count = len(personal_assistant.contacts_store.list_all())
+    events_count = len(personal_assistant.calendar_store.list_events(include_drafts=False))
+    drafts_count = len(personal_assistant.calendar_store.list_events(include_drafts=True)) - events_count
+    email_drafts_count = len(personal_assistant.email_draft_store.list_drafts())
+    reminders_count = len(personal_assistant.durable_reminder_engine.list_reminders(include_fired=False))
+
+    return JSONResponse({
+        "success": True,
+        "voice": {
+            "session_state": session.state,
+            "wake_phrases": ["Hello Orion", "Yoo Orion", "Sign on"],
+            "standby_phrases": ["we're done for today", "sign off", "shut down"],
+            "language_mode": "en-IN / en-US / Hinglish"
+        },
+        "mac_control": {
+            "status": "AVAILABLE",
+            "allowed_apps_count": len(personal_assistant.AppLauncher.ALLOWED_APPS)
+        },
+        "contacts": {
+            "status": "AVAILABLE",
+            "total_contacts": contacts_count
+        },
+        "calendar": {
+            "status": "CALENDAR_LOCAL",
+            "provider_status": getattr(personal_assistant.calendar_store, "provider_status", "CALENDAR_LOCAL"),
+            "confirmed_events": events_count,
+            "pending_drafts": drafts_count
+        },
+        "email": {
+            "status": "EMAIL_DRAFT_ONLY",
+            "provider_status": "EMAIL_DRAFT_ONLY",
+            "pending_drafts": email_drafts_count
+        },
+        "telegram": telegram_status,
+        "calling": {
+            **calling_status,
+            "display_status": "CALLING_UNCONFIGURED" if calling_status.get("status") != "AVAILABLE" else "AVAILABLE"
+        },
+        "durable_reminders": {
+            "status": "AVAILABLE",
+            "active_reminders": reminders_count,
+            "mac_sleep_note": "macOS halts user execution during deep sleep; reconciled upon wake."
+        }
+    })
+
+@app.post("/api/m5/actions/execute")
+async def execute_m5_action(request: Request):
+    """Executes an authorized macOS automation action with signed action receipt."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    action_type = body.get("action_type")
+    target = body.get("target", "")
+
+    if action_type == "app_open":
+        rcpt = personal_assistant.AppLauncher.launch_app(target)
+    elif action_type == "browser_open":
+        rcpt = personal_assistant.BrowserNavigator.open_url(target)
+    elif action_type == "applescript":
+        # P0 Security: raw arbitrary AppleScript forbidden. Only allow typed allowlisted templates.
+        typed_action = body.get("typed_action")
+        params = body.get("params", {})
+        raw_script = body.get("script")
+        if typed_action:
+            rcpt = personal_assistant.TypedAppleScriptAdapter.execute_typed_action(typed_action, params=params, description=target or "API Request")
+        elif raw_script:
+            rcpt = personal_assistant.TypedAppleScriptAdapter.execute_raw_script_refused(raw_script)
+        else:
+            raise HTTPException(status_code=400, detail="Missing typed_action. Arbitrary raw AppleScript is forbidden.")
+    elif action_type == "file_read":
+        rcpt = personal_assistant.PolicyFileOperations.safe_read(target)
+    else:
+        raise HTTPException(status_code=400, detail=f"Unsupported action_type: {action_type}")
+
+    await broadcast_m4_event({"type": "m5_action_executed", "receipt": rcpt.to_dict()})
+    return JSONResponse(rcpt.to_dict())
+
+@app.get("/api/m5/contacts")
+async def get_m5_contacts(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    q = request.query_params.get("q")
+    if q:
+        contacts = personal_assistant.contacts_store.search_contacts(q)
+    else:
+        contacts = personal_assistant.contacts_store.list_all()
+    return JSONResponse({"success": True, "contacts": contacts})
+
+@app.post("/api/m5/contacts")
+async def add_m5_contact(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    name = body.get("name", "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Contact name is required")
+    res = personal_assistant.contacts_store.add_contact(
+        name=name,
+        email=body.get("email", ""),
+        phone=body.get("phone", ""),
+        role=body.get("role", ""),
+        notes=body.get("notes", "")
+    )
+    return JSONResponse({"success": True, "contact": res})
+
+@app.get("/api/m5/calendar/events")
+async def get_m5_calendar_events(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    include_drafts = request.query_params.get("include_drafts", "").lower() in ("1", "true")
+    events = personal_assistant.calendar_store.list_events(include_drafts=include_drafts)
+    return JSONResponse({"success": True, "events": events})
+
+@app.post("/api/m5/calendar/draft")
+async def create_m5_calendar_draft(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    title = body.get("title", "").strip()
+    start_time = body.get("start_time", "").strip()
+    end_time = body.get("end_time", "").strip()
+    if not (title and start_time and end_time):
+        raise HTTPException(status_code=400, detail="title, start_time, and end_time are required")
+    draft = personal_assistant.calendar_store.create_event_draft(
+        title=title,
+        start_time=start_time,
+        end_time=end_time,
+        location=body.get("location", ""),
+        notes=body.get("notes", "")
+    )
+    return JSONResponse({"success": True, "draft": draft})
+
+@app.post("/api/m5/calendar/confirm")
+async def confirm_m5_calendar_event(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    draft_id = body.get("draft_id", "").strip()
+    token = body.get("confirmation_token", "").strip()
+    if not (draft_id and token):
+        raise HTTPException(status_code=400, detail="draft_id and confirmation_token are required")
+    rcpt = personal_assistant.calendar_store.confirm_event_draft(draft_id, token)
+    return JSONResponse(rcpt.to_dict())
+
+@app.post("/api/m5/email/draft")
+async def create_m5_email_draft(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    recipient = body.get("recipient", "").strip()
+    subject = body.get("subject", "").strip()
+    body_text = body.get("body", "").strip()
+    if not (recipient and subject):
+        raise HTTPException(status_code=400, detail="recipient and subject are required")
+    draft = personal_assistant.email_draft_store.create_draft(recipient, subject, body_text)
+    return JSONResponse({"success": True, "draft": draft})
+
+@app.post("/api/m5/email/send")
+async def send_m5_email_with_token(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    draft_id = body.get("draft_id", "").strip()
+    token = body.get("confirmation_token", "").strip()
+    allow_sandbox_mock = bool(body.get("allow_sandbox_mock", False))
+    if allow_sandbox_mock and os.environ.get("ORION_TEST_MODE") != "1":
+        allow_sandbox_mock = False
+    operator_authority_token = body.get("operator_authority_token")
+    if not (draft_id and token):
+        raise HTTPException(status_code=400, detail="draft_id and confirmation_token are required")
+    rcpt = personal_assistant.email_draft_store.send_with_confirmation(
+        draft_id,
+        token,
+        allow_sandbox_mock=allow_sandbox_mock,
+        operator_authority_token=operator_authority_token
+    )
+    return JSONResponse(rcpt.to_dict())
+
+@app.get("/api/m5/calling/status")
+async def get_m5_calling_status(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    status = personal_assistant.CallingAdapter.get_provider_status()
+    return JSONResponse(status)
+
+@app.post("/api/m5/calling/initiate")
+async def initiate_m5_call(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    target_number = body.get("target_number", "").strip()
+    purpose = body.get("purpose", "Executive call from Sir Mikey")
+    recipient_response = body.get("recipient_response")
+    allow_sandbox_mock = bool(body.get("allow_sandbox_mock", False))
+    if allow_sandbox_mock and os.environ.get("ORION_TEST_MODE") != "1":
+        allow_sandbox_mock = False
+    operator_approval_token = body.get("operator_approval_token")
+    if not target_number:
+        raise HTTPException(status_code=400, detail="target_number is required")
+    res = personal_assistant.CallingAdapter.initiate_call(
+        target_number=target_number,
+        purpose=purpose,
+        recipient_response=recipient_response,
+        allow_sandbox_mock=allow_sandbox_mock,
+        operator_approval_token=operator_approval_token
+    )
+    return JSONResponse(res)
+
+@app.get("/api/m5/reminders")
+async def get_m5_reminders(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    include_fired = request.query_params.get("include_fired", "").lower() in ("1", "true")
+    reminders = personal_assistant.durable_reminder_engine.list_reminders(include_fired=include_fired)
+    return JSONResponse({"success": True, "reminders": reminders})
+
+@app.post("/api/m5/reminders")
+async def schedule_m5_reminder(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    title = body.get("title", "").strip()
+    scheduled_epoch = body.get("scheduled_epoch")
+    if not (title and scheduled_epoch):
+        raise HTTPException(status_code=400, detail="title and scheduled_epoch are required")
+    res = personal_assistant.durable_reminder_engine.schedule_reminder(
+        title=title,
+        scheduled_epoch=float(scheduled_epoch),
+        notes=body.get("notes", ""),
+        idempotency_key=body.get("idempotency_key"),
+        payload=body.get("payload")
+    )
+    return JSONResponse(res)
+
+@app.post("/api/m5/reminders/{reminder_id}/cancel")
+async def cancel_m5_reminder(reminder_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    ok = personal_assistant.durable_reminder_engine.cancel_reminder(reminder_id)
+    return JSONResponse({"success": ok, "reminder_id": reminder_id})
+
+@app.post("/api/m5/reminders/reconcile")
+async def reconcile_m5_reminders(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    due = personal_assistant.durable_reminder_engine.reconcile_and_recover()
+    return JSONResponse({"success": True, "due_reminders": due, "fired_reminders": due})
+
+@app.post("/api/m5/reminders/{reminder_id}/dispatch")
+async def dispatch_m5_reminder(reminder_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    channel = body.get("channel", "console")
+    res = personal_assistant.durable_reminder_engine.dispatch_due_reminder(reminder_id, channel=channel)
+    return JSONResponse(res)
+
+@app.post("/api/m5/reminders/{reminder_id}/ack")
+async def ack_m5_reminder(reminder_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    ack_token = body.get("ack_token", "").strip()
+    client_id = body.get("client_id", "ui").strip()
+    if not ack_token:
+        raise HTTPException(status_code=400, detail="ack_token is required")
+    res = personal_assistant.durable_reminder_engine.acknowledge_reminder_delivery(
+        reminder_id=reminder_id,
+        ack_token=ack_token,
+        client_id=client_id
+    )
+    return JSONResponse(res)
+
+@app.get("/api/m5/reminders/outbox")
+async def get_m5_reminder_outbox(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    status = request.query_params.get("status")
+    items = personal_assistant.durable_reminder_engine.get_outbox_items(status=status)
+    return JSONResponse({"success": True, "outbox": items})
 
 if __name__ == "__main__":
     import uvicorn

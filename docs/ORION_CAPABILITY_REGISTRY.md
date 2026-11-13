@@ -47,3 +47,12 @@ Status Definitions:
 | `remote.telegram_bot` | Telegram Remote Controller | Remote | **DEGRADED** | CRITICAL | `telegram.remote` | Long-polling daemon test (requires net) |
 | `comms.gmail_imap_smtp` | Gmail Reader & Dispatcher | Integrations| **DEGRADED** | SENSITIVE | `system.email_dispatch` | IMAP SSL handshake (requires net) |
 | `comms.whatsapp_bridge` | WhatsApp Desktop Bridge | Integrations| **DEGRADED** | SENSITIVE | `macos.launch_app` | AppleScript process check |
+| `macos.app_launcher` | Safe macOS Application Launcher | macOS Control | **AVAILABLE** | ROUTINE | None | Allowlist enforcement & ActionReceipt (M5) |
+| `macos.typed_applescript` | Typed Template-Bounded AppleScript Adapter | macOS Control | **AVAILABLE** | SENSITIVE | None | Allowlisted action templates; raw scripts prohibited with RAW_APPLESCRIPT_FORBIDDEN (Issue #11) |
+| `browser.navigator` | Policy-Gated URL Browser Dispatch | macOS Control | **AVAILABLE** | ROUTINE | None | Scheme check & metadata blackhole (M5) |
+| `contacts.sqlite` | SQLite Local Contact Store | Integrations | **AVAILABLE** | ROUTINE | `contacts.read` | Substring query & insertion probe (M5) |
+| `calendar.draft_auth` | Draft-First Scoped Calendar Scheduler | Integrations | **AVAILABLE** | SENSITIVE | `confirmation_token` | Clean initial state CALENDAR_LOCAL, cryptographic confirmation token (Issue #11) |
+| `email.scoped_draft` | Staged Email Draft & Send Gate | Integrations | **CONFIGURATION_REQUIRED** | SENSITIVE | `confirmation_token` | Authenticated SMTP relay dispatch with PROVIDER_ACCEPTED receipt (never false inbox DELIVERED); Message-ID retention; refused recipient handling; duplicate submission prevention (Issue #12) |
+| `telephony.voip_caller` | Compliant VoIP Telephony Engine | Remote | **CONFIGURATION_REQUIRED** | CRITICAL | `twilio.voip` | Action & target scoped operator authority token; Twilio 201 returns PROVIDER_ACCEPTED; E.164 phone validation; strict TwiML XML escaping; webhook lifecycle tracking (Issue #12) |
+| `reminders.durable_idempotent`| Durable Reminders Outbox & Wake Recovery | Automation | **AVAILABLE** | ROUTINE | None | Durable notification_outbox table; UI returns QUEUED_FOR_UI with ack_token; consumer ack required for DELIVERED; unknown channel rejection; crash-after-send recovery (Issue #12) |
+| `policy.scoped_authority_tokens` | Scoped & Replay-Protected Authority Tokens | Security | **AVAILABLE** | CRITICAL | None | Action and target scoped HMAC tokens; single-use replay protection with consumed nonce registry (Issue #12) |

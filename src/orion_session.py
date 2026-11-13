@@ -110,13 +110,14 @@ def is_wake_phrase(text):
     orion_aliases = ["orion", "orian", "aryan", "arian", "oryon", "o rion", "ryan", "iron"]
 
     wake_phrases = [
-        "hello orion", "hey orion", "hi orion", "yo orion", "ok orion", "okay orion",
+        "hello orion", "hey orion", "hi orion", "yo orion", "yoo orion", "ok orion", "okay orion",
         "wake up orion", "wake up", "wake orion",
         "sign on orion", "sign on", "sign in orion", "sign in",
         "start listening", "listen to me", "activate orion", "activate",
-        "orion utho", "utho orion", "sun rahe ho orion", "sun rahe ho",
-        "hello aryan", "hey aryan", "yo aryan", "ok aryan", "wake up aryan",
-        "hello orian", "hey orian", "yo orian", "ok orian"
+        "orion utho", "utho orion", "sun rahe ho orion", "sun rahe ho", "suno orion", "sun orion",
+        "namaste orion", "kya haal hai orion",
+        "hello aryan", "hey aryan", "yo aryan", "yoo aryan", "ok aryan", "wake up aryan",
+        "hello orian", "hey orian", "yo orian", "yoo orian", "ok orian"
     ]
     for wp in wake_phrases:
         if wp in norm:
@@ -155,8 +156,12 @@ def is_standby_command(text):
 
     standby_patterns = [
         # Done variations
+        "we are done for today",
+        "we are done today",
+        "we are done for now",
         "we are done",
         "we done",
+        "i am done for today",
         "i am done",
         "done for now",
         "done for today",
