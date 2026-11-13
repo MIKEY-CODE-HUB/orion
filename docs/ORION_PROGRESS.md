@@ -76,9 +76,10 @@ gantt
 | Milestone M2 | `tests/test_m2_memory_model_delegation.py` | 9 | 9 | 0 | 0 | **PASS** |
 | P0 Hardening | `tests/test_p0_security_correctness.py` | 13 | 13 | 0 | 0 | **PASS** |
 | Milestone M3 | `tests/test_m3_durable_orchestration.py` | 8 | 8 | 0 | 0 | **PASS** |
+| Live M3 Audit | `scripts/live_m3_acceptance_audit.py` | 11 | 11 | 0 | 0 | **PASS** |
 | Full Regression | Discover 14 test suites | 104 | 103 | 1 | 0 | **PASS** |
 
-Full logs and traces recorded in `docs/ORION_TEST_RESULTS.md`.
+Full logs and traces recorded in `docs/ORION_TEST_RESULTS.md` and `docs/ORION_M3_LIVE_ACCEPTANCE.md`.
 
 ---
 

@@ -1,0 +1,127 @@
+{
+  "Full Regression Suite Execution": {
+    "status": "PASS",
+    "details": {
+      "tests_run": 104,
+      "passed": 103,
+      "skipped": 1,
+      "failed": 0,
+      "summary": "104 tests executed, 103 passed, 1 skipped, 0 failed"
+    },
+    "latency_sec": 22.821
+  },
+  "Real Model Provider Probe": {
+    "status": "PASS",
+    "details": {
+      "provider": "ollama_local",
+      "model": "qwen2.5:1.5b",
+      "status": "AVAILABLE",
+      "reply": "LIVE_PROBE_CONFIRMED",
+      "latency_sec": 0.209,
+      "tokens": {
+        "prompt_tokens": 38,
+        "completion_tokens": 7
+      }
+    },
+    "latency_sec": 0.21
+  },
+  "Live Antigravity CLI Worktree Delegation": {
+    "status": "PASS",
+    "details": {
+      "worktree_path": "/tmp/agy_worktree_m3-audit-ephemeral-wt",
+      "branch": "m3-audit-ephemeral-wt",
+      "cli_success": true,
+      "cli_output": "M3_AUDIT_DELEGATION_SUCCESS",
+      "latency_sec": 11.99,
+      "receipt_verification": "Verified Antigravity exit code 0 (11.99s, 27 chars)",
+      "cleanup_verified": true
+    },
+    "latency_sec": 12.102
+  },
+  "Durable Task Creation & Persistence": {
+    "status": "PASS",
+    "details": {
+      "task_id": "audit_task_1794563481252762000",
+      "status": "QUEUED -> COMPLETED",
+      "persisted_in_sqlite": true
+    },
+    "latency_sec": 0.006
+  },
+  "Atomic Worker Claiming & Heartbeat": {
+    "status": "PASS",
+    "details": {
+      "claimed_by": "audit_worker_alpha",
+      "lease_sec": 15.0,
+      "competing_claim_blocked": true,
+      "heartbeat_renewed": true,
+      "imposter_heartbeat_rejected": true
+    },
+    "latency_sec": 0.006
+  },
+  "DAG Dependency Execution & Blocking": {
+    "status": "PASS",
+    "details": {
+      "parent_id": "dag_p_1794563481263604000",
+      "child_id": "dag_c_1794563481263604000",
+      "dependency_blocked_while_parent_running": true,
+      "dependency_satisfied_on_parent_completion": true
+    },
+    "latency_sec": 0.01
+  },
+  "Cascading Cancellation": {
+    "status": "PASS",
+    "details": {
+      "root_id": "cancel_root_1794563481273216000",
+      "cancelled_count": 3,
+      "transitive_cancellation": true
+    },
+    "latency_sec": 0.008
+  },
+  "Process Restart / Supervisor Lease Recovery": {
+    "status": "PASS",
+    "details": {
+      "abandoned_task_id": "abandoned_1794563481280896000",
+      "recovered_count": 1,
+      "recovered_status": "PAUSED",
+      "diagnostic_trace_logged": true
+    },
+    "latency_sec": 0.004
+  },
+  "Task Receipts & Independent Verification Decoupling": {
+    "status": "PASS",
+    "details": {
+      "verified_success_receipt": 79,
+      "unverified_properly_flagged_unverified": true,
+      "failed_verification_properly_marked_failed": true
+    },
+    "latency_sec": 0.023
+  },
+  "Permission Enforcement & Policy Gating": {
+    "status": "PASS",
+    "details": {
+      "unauthorized_caller_rejected": true,
+      "forbidden_system_roots_blocked": [
+        "/",
+        "/etc",
+        "/System",
+        "/usr"
+      ],
+      "sensitive_credential_paths_blocked": [
+        ".ssh",
+        ".aws",
+        ".gnupg"
+      ],
+      "security_policy_enforced": true
+    },
+    "latency_sec": 0.001
+  },
+  "Memory Confidentiality Hierarchy": {
+    "status": "PASS",
+    "details": {
+      "confidential_memory_excluded_by_default": true,
+      "internal_memory_excluded_for_public_callers": true,
+      "explicit_override_permitted": true
+    },
+    "latency_sec": 0.006
+  }
+}
