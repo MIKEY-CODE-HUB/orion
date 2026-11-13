@@ -279,6 +279,22 @@ class CapabilityRegistry:
                 expected_outputs=["Structured manifest and organized directories"],
                 verification_method="downloads_manifest_probe"
             ),
+            Capability(
+                id="inspect_project_folder",
+                name="Policy-Bound Folder Inspector",
+                description="Performs read-only inspection of approved folders, emitting typed execution receipts and verified observations.",
+                category=CapabilityCategory.FILESYSTEM,
+                status=CapabilityStatus.AVAILABLE,
+                security_level=SecurityLevel.ROUTINE,
+                tools_required=["os.scandir", "hashlib", "git"],
+                dependencies=["filesystem_policy", "folder_inspector"],
+                permissions_required=["workspace.read"],
+                reliability_score=1.0,
+                known_limitations="Operates strictly within policy-approved directory roots.",
+                supported_inputs=["Target folder path, max_depth, include_hidden flag"],
+                expected_outputs=["Typed FolderInspectionReceipt with verified on-disk entries and observation fingerprint"],
+                verification_method="disk_observation_probe"
+            ),
 
             # --- DEVELOPMENT ---
             Capability(

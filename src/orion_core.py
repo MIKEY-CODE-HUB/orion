@@ -15,11 +15,20 @@ from pathlib import Path
 import hashlib
 import httpx
 
-from openjarvis.core.config import load_config
-from openjarvis.prompt.builder import SystemPromptBuilder
-from openjarvis.agents.simple import SimpleAgent
-from openjarvis.core.registry import EngineRegistry
-import openjarvis.engine
+try:
+    from openjarvis.core.config import load_config
+    from openjarvis.prompt.builder import SystemPromptBuilder
+    from openjarvis.agents.simple import SimpleAgent
+    from openjarvis.core.registry import EngineRegistry
+    import openjarvis.engine
+    HAS_OPENJARVIS = True
+except (ImportError, ModuleNotFoundError):
+    load_config = None
+    SystemPromptBuilder = None
+    SimpleAgent = None
+    EngineRegistry = None
+    openjarvis = None
+    HAS_OPENJARVIS = False
 
 # Add scripts directory to path
 sys.path.insert(0, str(Path(__file__).parent))
@@ -61,7 +70,15 @@ ENV = get_env_keys()
 ELEVENLABS_KEY = ENV.get("ELEVENLABS_API_KEY", "")
 VOICE_ID = ENV.get("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")  # George by default
 NATIVE_VOICE = ENV.get("ORION_NATIVE_VOICE", "Daniel")
-ENGINE = EngineRegistry.get("ollama")()
+def _init_engine():
+    if HAS_OPENJARVIS and EngineRegistry:
+        try:
+            return EngineRegistry.get("ollama")()
+        except Exception:
+            return None
+    return None
+
+ENGINE = _init_engine()
 
 AVAILABLE_ELEVENLABS_VOICES = {
     "george": ("JBFqnCBsd6RMkjVDRZzb", "British, calm, polite, classic Jarvis"),
@@ -374,15 +391,30 @@ def create_research_document(topic):
     )
 
     try:
-        cfg = load_config()
-        pb = SystemPromptBuilder(
-            agent_template="",
-            memory_files_config=cfg.memory_files,
-            system_prompt_config=type(cfg.system_prompt)(prefix="You are Orion, an elite research assistant.")
-        )
-        agent = SimpleAgent(ENGINE, "qwen3.5:9b", prompt_builder=pb)
-        res = agent.run(prompt)
-        content = res.content.strip()
+        if HAS_OPENJARVIS and load_config and SystemPromptBuilder and SimpleAgent:
+            cfg = load_config()
+            pb = SystemPromptBuilder(
+                agent_template="",
+                memory_files_config=cfg.memory_files,
+                system_prompt_config=type(cfg.system_prompt)(prefix="You are Orion, an elite research assistant.")
+            )
+            eng = ENGINE or _init_engine()
+            if eng:
+                agent = SimpleAgent(eng, "qwen3.5:9b", prompt_builder=pb)
+                res = agent.run(prompt)
+                content = res.content.strip()
+            else:
+                raise RuntimeError("No OpenJarvis inference engine available")
+        else:
+            # Fallback to Orion native model adapter
+            import model_adapter
+            req = model_adapter.ModelRequest(
+                messages=[model_adapter.ModelMessage(role="user", content=prompt)],
+                model_name="qwen3.5:9b",
+                allow_mock=True,
+            )
+            resp = model_adapter.model_adapter.generate_with_fallback(req, preferred_provider="ollama")
+            content = resp.content.strip()
 
         header = (
             f"# Research Dossier: {clean_topic}\n"
@@ -576,23 +608,36 @@ def conversational_intelligence(text):
 # --- Local Brain with One-Go Execution ---
 def ask_orion(query_text, model="qwen2.5:1.5b"):
     try:
-        cfg = load_config()
-        now_str = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
-        custom_prefix = (
-            f"You are Orion, loyal personal AI assistant to SIR (Mikey).\n"
-            f"Current local time: {now_str}.\n"
-            f"System: Apple M4 MacBook Pro.\n"
-            f"CRITICAL DIRECTIVE: You are an autonomous executive assistant. When Sir gives an order, execute or answer it directly and decisively in ONE GO. NEVER ask Sir for confirmation, never ask 'Shall I proceed?', and never reply with repetitive questions. Sir expects immediate results.\n"
-            f"Tone: Calm, polite, composed like Iron Man's Jarvis. Short answers only. Always address the user as Sir."
+        if HAS_OPENJARVIS and load_config and SystemPromptBuilder and SimpleAgent:
+            cfg = load_config()
+            now_str = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
+            custom_prefix = (
+                f"You are Orion, loyal personal AI assistant to SIR (Mikey).\n"
+                f"Current local time: {now_str}.\n"
+                f"System: Apple M4 MacBook Pro.\n"
+                f"CRITICAL DIRECTIVE: You are an autonomous executive assistant. When Sir gives an order, execute or answer it directly and decisively in ONE GO. NEVER ask Sir for confirmation, never ask 'Shall I proceed?', and never reply with repetitive questions. Sir expects immediate results.\n"
+                f"Tone: Calm, polite, composed like Iron Man's Jarvis. Short answers only. Always address the user as Sir."
+            )
+            pb = SystemPromptBuilder(
+                agent_template="",
+                memory_files_config=cfg.memory_files,
+                system_prompt_config=type(cfg.system_prompt)(prefix=custom_prefix)
+            )
+            eng = ENGINE or _init_engine()
+            if eng:
+                agent = SimpleAgent(eng, model, prompt_builder=pb)
+                res = agent.run(query_text)
+                return res.content.strip()
+
+        # Fallback to Orion native model adapter
+        import model_adapter
+        req = model_adapter.ModelRequest(
+            messages=[model_adapter.ModelMessage(role="user", content=query_text)],
+            model_name=model,
+            allow_mock=True,
         )
-        pb = SystemPromptBuilder(
-            agent_template="",
-            memory_files_config=cfg.memory_files,
-            system_prompt_config=type(cfg.system_prompt)(prefix=custom_prefix)
-        )
-        agent = SimpleAgent(ENGINE, model, prompt_builder=pb)
-        res = agent.run(query_text)
-        return res.content.strip()
+        resp = model_adapter.model_adapter.generate_with_fallback(req, preferred_provider="ollama")
+        return resp.content.strip()
     except Exception as e:
         return f"Sir, I am unable to connect to my neural reasoning engine at this moment ({e})."
 
@@ -704,6 +749,13 @@ def handle_command(text):
             session.add_user_message(raw)
             session.add_assistant_message(res, intent="task_execution")
             return res
+
+    # 3b. M1 Vertical Slice: Policy-Bound Folder Inspection & Verified Structure Summary
+    if ("inspect" in norm or "summary" in norm) and ("folder" in norm or "structure summary" in norm or "approved orion project" in norm):
+        res = task_orchestrator.plan_and_execute_task(raw)
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="folder_inspection")
+        return res
 
     # 4. Multi-Project Workspace / Backend Inspection
     if ("backend" in norm or "workspace" in norm or "codebase" in norm) and any(w in norm for w in ["check", "inspect", "status", "look at", "examine"]):
