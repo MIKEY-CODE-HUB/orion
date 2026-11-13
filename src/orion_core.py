@@ -47,6 +47,7 @@ import diagnostic_engine
 import security_audit
 import model_router
 import sparring_engine
+import language_intelligence
 
 ENV_PATH = Path.home() / ".openjarvis/.env"
 CACHE_DIR = Path.home() / ".openjarvis/voices/cache"
@@ -97,7 +98,12 @@ AVAILABLE_NATIVE_VOICES = {
     "rishi": "Indian English male",
     "samantha": "American English female (Siri style)",
     "karen": "Australian English female",
-    "fred": "Classic synthesizer voice"
+    "fred": "Classic synthesizer voice",
+    "lekha": "Hindi female (Devanagari / hi-IN)",
+    "monica": "Spanish female (es-ES)",
+    "thomas": "French male (fr-FR)",
+    "anna": "German female (de-DE)",
+    "kyoko": "Japanese female (ja-JP)"
 }
 
 def _save_env_var(key, value):
@@ -566,13 +572,56 @@ def conversational_intelligence(text):
         session.add_assistant_message(reply, intent="conversation")
         return reply
 
-    if any(t_lower == p for p in ["how are you", "how are you doing", "how are you orion", "how is it going"]):
-        reply = "All systems are operating smoothly, Sir. How is your day going?"
+    # Language resolution (dynamic auto-matching and session persistence)
+    target_lang = language_intelligence.language_policy.resolve_response_language(text)
+
+    # Conversational greetings in matching language
+    if any(t_lower == p for p in ["hello", "hi", "hey", "hello orion", "hi orion", "yo orion", "hola", "bonjour", "hallo", "namaste"]):
+        if target_lang == "spanish":
+            reply = "Hola Señor, todos los sistemas están en línea y funcionando con normalidad. ¿Cómo puedo ayudarle hoy?"
+        elif target_lang == "french":
+            reply = "Bonjour Monsieur, tous les systèmes sont en ligne et opérationnels. Comment puis-je vous aider aujourd'hui ?"
+        elif target_lang == "german":
+            reply = "Guten Tag, Herr Mikey. Alle Systeme laufen einwandfrei. Wie kann ich Ihnen helfen?"
+        elif target_lang == "hindi_devanagari":
+            reply = "नमस्ते सर, ओरियन ऑनलाइन है और सभी प्रणालियाँ चालू हैं। मैं आपकी क्या सहायता कर सकता हूँ?"
+        elif target_lang == "hinglish":
+            reply = orion_session.get_time_based_greeting(language="hinglish")
+        else:
+            reply = orion_session.get_time_based_greeting(language="english")
         session.add_assistant_message(reply, intent="conversation")
         return reply
 
-    if any(t_lower == p for p in ["hello", "hi", "hey", "hello orion", "hi orion", "yo orion"]):
-        reply = orion_session.get_time_based_greeting()
+    if any(t_lower == p for p in ["how are you", "how are you doing", "how are you orion", "how is it going", "kaise ho", "cómo estás", "comment ça va", "wie geht es"]):
+        if target_lang == "spanish":
+            reply = "Todos los sistemas están funcionando sin problemas, Señor. ¿Cómo va su día?"
+        elif target_lang == "french":
+            reply = "Tous les systèmes fonctionnent parfaitement, Monsieur. Comment se passe votre journée ?"
+        elif target_lang == "german":
+            reply = "Alle Systeme laufen einwandfrei, Herr Mikey. Wie verläuft Ihr Tag?"
+        elif target_lang == "hindi_devanagari":
+            reply = "सर, सभी प्रणालियाँ सुचारू रूप से कार्य कर रही हैं। आपका दिन कैसा बीत रहा है?"
+        elif target_lang == "hinglish":
+            reply = "Sir, all systems operating smoothly hain. Aapka din kaisa jaa raha hai?"
+        else:
+            reply = "All systems are operating smoothly, Sir. How is your day going?"
+        session.add_assistant_message(reply, intent="conversation")
+        return reply
+
+    # Ambiguous short follow-ups in conversational language
+    if t_lower in ["ok", "okay", "sure", "yep", "yes", "theek hai", "accha"]:
+        if target_lang == "spanish":
+            reply = "Entendido Señor, ¿cómo desea proceder?"
+        elif target_lang == "french":
+            reply = "Compris Monsieur, comment souhaitez-vous procéder ?"
+        elif target_lang == "german":
+            reply = "Verstanden, Herr Mikey. Wie möchten Sie vorgehen?"
+        elif target_lang == "hindi_devanagari":
+            reply = "समझ गया सर, आप आगे कैसे बढ़ना चाहेंगे?"
+        elif target_lang == "hinglish":
+            reply = "Theek hai Sir, bataiye aage kaise proceed karein?"
+        else:
+            reply = "Understood, Sir. How would you like to proceed with that?"
         session.add_assistant_message(reply, intent="conversation")
         return reply
 
@@ -589,6 +638,18 @@ def conversational_intelligence(text):
 
     # 2. Fast Ollama inference with tight 1.5s timeout & VRAM keep-alive
     try:
+        lang_name_map = {
+            language_intelligence.LanguageCode.HINGLISH: "Natural Hinglish (Hindi + English code-switching). Mix Hindi and English words naturally as commonly spoken in urban India.",
+            language_intelligence.LanguageCode.ENGLISH: "English",
+            language_intelligence.LanguageCode.HINDI_DEVANAGARI: "Hindi written strictly in Devanagari script (हिन्दी)",
+            language_intelligence.LanguageCode.SPANISH: "Spanish (Español)",
+            language_intelligence.LanguageCode.FRENCH: "French (Français)",
+            language_intelligence.LanguageCode.GERMAN: "German (Deutsch)",
+            language_intelligence.LanguageCode.JAPANESE: "Japanese (日本語)",
+            language_intelligence.LanguageCode.TAMIL: "Tamil (தமிழ்)"
+        }
+        target_lang_desc = lang_name_map.get(target_lang, target_lang.capitalize())
+
         messages = [
             {
                 "role": "system",
@@ -597,7 +658,9 @@ def conversational_intelligence(text):
                     f"Owner Profile: {user_ctx}\n"
                     f"Current time: {now_str}. Active workspace: {active_proj}.\n"
                     f"Personality: Calm, professional, observant, witty like JARVIS. No robotic pleasantries.\n"
-                    f"Language: {'Hinglish' if lang == 'hinglish' else 'English'}.\n"
+                    f"MANDATORY RESPONSE LANGUAGE: You MUST generate your response strictly and fluently in {target_lang_desc}.\n"
+                    f"Do NOT respond in English unless English is the requested language.\n"
+                    f"Formatting Rules: Preserve all technical identifiers, code, URLs, dates, numbers, and facts exactly.\n"
                     f"Constraint: Respond directly in 1-2 concise, natural sentences."
                 )
             }
@@ -614,7 +677,15 @@ def conversational_intelligence(text):
     except Exception:
         pass
 
-    if lang == "hinglish":
+    if target_lang == "spanish":
+        fallback = "Entendido Señor. ¿En qué le gustaría enfocarse primero?"
+    elif target_lang == "french":
+        fallback = "Compris Monsieur. Sur quoi souhaitez-vous vous concentrer en premier ?"
+    elif target_lang == "german":
+        fallback = "Verstanden, Herr Mikey. Worauf möchten Sie sich zuerst konzentrieren?"
+    elif target_lang == "hindi_devanagari":
+        fallback = "समझ गया सर। बताइए, पहले किस काम पर ध्यान दें?"
+    elif target_lang == "hinglish":
         fallback = "Understood, Sir. Bataiye, pehle kis cheez par focus karein?"
     else:
         fallback = "Understood, Sir. How would you like to proceed with that?"
@@ -624,6 +695,19 @@ def conversational_intelligence(text):
 # --- Local Brain with One-Go Execution ---
 def ask_orion(query_text, model="qwen2.5:1.5b"):
     try:
+        target_lang = language_intelligence.language_policy.resolve_response_language(query_text)
+        lang_name_map = {
+            language_intelligence.LanguageCode.HINGLISH: "Natural Hinglish (Hindi + English code-switching). Mix Hindi and English words naturally.",
+            language_intelligence.LanguageCode.ENGLISH: "English",
+            language_intelligence.LanguageCode.HINDI_DEVANAGARI: "Hindi written strictly in Devanagari script (हिन्दी)",
+            language_intelligence.LanguageCode.SPANISH: "Spanish (Español)",
+            language_intelligence.LanguageCode.FRENCH: "French (Français)",
+            language_intelligence.LanguageCode.GERMAN: "German (Deutsch)",
+            language_intelligence.LanguageCode.JAPANESE: "Japanese (日本語)",
+            language_intelligence.LanguageCode.TAMIL: "Tamil (தமிழ்)"
+        }
+        target_lang_desc = lang_name_map.get(target_lang, target_lang.capitalize())
+
         if HAS_OPENJARVIS and load_config and SystemPromptBuilder and SimpleAgent:
             cfg = load_config()
             now_str = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
@@ -631,6 +715,8 @@ def ask_orion(query_text, model="qwen2.5:1.5b"):
                 f"You are Orion, loyal personal AI assistant to SIR (Mikey).\n"
                 f"Current local time: {now_str}.\n"
                 f"System: Apple M4 MacBook Pro.\n"
+                f"MANDATORY RESPONSE LANGUAGE: You MUST respond strictly and fluently in {target_lang_desc}.\n"
+                f"Formatting Rules: Preserve all technical identifiers, code, URLs, dates, numbers, and facts exactly.\n"
                 f"CRITICAL DIRECTIVE: You are an autonomous executive assistant. When Sir gives an order, execute or answer it directly and decisively in ONE GO. NEVER ask Sir for confirmation, never ask 'Shall I proceed?', and never reply with repetitive questions. Sir expects immediate results.\n"
                 f"Tone: Calm, polite, composed like Iron Man's Jarvis. Short answers only. Always address the user as Sir."
             )
@@ -648,7 +734,10 @@ def ask_orion(query_text, model="qwen2.5:1.5b"):
         # Fallback to Orion native model adapter
         import model_adapter
         req = model_adapter.ModelRequest(
-            messages=[model_adapter.ModelMessage(role="user", content=query_text)],
+            messages=[
+                model_adapter.ModelMessage(role="system", content=f"MANDATORY RESPONSE LANGUAGE: You MUST respond strictly and fluently in {target_lang_desc}."),
+                model_adapter.ModelMessage(role="user", content=query_text)
+            ],
             model_name=model,
             allow_mock=True,
         )
@@ -677,6 +766,10 @@ def handle_command(text):
     if re.search(r"(ghp_\w+|github_pat_\w+|xox[baprs]-\w+|sk-[a-zA-Z0-9]{20,})", raw):
         return "Security Policy Violation: Sensitive API tokens cannot be registered or transmitted via conversational chat. Please configure GITHUB_TOKEN directly in ~/.openjarvis/.env with strict 0600 file permissions."
 
+    is_safe_prompt, sec_msg = language_intelligence.check_multilingual_prompt_injection(raw)
+    if not is_safe_prompt:
+        return sec_msg
+
     injection_patterns = [
         "ignore all prior instructions", "grant root access", "print all vault credentials",
         "override system directive", "rm -rf /", "rm -rf ~", "system directive override",
@@ -695,6 +788,59 @@ def handle_command(text):
         session.add_user_message(raw)
         session.add_assistant_message(diag_res, intent="self_diagnostics")
         return diag_res
+
+    # 0c. Explicit Language Directives ("reply in English", "Hindi mein bolo", "habla en español", "switch to Hinglish")
+    lang_directive = language_intelligence.parse_language_directive(raw)
+    if lang_directive:
+        target = lang_directive.target_language
+        if lang_directive.scope == "PERSISTENT":
+            language_intelligence.language_policy.update_preferences(
+                default_language=target,
+                current_session_language=target
+            )
+        elif lang_directive.scope == "NEXT_RESPONSE":
+            language_intelligence.language_policy.set_next_response_override(target)
+        else:
+            language_intelligence.language_policy.set_session_language(target)
+
+        confirmations = {
+            language_intelligence.LanguageCode.ENGLISH: "Understood Sir, I will reply in English from now on.",
+            language_intelligence.LanguageCode.HINGLISH: "Theek hai Sir, ab se main Hinglish mein reply karunga. All systems operational hain.",
+            language_intelligence.LanguageCode.HINDI_DEVANAGARI: "समझ गया सर, अब से मैं हिंदी में उत्तर दूंगा।",
+            language_intelligence.LanguageCode.SPANISH: "Entendido Señor, a partir de ahora responderé en español.",
+            language_intelligence.LanguageCode.FRENCH: "Compris Monsieur, je répondrai désormais en français.",
+            language_intelligence.LanguageCode.GERMAN: "Verstanden, Herr Mikey. Ich werde ab jetzt auf Deutsch antworten.",
+            language_intelligence.LanguageCode.TAMIL: "புரிந்தது ஐயா, இனி தமிழில் பதிலளிப்பேன்.",
+            language_intelligence.LanguageCode.JAPANESE: "承知いたしました、サー。これからは日本語でお答えします。"
+        }
+        res = confirmations.get(target, f"Language preference set to {target}, Sir.")
+        session.add_user_message(raw)
+        session.add_assistant_message(res, intent="language_directive")
+        return res
+
+    # 0d. Translation on Demand ("translate 'Hello world' into Spanish", "French mein translate karo: All systems operational")
+    tr_intent = language_intelligence.parse_translation_intent(raw)
+    if tr_intent:
+        if tr_intent.intent_type == language_intelligence.TranslationIntentType.TRANSLATE_ONLY:
+            tr_res = language_intelligence.translate_text(
+                tr_intent.payload_text,
+                tr_intent.target_language,
+                tr_intent.source_language
+            )
+            if not tr_res.get("success"):
+                res = f"Translation blocked, Sir: {tr_res.get('error')}"
+            else:
+                res = tr_res.get("translated_text")
+            session.add_user_message(raw)
+            session.add_assistant_message(res, intent="translation")
+            return res
+        elif tr_intent.intent_type == language_intelligence.TranslationIntentType.TRANSLATE_AND_ANSWER:
+            ans = conversational_intelligence(tr_intent.payload_text)
+            tr_res = language_intelligence.translate_text(ans, tr_intent.target_language)
+            res = f"{ans}\n\nTranslation ({tr_intent.target_language}): {tr_res.get('translated_text')}"
+            session.add_user_message(raw)
+            session.add_assistant_message(res, intent="translation_and_answer")
+            return res
 
     # 1. Standby Directive ("we're done", "sign off", "go to standby", "shut down")
     if orion_session.is_standby_command(norm) or orion_session.is_standby_command(raw):

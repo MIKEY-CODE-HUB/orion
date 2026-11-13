@@ -43,6 +43,7 @@ import orion_session
 import antigravity_bridge
 import personal_assistant
 import engineering_org
+import language_intelligence
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -1769,6 +1770,79 @@ async def m6_emergency_stop(request: Request):
         "message": "Emergency Stop Triggered across Engineering Organisation."
     })
     return JSONResponse(res)
+
+# ----------------------------------------------------------------------
+# Multilingual Language Intelligence Endpoints (Issue #16)
+# ----------------------------------------------------------------------
+
+@app.get("/api/language/preferences")
+async def get_language_preferences(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    prefs = language_intelligence.language_policy.get_preferences()
+    return JSONResponse({"success": True, "preferences": prefs.to_dict()})
+
+@app.post("/api/language/preferences")
+async def update_language_preferences(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+
+    updated = language_intelligence.language_policy.update_preferences(
+        default_language=body.get("default_language"),
+        reply_mode=body.get("reply_mode"),
+        current_session_language=body.get("current_session_language"),
+        voice_language=body.get("voice_language"),
+        preferred_native_voice=body.get("preferred_native_voice"),
+        translation_mode=body.get("translation_mode")
+    )
+    await broadcast_m4_event({
+        "type": "language_preferences_updated",
+        "preferences": updated.to_dict()
+    })
+    return JSONResponse({"success": True, "preferences": updated.to_dict()})
+
+@app.post("/api/language/detect")
+async def detect_utterance_language(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    text = body.get("text", "")
+    res = language_intelligence.detect_language(text)
+    return JSONResponse({"success": True, "detection": res.to_dict()})
+
+@app.post("/api/language/translate")
+async def translate_endpoint(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    text = body.get("text", "").strip()
+    target_lang = body.get("target_language", "english").strip()
+    source_lang = body.get("source_language")
+
+    res = language_intelligence.translate_text(text, target_lang, source_lang)
+    if not res.get("success"):
+        return JSONResponse(res, status_code=400)
+    return JSONResponse(res)
+
+@app.get("/api/language/capabilities")
+async def get_language_capabilities(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    matrix = {
+        k: v.to_dict()
+        for k, v in language_intelligence.get_runtime_provider_matrix().items()
+    }
+    return JSONResponse({"success": True, "capabilities": matrix})
 
 if __name__ == "__main__":
     import uvicorn
