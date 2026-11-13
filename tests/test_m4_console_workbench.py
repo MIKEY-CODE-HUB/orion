@@ -195,7 +195,7 @@ class TestOrionM4ConsoleWorkbench(unittest.TestCase):
     # =========================================================================
     def test_05_acceptance_approved_folder_inspection(self):
         """M4 Acceptance: Inspect approved project folder -> VERIFIED_TASK_SUCCESS."""
-        target_path = "/Users/mikey/orion"
+        target_path = str(SRC_DIR.parent)
         desc = f"Inspect folder and generate verified structure summary: {target_path}"
 
         enq_res = self.client.post(
