@@ -1,0 +1,49 @@
+# ORION — Capability Registry (M0/M1 Baseline)
+**Date:** 2026-11-12  
+**Status:** ACTIVE REGISTRY & HEALTH CATALOG  
+
+---
+
+## 1. Registry Overview
+
+ORION categorizes all capabilities across 10 functional domains. Every capability defines its security classification (`ROUTINE`, `SENSITIVE`, `CRITICAL`), required tool dependencies, permission scopes, current health status, and verification method.
+
+Status Definitions:
+- **AVAILABLE:** Verified operational and passing live functional tests.
+- **DEGRADED:** Operational with known platform limitations or active fallback.
+- **UNAVAILABLE:** Temporarily unreachable (e.g. requires external API / network).
+- **NOT_IMPLEMENTED:** Cataloged in backlog for honest refusal.
+- **PERMISSION_REQUIRED:** Functional, requires explicit user grant.
+- **CONFIGURATION_REQUIRED:** Missing API key, token, or env configuration.
+
+---
+
+## 2. Complete Capabilities Catalog
+
+| ID | Name | Category | Status | Security Tier | Required Scopes | Verification Method |
+|---|---|---|---|---|---|---|
+| `voice.synthesis` | ElevenLabs & Native Voice | Voice | **AVAILABLE** | ROUTINE | None | Instant cache hit / afplay audio check |
+| `voice.hotkey_state` | Tab+O Sign On / Off | Voice | **AVAILABLE** | ROUTINE | None | Hotkey state toggle test |
+| `voice.wake_detection` | Phonetic Wake-Word Listener | Voice | **DEGRADED** | ROUTINE | None | PyAudio audio buffer calibration |
+| `voice.biometrics` | Voice Pitch Estimator | Voice | **AVAILABLE** | ROUTINE | None | Zero-crossing rate / pitch frequency test |
+| `memory.sqlite` | SQLite Persistent Memory | Memory | **AVAILABLE** | ROUTINE | `memory.read_write` | Relational CRUD & rollback tests |
+| `memory.session_context` | Multi-Turn Rolling Context | Memory | **AVAILABLE** | ROUTINE | None | Context pronoun resolution test |
+| `security.injection_defense` | Prompt Injection Filter | Security | **AVAILABLE** | CRITICAL | None | Adversarial pattern matching test |
+| `security.guardian_sep` | Touch ID / SEP Auth Monitor | Security | **AVAILABLE** | CRITICAL | `macos.screen_lock` | Swift binary / syslog audit test |
+| `security.audit_log` | Immutable JSONL Audit Logger | Security | **AVAILABLE** | CRITICAL | None | Append-only integrity check |
+| `policy.filesystem_roots` | Filesystem Allowed Roots Policy| Security | **AVAILABLE** | SENSITIVE | `workspace.read` | Path traversal & boundary test (M1) |
+| `task.orchestration` | Autonomous Task Queue Engine | Automation | **AVAILABLE** | SENSITIVE | None | State machine & queue lifecycle test |
+| `task.idempotency` | Deduplication & Request Hashing| Automation | **AVAILABLE** | ROUTINE | None | Idempotency key duplicate test (M1) |
+| `task.recovery` | Daemon Restart Interruption Recovery | Automation | **AVAILABLE** | ROUTINE | None | Recovery state translation test |
+| `task.artifact_verification`| Multi-Format Artifact Verifier| Development| **AVAILABLE** | ROUTINE | None | AST parser / JSON schema validator |
+| `capability.inspect_project_folder` | Scoped Folder Inspector | Filesystem | **AVAILABLE** | ROUTINE | `workspace.read` | Receipt fingerprint & disk probe (M1) |
+| `project.workspace_inspect` | Git Workspace Telemetry | Development| **AVAILABLE** | ROUTINE | `workspace.read` | Git branch & commit extraction test |
+| `tools.downloads_organizer` | Downloads Organizer & Dedupe | Filesystem | **AVAILABLE** | SENSITIVE | `filesystem.downloads` | Dry run & SHA256 dedupe test |
+| `tools.antigravity_bridge` | Google Antigravity CLI Wrapper| Development| **AVAILABLE** | SENSITIVE | `agent.delegate` | `agy` binary existence & CLI test |
+| `intelligence.model_routing`| Fast vs Deep Qwen Router | Intelligence| **DEGRADED** | ROUTINE | None | Fallback classification test |
+| `pedagogy.sparring` | Socratic Sparring Engine | Intelligence| **AVAILABLE** | ROUTINE | None | WHAT->WHY->INTUITION test |
+| `diagnostics.self_awareness`| Capability Introspection Engine| Intelligence| **AVAILABLE** | ROUTINE | None | Root cause vs hypothesis test |
+| `dashboard.telemetry_hud` | FastAPI Holographic HUD (8420) | Remote | **AVAILABLE** | ROUTINE | `system.read` | HTTP endpoint status probe |
+| `remote.telegram_bot` | Telegram Remote Controller | Remote | **DEGRADED** | CRITICAL | `telegram.remote` | Long-polling daemon test (requires net) |
+| `comms.gmail_imap_smtp` | Gmail Reader & Dispatcher | Integrations| **DEGRADED** | SENSITIVE | `system.email_dispatch` | IMAP SSL handshake (requires net) |
+| `comms.whatsapp_bridge` | WhatsApp Desktop Bridge | Integrations| **DEGRADED** | SENSITIVE | `macos.launch_app` | AppleScript process check |

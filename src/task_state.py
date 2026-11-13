@@ -50,9 +50,12 @@ class TaskExecutionRecord:
     verification_results: Optional[Dict[str, Any]] = None
     final_output_path: Optional[str] = None
     state: str = TaskLifecycleState.QUEUED
+    idempotency_key: Optional[str] = None
+    execution_receipt: Optional[Dict[str, Any]] = None
     created_at: str = field(default_factory=lambda: datetime.now().isoformat())
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
+    updated_at: Optional[str] = field(default_factory=lambda: datetime.now().isoformat())
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
