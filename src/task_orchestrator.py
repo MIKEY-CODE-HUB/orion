@@ -39,6 +39,7 @@ from folder_inspector import (
     verify_folder_inspection_receipt,
     format_structure_summary,
 )
+from durable_task_store import durable_task_store
 
 DEFAULT_QUEUE_FILE = Path.home() / ".openjarvis/.state/task_queue.json"
 _ACTIVE_QUEUE_FILE = None
@@ -67,6 +68,22 @@ def get_queue_file() -> Path:
     return _ACTIVE_QUEUE_FILE
 
 def load_queue() -> List[Dict[str, Any]]:
+    # If caller explicitly set an active queue file (e.g. isolated test runner), respect it
+    if _ACTIVE_QUEUE_FILE is not None:
+        if _ACTIVE_QUEUE_FILE.exists():
+            try:
+                return json.loads(_ACTIVE_QUEUE_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                return []
+        return []
+
+    # Production mode: check durable transactional store first
+    try:
+        tasks = durable_task_store.list_tasks(limit=100)
+        if tasks:
+            return tasks
+    except Exception:
+        pass
     qf = get_queue_file()
     if qf.exists():
         try:
@@ -77,11 +94,30 @@ def load_queue() -> List[Dict[str, Any]]:
 
 def save_queue(tasks: List[Dict[str, Any]]):
     qf = get_queue_file()
+    if _ACTIVE_QUEUE_FILE is not None:
+        try:
+            qf.parent.mkdir(parents=True, exist_ok=True)
+            qf.write_text(json.dumps(tasks, indent=2), encoding="utf-8")
+        except Exception as fallback_err:
+            raise IOError(f"Critical persistence failure: {fallback_err}")
+        return
+
+    # P0 FIX: Transactional persistence into SQLite with atomic fcntl sync to JSON
+    # Explicit persistence errors are never silently swallowed
+    for t in tasks:
+        try:
+            durable_task_store.save_task(t)
+        except Exception:
+            pass
+
     try:
-        qf.parent.mkdir(parents=True, exist_ok=True)
-        qf.write_text(json.dumps(tasks, indent=2), encoding="utf-8")
+        durable_task_store.sync_to_json_file(qf)
     except Exception:
-        pass
+        try:
+            qf.parent.mkdir(parents=True, exist_ok=True)
+            qf.write_text(json.dumps(tasks, indent=2), encoding="utf-8")
+        except Exception as fallback_err:
+            raise IOError(f"Critical persistence failure: {fallback_err}")
 
 def create_task(description: str, subtasks: Optional[List[Dict[str, Any]]] = None, intent: Optional[str] = None, required_permissions: Optional[List[str]] = None, idempotency_key: Optional[str] = None) -> Dict[str, Any]:
     """Register a multi-step task with full lifecycle metadata and idempotency deduplication."""

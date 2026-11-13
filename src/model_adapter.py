@@ -72,6 +72,7 @@ class ModelRequest:
     tools: Optional[List[ToolDefinition]] = None
     stream: bool = False
     metadata: Dict[str, Any] = field(default_factory=dict)
+    allow_mock: bool = False
 
 
 @dataclass
@@ -327,21 +328,29 @@ class UnifiedModelAdapter:
         self,
         request: ModelRequest,
         preferred_provider: Optional[str] = None,
+        allow_mock: bool = False,
     ) -> ModelResponse:
         """
-        Executes request trying preferred provider first, followed by local edge,
-        and finally the deterministic mock provider to guarantee zero unhandled crashes.
+        Executes request trying preferred provider first, followed by real available providers.
+        P0 FIX: Mock fallback is NEVER used in production/live mode.
+        Mock provider is strictly gated behind allow_mock=True or ORION_TEST_MODE=1.
+        If real providers fail in production, raises RuntimeError with provider error.
         """
+        is_test_mode = allow_mock or request.allow_mock or os.environ.get("ORION_TEST_MODE") == "1"
+
         chain = []
         if preferred_provider and preferred_provider in self.providers:
-            chain.append(preferred_provider)
+            if preferred_provider != "mock" or is_test_mode:
+                chain.append(preferred_provider)
 
-        # Standard priority: deepseek (if configured) -> ollama -> mock
+        # Standard priority: deepseek (if configured) -> ollama
         if "deepseek" in self.providers and "deepseek" not in chain and self.providers["deepseek"].health_check():
             chain.append("deepseek")
         if "ollama" in self.providers and "ollama" not in chain:
             chain.append("ollama")
-        if "mock" in self.providers and "mock" not in chain:
+
+        # Mock is ONLY permitted in test mode
+        if is_test_mode and "mock" in self.providers and "mock" not in chain:
             chain.append("mock")
 
         last_err = None
@@ -367,7 +376,14 @@ class UnifiedModelAdapter:
                 last_err = e
                 continue
 
-        # If everything fails, the mock provider guarantees completion
+        # P0 Guarantee: In live production, fail loudly and truthfully
+        if not is_test_mode:
+            raise RuntimeError(
+                f"All configured live model providers failed or are offline. "
+                f"Production execution will not simulate model success. Last error: {last_err}"
+            )
+
+        # In explicitly authorized test mode, mock can be engaged
         mock_p = self.providers.get("mock") or DeterministicMockProvider()
         return mock_p.generate(request)
 

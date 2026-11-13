@@ -141,3 +141,75 @@ Implement `DelegationEngine` in `src/task_delegation.py` defining specialist age
 ### Consequences
 - **Positive:** Defense-in-depth security boundary; complete containment of autonomous agent actuators; child subtasks link back to parent tasks with verifiable execution receipts.
 - **Negative:** New agent roles must be explicitly declared and registered with their allowed capabilities before delegating work to them.
+
+---
+
+## ADR 009: P0 Model Adapter Fail-Closed Invariant & Verification Decoupling
+
+### Context
+Review of GitHub Issue #1 highlighted two P0 architectural risks:
+1. The model adapter's mock fallback could mask silent inference provider failures in production.
+2. In the delegation engine, successful tool execution was occasionally conflated with verified success ("VERIFIED_SUCCESS"), violating Invariant #3.
+
+### Decision
+1. In `src/model_adapter.py`, enforce strict fail-closed behavior: `allow_mock: bool = False` by default. In production mode (`ORION_TEST_MODE` unset), when live providers are offline, the adapter raises `RuntimeError` rather than silently defaulting to mock responses. Mock generation is strictly gated behind `allow_mock=True` or `ORION_TEST_MODE=1`.
+2. In `src/task_delegation.py`, strictly decouple tool execution from independent verification. If a capability returns without independent verification evidence, its status is recorded as `COMPLETED` but its verification field is explicitly prefixed with `UNVERIFIED:` and never marked `VERIFIED_SUCCESS`. If independent verification fails, the task status is set to `FAILED`.
+
+### Consequences
+- **Positive:** Truth in model availability; zero false-positive completions; transparent diagnostics when external services degrade.
+- **Negative:** Calls in production fail immediately if no live model provider is configured and available.
+
+---
+
+## ADR 010: Filesystem Policy Authority Guard & Immutable Security Audit
+
+### Context
+`FilesystemPolicy.add_allowed_root` allowed any internal caller to dynamically expand allowed filesystem roots without authority verification, path canonicalization, or audit logging, presenting an escalation vulnerability.
+
+### Decision
+Enhance `add_allowed_root` in `src/filesystem_policy.py`:
+1. Enforce caller authority check (`caller_authority in ['Sir', 'ADMIN', 'SUPERVISOR', 'LOCAL_TEST']`). Unauthorized callers raise `PermissionError`.
+2. Canonicalize target path via `os.path.realpath(os.path.expanduser(path))`.
+3. Explicitly reject root filesystem (`/`) and protected system directories (`/System`, `/Library`, `/etc`, `/usr`, etc.).
+4. Explicitly reject sensitive user credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`).
+5. Verify path exists on disk as a directory.
+6. Emit structured, immutable security audit events into `security_audit.jsonl` via `security_audit.py`.
+
+### Consequences
+- **Positive:** Tamper-evident, auditable root expansions; programmatic prevention of agent privilege escalation.
+- **Negative:** Callers expanding roots must pass valid caller authority credentials and audit reasons.
+
+---
+
+## ADR 011: Transactional SQLite Task Store with Atomic Worker Claims and DAG Dependencies
+
+### Context
+Ad-hoc JSON file writing for task persistence was prone to race conditions, partial writes, and lacked ACID guarantees under multi-worker concurrency. Furthermore, complex tasks require Directed Acyclic Graph (DAG) dependency tracking, worker lease expiration, and automatic restart recovery.
+
+### Decision
+Implement `DurableTaskStore` in `src/durable_task_store.py`:
+1. Use SQLite WAL mode with `BEGIN IMMEDIATE` transactions for zero-concurrency races.
+2. Store tasks in the `durable_tasks` table with full schema support (id, parent_id, dependencies, claims, leases, receipts, verifications).
+3. Implement `atomic_claim_task()` to acquire tasks whose DAG dependencies (`depends_on`) are all in `COMPLETED` status. If any dependency is `FAILED` or `BLOCKED`, the downstream task transitions to `BLOCKED`.
+4. Provide worker lease expiration (`claim_lease_expires_at`) and heartbeat extensions (`heartbeat()`).
+5. Provide atomic synchronization to `task_queue.json` using `fcntl.flock` and temporary file replacement to maintain backward compatibility with external UI and CLI readers.
+
+### Consequences
+- **Positive:** True ACID durability on local disk; safe multi-worker concurrency without external server dependencies (Redis/Temporal); automatic deadlock and race condition prevention.
+- **Negative:** Synchronization to JSON incurs a small atomic write overhead on task state transitions.
+
+---
+
+## ADR 012: Transitive Cascading Cancellation and Antigravity Worktree Isolation
+
+### Context
+1. In hierarchical and DAG task structures, cancelling a parent task must reliably cancel all downstream dependents and child subtasks across arbitrary dependency depths.
+2. Delegating software engineering tasks to the Antigravity CLI (`agy`) requires protecting the user's primary working tree and git branch from experimental or failing code modifications.
+
+### Decision
+1. In `src/durable_task_store.py`, implement transitive cascading cancellation in `cancel_task(task_id, cascade=True)` using a breadth-first traversal over child subtasks and downstream DAG dependents.
+2. In `src/antigravity_bridge.py`, implement `create_isolated_worktree()` and `cleanup_isolated_worktree()` using `git worktree add -b <ephemeral-branch> <worktree-path> HEAD`. Engineering tasks are executed strictly inside the ephemeral worktree. Upon task completion, `verify_antigravity_receipt()` independently validates CLI exit codes and output artifacts before worktree pruning.
+
+### Consequences
+- **Positive:** Clean cancellation semantics across entire task graphs; total isolation of autonomous code generation; zero pollution of the developer's active workspace.
+- **Negative:** Worktree creation requires git-managed repositories; falls back to directory copies for non-git folders.

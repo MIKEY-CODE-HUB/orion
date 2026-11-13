@@ -128,3 +128,7 @@ def get_security_posture():
         posture["sip"] = "Unknown"
 
     return posture
+
+
+# Convenience alias for recent events
+get_recent_events = get_recent_security_events

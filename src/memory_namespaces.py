@@ -139,19 +139,42 @@ class MemoryManager:
         """Permanently delete a memory record."""
         return persistent_memory.delete_scoped_memory(memory_id)
 
+    SENSITIVITY_HIERARCHY = {
+        MemorySensitivity.PUBLIC: 1,
+        MemorySensitivity.INTERNAL: 2,
+        MemorySensitivity.CONFIDENTIAL: 3,
+    }
+
     def get_scoped_prompt_context(
         self,
         project_name: Optional[str] = None,
         max_words: int = 400,
+        max_sensitivity: str = MemorySensitivity.INTERNAL,
+        allow_confidential: bool = False,
     ) -> str:
         """
         Generate a token-efficient markdown context injection combining
-        GLOBAL and PROJECT-specific memories within a strict word budget.
+        GLOBAL and PROJECT-specific memories within a strict word budget and sensitivity ceiling.
+        P0 FIX: Confidential memories are strictly prevented from prompt injection
+        unless allow_confidential=True is explicitly set for local secure operations.
+        Cloud/untrusted callers must pass max_sensitivity=MemorySensitivity.PUBLIC.
         """
+        if allow_confidential:
+            ceiling_rank = self.SENSITIVITY_HIERARCHY[MemorySensitivity.CONFIDENTIAL]
+        else:
+            ceiling_rank = min(
+                self.SENSITIVITY_HIERARCHY.get(max_sensitivity, 2),
+                self.SENSITIVITY_HIERARCHY[MemorySensitivity.INTERNAL]
+            )
+
+        def is_permitted(mem: ScopedMemory) -> bool:
+            mem_rank = self.SENSITIVITY_HIERARCHY.get(mem.sensitivity, 2)
+            return mem_rank <= ceiling_rank
+
         sections = []
 
         # 1. Global facts/decisions
-        globals_list = self.list(scope=MemoryScope.GLOBAL, limit=10)
+        globals_list = [m for m in self.list(scope=MemoryScope.GLOBAL, limit=20) if is_permitted(m)][:10]
         if globals_list:
             g_lines = [f"- [{m.kind}] {m.content}" for m in globals_list]
             sections.append("### Global Knowledge & Directives\n" + "\n".join(g_lines))
@@ -159,7 +182,7 @@ class MemoryManager:
         # 2. Project-scoped facts/decisions
         if project_name:
             proj_scope = MemoryScope.project(project_name)
-            proj_list = self.list(scope=proj_scope, limit=10)
+            proj_list = [m for m in self.list(scope=proj_scope, limit=20) if is_permitted(m)][:10]
             if proj_list:
                 p_lines = [f"- [{m.kind}] {m.content}" for m in proj_list]
                 sections.append(f"### Project Context ({project_name.upper()})\n" + "\n".join(p_lines))

@@ -21,6 +21,11 @@ try:
 except ImportError:
     persistent_memory = None
 
+try:
+    import security_audit
+except ImportError:
+    security_audit = None
+
 
 @dataclass
 class PolicyDecision:
@@ -79,12 +84,77 @@ class FilesystemPolicy:
     def __init__(self):
         self._custom_allowed_roots: List[str] = []
 
-    def add_allowed_root(self, path: str):
-        """Dynamically allow a root directory for testing or configured workspaces."""
-        if path:
-            norm = os.path.realpath(os.path.expanduser(str(path)))
-            if norm not in self._custom_allowed_roots:
-                self._custom_allowed_roots.append(norm)
+    def add_allowed_root(
+        self,
+        path: str,
+        caller_authority: str = "Sir",
+        audit_reason: str = "Authorized workspace registration",
+    ) -> bool:
+        """
+        Dynamically allow a root directory.
+        P0 FIX: Guarded by caller authority, validated against forbidden system/secret roots,
+        must exist on disk as a directory, and emits an immutable security audit event.
+        """
+        AUTHORIZED_CALLERS = ["Sir", "ADMIN", "SUPERVISOR", "LOCAL_TEST"]
+        if caller_authority not in AUTHORIZED_CALLERS:
+            if security_audit:
+                security_audit.log_security_event(
+                    "UNAUTHORIZED_ALLOWED_ROOT_ATTEMPT",
+                    "WARNING",
+                    "FILESYSTEM_POLICY",
+                    {"path": str(path), "caller": caller_authority, "reason": audit_reason},
+                    "REJECTED_UNAUTHORIZED_CALLER",
+                )
+            raise PermissionError(f"Caller '{caller_authority}' is not authorized to expand filesystem allowed roots.")
+
+        if not path or not isinstance(path, str):
+            return False
+
+        norm = os.path.realpath(os.path.expanduser(str(path)))
+
+        if norm in ["/", ""]:
+            raise ValueError("Root filesystem cannot be registered as an allowed root.")
+
+        for f_root in self.FORBIDDEN_ROOTS:
+            if norm == f_root or norm.startswith(f_root + "/"):
+                if security_audit:
+                    security_audit.log_security_event(
+                        "FORBIDDEN_SYSTEM_ROOT_REGISTRATION_ATTEMPT",
+                        "CRITICAL",
+                        "FILESYSTEM_POLICY",
+                        {"path": norm, "forbidden_match": f_root, "caller": caller_authority},
+                        "REJECTED_SYSTEM_ROOT",
+                    )
+                raise PermissionError(f"Cannot register protected system path '{f_root}' as an allowed root.")
+
+        home_path = os.path.realpath(str(Path.home()))
+        for s_glob in self.SENSITIVE_USER_GLOBS:
+            sens_full = os.path.realpath(os.path.join(home_path, s_glob))
+            if norm == sens_full or norm.startswith(sens_full + "/"):
+                if security_audit:
+                    security_audit.log_security_event(
+                        "SENSITIVE_CREDENTIAL_ROOT_REGISTRATION_ATTEMPT",
+                        "CRITICAL",
+                        "FILESYSTEM_POLICY",
+                        {"path": norm, "sensitive_match": s_glob, "caller": caller_authority},
+                        "REJECTED_SENSITIVE_ROOT",
+                    )
+                raise PermissionError(f"Cannot register sensitive credential path '{s_glob}' as an allowed root.")
+
+        if not os.path.isdir(norm):
+            raise NotADirectoryError(f"Target path does not exist or is not a directory: {norm}")
+
+        if norm not in self._custom_allowed_roots:
+            self._custom_allowed_roots.append(norm)
+            if security_audit:
+                security_audit.log_security_event(
+                    "ALLOWED_ROOT_GRANTED",
+                    "INFO",
+                    "FILESYSTEM_POLICY",
+                    {"path": norm, "caller": caller_authority, "reason": audit_reason},
+                    "ROOT_REGISTERED",
+                )
+        return True
 
     def remove_allowed_root(self, path: str):
         """Remove a custom allowed root."""
@@ -100,6 +170,14 @@ class FilesystemPolicy:
         # 1. Primary Orion repo directory
         repo_root = os.path.realpath(str(SRC_DIR.parent))
         roots.add(repo_root)
+
+        orion_repo = os.path.realpath(str(Path.home() / "orion"))
+        if os.path.exists(orion_repo):
+            roots.add(orion_repo)
+
+        cwd = os.path.realpath(os.getcwd())
+        if os.path.exists(cwd) and ((Path(cwd) / ".git").exists() or (Path(cwd) / "src").exists()):
+            roots.add(cwd)
 
         # 2. Workspaces registered in persistent memory
         if persistent_memory:

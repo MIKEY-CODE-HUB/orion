@@ -30,8 +30,8 @@ class AgentProfile:
     id: str
     name: str
     role: str
-    model_profile: str  # 'fast_local', 'deep_reasoning', etc.
-    allowed_capabilities: List[str]
+    model_profile: str = "fast_local"  # 'fast_local', 'deep_reasoning', etc.
+    allowed_capabilities: List[str] = field(default_factory=list)
     policy_scope: Dict[str, Any] = field(default_factory=dict)
     state: str = "IDLE"
 
@@ -194,14 +194,29 @@ class DelegationEngine:
                 subtask.verification = result.get("verification_result")
                 return subtask
 
-            # Successful Execution
-            subtask.status = TaskLifecycleState.COMPLETED
+            # P0 FIX: Strictly differentiate execution outcome from independent verification.
+            # Never default unverified operations to "VERIFIED_SUCCESS".
             subtask.completed_at = datetime.now().isoformat()
             if isinstance(result, dict):
                 subtask.receipt = result.get("receipt")
-                subtask.verification = result.get("verification_result", "VERIFIED_SUCCESS")
+                v_res = result.get("verification_result")
+                if v_res and "VERIFIED_SUCCESS" in v_res:
+                    subtask.verification = v_res
+                    subtask.status = TaskLifecycleState.COMPLETED
+                elif v_res and "VERIFICATION_FAILED" in v_res:
+                    subtask.verification = v_res
+                    subtask.status = TaskLifecycleState.FAILED
+                    subtask.error = f"Independent verification failed: {v_res}"
+                elif v_res:
+                    subtask.verification = f"UNVERIFIED: {v_res}"
+                    subtask.status = TaskLifecycleState.COMPLETED
+                else:
+                    subtask.verification = "UNVERIFIED: Capability completed execution without independent verification evidence."
+                    subtask.status = TaskLifecycleState.COMPLETED
             else:
-                subtask.verification = "VERIFIED_SUCCESS"
+                subtask.receipt = {"output": str(result)}
+                subtask.verification = "UNVERIFIED: Non-structured result returned; no independent verifier executed."
+                subtask.status = TaskLifecycleState.COMPLETED
 
         except Exception as e:
             subtask.status = TaskLifecycleState.FAILED

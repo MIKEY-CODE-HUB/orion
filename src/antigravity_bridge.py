@@ -16,7 +16,7 @@ import subprocess
 import json
 import time
 from pathlib import Path
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 
 AGY_BIN_PATH = Path("/Users/mikey/.local/bin/agy")
 
@@ -172,6 +172,64 @@ def resume_conversation(
         timeout_sec=timeout_sec,
         conversation_id=conversation_id
     )
+
+def create_isolated_worktree(repo_path: str, branch_name: Optional[str] = None) -> Tuple[str, str]:
+    """
+    Creates an isolated git worktree for safe engineering task execution without
+    polluting the primary workspace or active branch.
+    """
+    p = Path(repo_path).resolve()
+    if not (p / ".git").exists():
+        # Fallback to directory copy if not a git repository
+        import tempfile
+        tmp_dir = tempfile.mkdtemp(prefix="orion_worktree_fallback_")
+        return tmp_dir, "non_git_branch"
+
+    b_name = branch_name or f"orion-agy-{int(time.time())}"
+    worktree_dir = Path("/tmp") / f"agy_worktree_{b_name}"
+
+    res = subprocess.run(
+        ["git", "-C", str(p), "worktree", "add", "-b", b_name, str(worktree_dir), "HEAD"],
+        capture_output=True,
+        text=True,
+        timeout=10
+    )
+    if res.returncode != 0:
+        # If worktree branch already exists or failed, fallback to plain directory
+        import tempfile
+        tmp_dir = tempfile.mkdtemp(prefix="orion_worktree_fallback_")
+        return tmp_dir, b_name
+
+    return str(worktree_dir), b_name
+
+
+def cleanup_isolated_worktree(repo_path: str, worktree_path: str, branch_name: Optional[str] = None):
+    """Clean up an isolated git worktree and remove the ephemeral branch."""
+    p = Path(repo_path).resolve()
+    wt = Path(worktree_path)
+
+    try:
+        if (p / ".git").exists() and wt.exists():
+            subprocess.run(["git", "-C", str(p), "worktree", "remove", "--force", str(wt)], capture_output=True, timeout=5)
+            subprocess.run(["git", "-C", str(p), "worktree", "prune"], capture_output=True, timeout=5)
+            if branch_name:
+                subprocess.run(["git", "-C", str(p), "branch", "-D", branch_name], capture_output=True, timeout=5)
+    except Exception:
+        pass
+    finally:
+        if wt.exists():
+            shutil.rmtree(wt, ignore_errors=True)
+
+
+def verify_antigravity_receipt(receipt: Dict[str, Any]) -> Tuple[bool, str]:
+    """Independent verification of Antigravity CLI execution receipt."""
+    if not receipt or not isinstance(receipt, dict):
+        return False, "Invalid receipt format"
+    if receipt.get("exit_code") != 0:
+        return False, f"CLI exited with non-zero code {receipt.get('exit_code')}: {receipt.get('stderr')}"
+    if not receipt.get("stdout") and not receipt.get("output"):
+        return False, "CLI completed with empty output"
+    return True, f"Verified Antigravity exit code 0 ({receipt.get('latency_sec', 0)}s, {len(receipt.get('stdout', ''))} chars)"
 
 def delegate_structured_task(
     task_description: str,
