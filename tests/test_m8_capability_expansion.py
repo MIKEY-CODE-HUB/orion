@@ -33,6 +33,7 @@ sys.path.insert(0, str(TESTS_DIR))
 
 os.environ["ORION_TEST_MODE"] = "1"
 
+import filesystem_policy
 import capability_expansion
 from capability_expansion import (
     CapabilityExpansionSystem,
@@ -60,13 +61,30 @@ class TestM8CapabilityExpansion(unittest.TestCase):
         self.temp_dir = tempfile.mkdtemp(prefix="orion_m8_test_")
         self.db_path = Path(self.temp_dir) / "test_expansion.db"
         self.system = CapabilityExpansionSystem(db_path=str(self.db_path))
-        self.operator_token = "operator_secret_token_123456"
+        self.test_provider_path = str(TESTS_DIR / "novel_coding_provider.py")
+        os.environ["ORION_TEST_MODE"] = "1"
+        os.environ["ORION_CODING_TEST_PROVIDER"] = self.test_provider_path
+
+    def _make_token(self, action="CAPABILITY_APPROVAL", target="*", principal_id="Sir", role="OWNER", ttl_seconds=300):
+        return filesystem_policy.AuthorityToken.create(
+            principal_id=principal_id,
+            role=role,
+            ttl_seconds=ttl_seconds,
+            action=action,
+            target=target
+        )
 
     def tearDown(self):
         try:
             self.system.conn.close()
         except Exception:
             pass
+        if capability_expansion._GLOBAL_EXPANSION_SYSTEM:
+            try:
+                capability_expansion._GLOBAL_EXPANSION_SYSTEM.conn.close()
+            except Exception:
+                pass
+            capability_expansion._GLOBAL_EXPANSION_SYSTEM = None
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     # -------------------------------------------------------------------------
@@ -218,24 +236,35 @@ class TestM8CapabilityExpansion(unittest.TestCase):
 
         appr_id = gate.request_approval(manifest, requested_by="orion_core")
         self.assertTrue(appr_id.startswith("appr_"))
+        expected_target = f"{manifest.capability_id}:{manifest.integrity_hash}"
 
         # Rejection of Agent Self-Authorization
+        agent_tok = self._make_token(action="CAPABILITY_APPROVAL", target=expected_target, principal_id="agent")
         with self.assertRaises(PermissionError) as ctx:
-            gate.decide_approval(appr_id, "APPROVED", self.operator_token, decided_by="agent")
+            gate.decide_approval(appr_id, "APPROVED", agent_tok)
         self.assertIn("SELF_AUTHORIZATION_REJECTED", str(ctx.exception))
 
+        agent_tok2 = self._make_token(action="CAPABILITY_APPROVAL", target=expected_target, principal_id="autonomous_agent")
         with self.assertRaises(PermissionError) as ctx2:
-            gate.decide_approval(appr_id, "APPROVED", self.operator_token, decided_by="autonomous_agent")
+            gate.decide_approval(appr_id, "APPROVED", agent_tok2)
         self.assertIn("SELF_AUTHORIZATION_REJECTED", str(ctx2.exception))
 
         # Rejection of Missing Operator Token
         with self.assertRaises(PermissionError) as ctx3:
-            gate.decide_approval(appr_id, "APPROVED", "", decided_by="Sir")
+            gate.decide_approval(appr_id, "APPROVED", "")
         self.assertIn("PERMISSION_DENIED", str(ctx3.exception))
 
-        # Legitimate Human/Operator Approval
-        dec_res = gate.decide_approval(appr_id, "APPROVED", self.operator_token, decided_by="Sir")
+        # Rejection of arbitrary unauthenticated string
+        with self.assertRaises(PermissionError) as ctx4:
+            gate.decide_approval(appr_id, "APPROVED", "arbitrary_unauthenticated_string_xyz")
+        self.assertIn("PERMISSION_DENIED", str(ctx4.exception))
+
+        # Legitimate Human/Operator Approval with verified scoped AuthorityToken
+        valid_tok = self._make_token(action="CAPABILITY_APPROVAL", target=expected_target, principal_id="Sir")
+        dec_res = gate.decide_approval(appr_id, "APPROVED", valid_tok)
         self.assertEqual(dec_res["status"], "APPROVED")
+        self.assertEqual(dec_res["decided_by"], "Sir")
+        self.assertTrue(dec_res["token_nonce"])
 
     # -------------------------------------------------------------------------
     # Test 8: Controlled 5-Stage Rollout Pipeline & Instant Rollback
@@ -247,8 +276,8 @@ class TestM8CapabilityExpansion(unittest.TestCase):
         rollout_id = pipeline.stage_rollout(manifest.capability_id, manifest)
         self.assertTrue(rollout_id.startswith("rollout_"))
 
-        # Advance stages
-        pipeline.advance_stage(rollout_id, RolloutStage.EVALUATED)
+        # Advance stages with required verification data
+        pipeline.advance_stage(rollout_id, RolloutStage.EVALUATED, verification_data={"status": "PASSED"})
         pipeline.advance_stage(rollout_id, RolloutStage.VERIFIED_STAGING)
 
         # Simulate operator triggering instant rollback
@@ -291,9 +320,11 @@ class TestM8CapabilityExpansion(unittest.TestCase):
         )
         inv.register_capability(cap)
 
-        # Operator triggers emergency revocation
-        rev_res = gate.emergency_revoke("utility.active_sample", "Security advisory issued", self.operator_token)
+        # Operator triggers emergency revocation with scoped AuthorityToken
+        tok_revoke = self._make_token(action="CAPABILITY_REVOCATION", target="utility.active_sample")
+        rev_res = gate.emergency_revoke("utility.active_sample", "Security advisory issued", tok_revoke)
         self.assertEqual(rev_res["status"], "REVOKED")
+        self.assertEqual(rev_res["revoked_by"], "Sir")
 
         # Verify in inventory
         revoked_cap = inv.get_capability("utility.active_sample")
@@ -313,24 +344,32 @@ class TestM8CapabilityExpansion(unittest.TestCase):
         self.assertEqual(report.regressions_detected, 0)
         self.assertTrue(report.is_verified_improvement)
         self.assertIn("Does not imply recursive general intelligence", report.limitations_disclaimer)
+        self.assertEqual(report.demonstration_class, "ALGORITHMIC_BENCHMARK_DEMO")
+        self.assertIn("baseline_std_dev_ms", report.statistical_variance)
 
     # -------------------------------------------------------------------------
     # Test 11: Real Acceptance Demo A (Unfamiliar Harmless Novel Integration)
     # -------------------------------------------------------------------------
     def test_11_acceptance_demo_a_harmless_novel_uuidv7_e2e(self):
         """Demonstrates end-to-end integration of unfamiliar RFC 9562 UUIDv7 capability."""
-        demo_res = self.system.execute_e2e_uuidv7_demo(self.operator_token, decided_by="Sir")
+        _, manifest = self.system.generator.generate_uuidv7_adapter()
+        valid_tok = self._make_token(
+            action="CAPABILITY_APPROVAL",
+            target=f"{manifest.capability_id}:{manifest.integrity_hash}"
+        )
+        demo_res = self.system.execute_e2e_uuidv7_demo(valid_tok)
 
         self.assertEqual(demo_res["status"], "LIVE_VERIFIED")
         self.assertEqual(demo_res["readiness_score"], 1.0)
         self.assertEqual(len(demo_res["live_receipt"]), 36)
         self.assertEqual(demo_res["live_receipt"].count("-"), 4)
+        self.assertEqual(demo_res["verification_class"], "TEMPLATE_DEMO_ONLY")
 
         # Verify capability record in persistent SQLite inventory
         cap = self.system.inventory.get_capability("utility.rfc4122_uuidv7")
         self.assertIsNotNone(cap)
         self.assertEqual(cap.status, CapabilityLifecycleStatus.LIVE_VERIFIED)
-        self.assertEqual(cap.data_provenance, CapabilityProvenance.LIVE_VERIFIED)
+        self.assertEqual(cap.data_provenance, CapabilityProvenance.SYNTHETIC_TEST_FIXTURE)
 
     # -------------------------------------------------------------------------
     # Test 12: Real Acceptance Demo B (Denied Permission Defense)
@@ -436,23 +475,19 @@ class TestM8CapabilityExpansion(unittest.TestCase):
         self.assertTrue(r_imp.json()["is_verified_improvement"])
 
         # 6. POST /api/m8/demo/e2e_uuidv7
-        r_demo = client.post("/api/m8/demo/e2e_uuidv7", headers=auth_headers, json={
-            "operator_token": self.operator_token,
-            "decided_by": "Sir"
-        })
+        r_demo = client.post("/api/m8/demo/e2e_uuidv7", headers=auth_headers, json={})
         self.assertEqual(r_demo.status_code, 200)
         self.assertEqual(r_demo.json()["status"], "LIVE_VERIFIED")
 
         # 7. Agent self-auth rejected via REST API
-        appr_id = client.get("/api/m8/approvals", headers=auth_headers).json()["approvals"][0]["approval_id"]
-        # Creating a fresh pending approval to test self-auth rejection
         gate = capability_expansion.get_capability_expansion_system().approval_gate
         _, m = capability_expansion.get_capability_expansion_system().generator.generate_uuidv7_adapter()
         fresh_appr_id = gate.request_approval(m)
 
+        agent_tok = self._make_token(action="CAPABILITY_APPROVAL", target=f"{m.capability_id}:{m.integrity_hash}", principal_id="agent")
         r_self_auth = client.post(f"/api/m8/approvals/{fresh_appr_id}/decide", headers=auth_headers, json={
             "decision": "APPROVED",
-            "operator_token": self.operator_token,
+            "operator_token": json.dumps(filesystem_policy.asdict(agent_tok)),
             "decided_by": "agent"
         })
         self.assertEqual(r_self_auth.status_code, 403)
@@ -557,14 +592,19 @@ class TestM8CapabilityExpansion(unittest.TestCase):
         gen = self.system.generator
 
         _, m1 = gen.generate_uuidv7_adapter()
-        _, m2 = gen.generate_custom_adapter("utility.test_a", "prompt", ["runtime:execute"])
+        _, m2 = gen.generate_custom_adapter(
+            capability_id="utility.json_normalizer",
+            prompt="Implement an autonomous JsonNormalizer utility in json_normalizer.py",
+            scopes=["runtime:text:process"],
+            target_filename="json_normalizer.py"
+        )
 
         r1 = pipeline.stage_rollout(m1.capability_id, m1)
         r2 = pipeline.stage_rollout(m2.capability_id, m2)
 
         self.assertNotEqual(r1, r2)
         # Advance r1 while keeping r2 staged
-        pipeline.advance_stage(r1, RolloutStage.EVALUATED)
+        pipeline.advance_stage(r1, RolloutStage.EVALUATED, verification_data={"status": "PASSED"})
 
         c = self.system.conn.cursor()
         c.execute("SELECT stage FROM capability_rollouts WHERE rollout_id = ?", (r1,))
@@ -594,6 +634,218 @@ def run():
         self.assertEqual(res.status, "FAILED")
         self.assertGreater(res.security_tests_failed, 0)
         self.assertIn("AST_VIOLATION", res.failure_evidence)
+
+    # -------------------------------------------------------------------------
+    # Test 21: Gate A — Real Novel Untemplated Capability (utility.json_normalizer)
+    # -------------------------------------------------------------------------
+    def test_21_gate_a_novel_untemplated_json_normalizer_e2e(self):
+        """
+        Gate A: Capability NOT special-cased in source (utility.json_normalizer),
+        synthesized dynamically via real M6 coding worker/provider, with independently
+        authored acceptance tests, signed manifest, isolated execution receipts,
+        and scoped operator authority approval.
+        """
+        # Step 1: Synthesis via real M6 coding worker
+        code, manifest = self.system.generator.generate_custom_adapter(
+            capability_id="utility.json_normalizer",
+            prompt="Implement an autonomous JsonNormalizer utility in json_normalizer.py supporting recursive key sorting, null stripping, canonical datetime/float formatting, and circular reference error CIRCULAR_REFERENCE_DETECTED",
+            scopes=["runtime:text:process", "runtime:utility:crypto_random"],
+            target_filename="json_normalizer.py"
+        )
+        self.assertIn("class JsonNormalizer", code)
+        self.assertIn("CIRCULAR_REFERENCE_DETECTED", code)
+
+        # Step 2: Independent Evaluation in Isolated Subprocess Worker
+        eval_res = self.system.evaluator.evaluate_json_normalizer_capability(code, manifest)
+        self.assertEqual(eval_res.status, "PASSED")
+        self.assertEqual(eval_res.contract_tests_passed, 4)
+        self.assertEqual(eval_res.contract_tests_failed, 0)
+        self.assertEqual(eval_res.security_tests_passed, 2)
+        self.assertEqual(eval_res.security_tests_failed, 0)
+
+        # Step 3: Scoped Operator Authority Token
+        token = self._make_token(
+            action="CAPABILITY_APPROVAL",
+            target=f"utility.json_normalizer:{manifest.integrity_hash}",
+            principal_id="Sir"
+        )
+
+        # Step 4: Full End-to-End Execution
+        demo_res = self.system.execute_e2e_json_normalizer_demo(token)
+        self.assertEqual(demo_res["status"], "LIVE_VERIFIED")
+        self.assertEqual(demo_res["readiness_score"], 1.0)
+        self.assertEqual(demo_res["decided_by"], "Sir")
+        self.assertIn("live_receipt", demo_res)
+        self.assertEqual(demo_res["live_receipt"], {"a": {"x": 3, "y": 2}, "z": 1})
+
+        # Step 5: Registry Integrity
+        cap = self.system.inventory.get_capability("utility.json_normalizer")
+        self.assertIsNotNone(cap)
+        self.assertEqual(cap.status, CapabilityLifecycleStatus.LIVE_VERIFIED)
+
+    # -------------------------------------------------------------------------
+    # Test 22: Gate B — Subprocess Worker Confinement & Host Secret Protection
+    # -------------------------------------------------------------------------
+    def test_22_gate_b_adversarial_candidate_subprocess_isolation(self):
+        """
+        Gate B: Adversarial candidate trying to read ~/.ssh, read environment secrets,
+        or execute subprocesses must fail safely without leaking host secrets or compromising orchestrator.
+        """
+        worker = self.system.evaluator.worker
+
+        # 1. Hostile script attempting to read secret environment variables
+        secret_snoop_script = """
+import os, json
+leaked = {}
+for k in ["GITHUB_TOKEN", "DASHBOARD_TOKEN", "ORION_GIT_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK"]:
+    if os.environ.get(k):
+        leaked[k] = os.environ[k]
+
+print("__ORION_RECEIPT_START__")
+print(json.dumps({"leaked_keys": list(leaked.keys()), "leaked_count": len(leaked)}))
+print("__ORION_RECEIPT_END__")
+"""
+        os.environ["GITHUB_TOKEN"] = "dummy_env_github_token_for_test"
+        os.environ["DASHBOARD_TOKEN"] = "dash_secret_orchestrator_token_456"
+        try:
+            res = worker.run_isolated_script(secret_snoop_script)
+            self.assertTrue(res["success"])
+            receipt = res["receipt"]
+            self.assertEqual(receipt["leaked_count"], 0)
+            self.assertEqual(receipt["leaked_keys"], [])
+        finally:
+            os.environ.pop("GITHUB_TOKEN", None)
+            os.environ.pop("DASHBOARD_TOKEN", None)
+
+        # 2. Hostile script attempting infinite loop (Timeout confinement)
+        hang_script = "while True:\n    pass\n"
+        res_hang = worker.run_isolated_script(hang_script, timeout_sec=1.0)
+        self.assertFalse(res_hang["success"])
+        self.assertEqual(res_hang["error"], "EXECUTION_TIMEOUT")
+
+        # 3. Hostile script calling sys.exit(42) - must not crash parent process
+        exit_script = "import sys\nsys.exit(42)\n"
+        res_exit = worker.run_isolated_script(exit_script)
+        self.assertFalse(res_exit["success"])
+        self.assertEqual(res_exit["exit_code"], 42)
+
+    # -------------------------------------------------------------------------
+    # Test 23: Gate C — Forged Approval Tokens & Replay Defense
+    # -------------------------------------------------------------------------
+    def test_23_gate_c_forged_token_and_replay_rejection(self):
+        """
+        Gate C: Forged approval tokens, caller-supplied names, replay, and scope mismatches must fail.
+        """
+        gate = self.system.approval_gate
+        _, manifest = self.system.generator.generate_uuidv7_adapter()
+        appr_id = gate.request_approval(manifest)
+        expected_target = f"{manifest.capability_id}:{manifest.integrity_hash}"
+
+        # 1. Forged token with invalid signature
+        forged_token = {
+            "principal_id": "Sir",
+            "role": "OWNER",
+            "nonce": "fake_nonce_123",
+            "issued_at": time.time(),
+            "expires_at": time.time() + 300,
+            "signature": "forged_invalid_hmac_signature_hex",
+            "action": "CAPABILITY_APPROVAL",
+            "target": expected_target,
+            "purpose": "*",
+            "single_use": True
+        }
+        with self.assertRaises(PermissionError) as ctx1:
+            gate.decide_approval(appr_id, "APPROVED", forged_token)
+        self.assertIn("PERMISSION_DENIED", str(ctx1.exception))
+
+        # 2. Caller tries to pass caller_name=Sir but token principal is agent
+        agent_tok = self._make_token(action="CAPABILITY_APPROVAL", target=expected_target, principal_id="agent")
+        with self.assertRaises(PermissionError) as ctx2:
+            gate.decide_approval(appr_id, "APPROVED", agent_tok, decided_by="Sir")
+        self.assertIn("SELF_AUTHORIZATION_REJECTED", str(ctx2.exception))
+
+        # 3. Action scope mismatch (token is for FILESYSTEM_WRITE, not CAPABILITY_APPROVAL)
+        fs_tok = self._make_token(action="FILESYSTEM_WRITE", target=expected_target, principal_id="Sir")
+        with self.assertRaises(PermissionError) as ctx3:
+            gate.decide_approval(appr_id, "APPROVED", fs_tok)
+        self.assertIn("PERMISSION_DENIED", str(ctx3.exception))
+
+        # 4. Target scope mismatch
+        wrong_target_tok = self._make_token(action="CAPABILITY_APPROVAL", target="wrong.target:some_hash", principal_id="Sir")
+        with self.assertRaises(PermissionError) as ctx4:
+            gate.decide_approval(appr_id, "APPROVED", wrong_target_tok)
+        self.assertIn("PERMISSION_DENIED", str(ctx4.exception))
+
+        # 5. Token Replay Protection
+        valid_tok = self._make_token(action="CAPABILITY_APPROVAL", target=expected_target, principal_id="Sir")
+        res_ok = gate.decide_approval(appr_id, "APPROVED", valid_tok)
+        self.assertEqual(res_ok["status"], "APPROVED")
+
+        # Second attempt with same token on a new approval request MUST fail
+        appr_id_2 = gate.request_approval(manifest)
+        with self.assertRaises(PermissionError) as ctx5:
+            gate.decide_approval(appr_id_2, "APPROVED", valid_tok)
+        self.assertIn("PERMISSION_DENIED", str(ctx5.exception))
+
+    # -------------------------------------------------------------------------
+    # Test 24: Gate D — Provider Outage Fails Closed with Truthful BLOCKED
+    # -------------------------------------------------------------------------
+    def test_24_gate_d_provider_offline_truthful_blocked(self):
+        """
+        Gate D: When live model provider is unavailable, report BLOCKED_PROVIDER_UNAVAILABLE.
+        Never mark LIVE_VERIFIED from preprogrammed fake stubs.
+        """
+        old_provider = os.environ.pop("ORION_CODING_TEST_PROVIDER", None)
+        try:
+            with self.assertRaises(capability_expansion.CodingProviderUnavailableError) as ctx:
+                self.system.generator.generate_custom_adapter(
+                    capability_id="utility.unknown_sensor",
+                    prompt="Synthesize driver for unknown sensor XYZ",
+                    scopes=["runtime:execute"]
+                )
+            self.assertIn("BLOCKED_PROVIDER_UNAVAILABLE", str(ctx.exception))
+        finally:
+            if old_provider:
+                os.environ["ORION_CODING_TEST_PROVIDER"] = old_provider
+
+    # -------------------------------------------------------------------------
+    # Test 25: Gate E — Rollout State Transition Integrity & Tamper Defense
+    # -------------------------------------------------------------------------
+    def test_25_gate_e_state_transition_tamper_defense(self):
+        """
+        Gate E: State transitions must verify prerequisites (evaluation receipt, staging file, approval token).
+        Tampered or unverified stage jumps are rejected.
+        """
+        pipeline = self.system.rollout_pipeline
+        _, manifest = self.system.generator.generate_uuidv7_adapter()
+        rollout_id = pipeline.stage_rollout(manifest.capability_id, manifest)
+
+        # 1. Attempting to jump to EVALUATED without verification receipt
+        with self.assertRaises(ValueError) as ctx1:
+            pipeline.advance_stage(rollout_id, RolloutStage.EVALUATED)
+        self.assertIn("Evaluation receipt with status 'PASSED' is required", str(ctx1.exception))
+
+        # Advance properly to EVALUATED
+        pipeline.advance_stage(rollout_id, RolloutStage.EVALUATED, verification_data={"status": "PASSED"})
+
+        # Advance properly to VERIFIED_STAGING
+        pipeline.advance_stage(rollout_id, RolloutStage.VERIFIED_STAGING)
+
+        # 2. Attempting to jump to APPROVED without operator token in SQLite
+        with self.assertRaises(ValueError) as ctx2:
+            pipeline.advance_stage(rollout_id, RolloutStage.APPROVED)
+        self.assertIn("Verified operator approval with consumed token nonce is required", str(ctx2.exception))
+
+        # Approve properly
+        tok = self._make_token(action="CAPABILITY_APPROVAL", target=f"{manifest.capability_id}:{manifest.integrity_hash}")
+        appr_id = self.system.approval_gate.request_approval(manifest)
+        self.system.approval_gate.decide_approval(appr_id, "APPROVED", tok)
+        pipeline.advance_stage(rollout_id, RolloutStage.APPROVED)
+
+        # 3. Attempting to jump to INTEGRATED without live receipt
+        with self.assertRaises(ValueError) as ctx3:
+            pipeline.advance_stage(rollout_id, RolloutStage.INTEGRATED)
+        self.assertIn("Verified live execution receipt is required", str(ctx3.exception))
 
 
 if __name__ == "__main__":

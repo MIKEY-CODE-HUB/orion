@@ -6,6 +6,7 @@ Prevents path traversal, unauthorized directory inspection, and access to system
 """
 import os
 import sys
+import json
 import time
 import hmac
 import hashlib

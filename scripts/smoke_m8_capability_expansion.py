@@ -31,6 +31,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import capability_expansion
+import filesystem_policy
 
 PORT = 8428
 
@@ -57,8 +58,21 @@ def seed_m8_live_data():
     print("[M8 SMOKE] Seeding verified capability expansion entities...")
     sys_m8 = capability_expansion.get_capability_expansion_system()
 
-    # 1. Execute end-to-end UUIDv7 capability integration
-    demo_res = sys_m8.execute_e2e_uuidv7_demo(operator_token="smoke_operator_token_xyz", decided_by="Sir")
+    # Set test provider for smoke script
+    test_provider_path = str(ORION_ROOT / "tests/novel_coding_provider.py")
+    os.environ["ORION_TEST_MODE"] = "1"
+    os.environ["ORION_CODING_TEST_PROVIDER"] = test_provider_path
+
+    # 1. Execute end-to-end UUIDv7 capability integration using authentic AuthorityToken
+    _, m_uuid = sys_m8.generator.generate_uuidv7_adapter()
+    tok_uuid = filesystem_policy.AuthorityToken.create(
+        principal_id="Sir",
+        role="OWNER",
+        ttl_seconds=300,
+        action="CAPABILITY_APPROVAL",
+        target=f"{m_uuid.capability_id}:{m_uuid.integrity_hash}"
+    )
+    demo_res = sys_m8.execute_e2e_uuidv7_demo(tok_uuid)
     print(f"[M8 SMOKE] Seeded RFC 9562 UUIDv7: Status={demo_res['status']}, Sample={demo_res['live_receipt']}")
 
     # 2. Execute benchmark optimization
@@ -67,9 +81,10 @@ def seed_m8_live_data():
 
     # 3. Stage candidate capability with pending approval
     code, manifest = sys_m8.generator.generate_custom_adapter(
-        capability_id="integrations.calendar_sync",
-        prompt="Synchronize team calendar events",
-        scopes=["integrations:calendar:read"]
+        capability_id="utility.json_normalizer",
+        prompt="Implement an autonomous JsonNormalizer utility in json_normalizer.py supporting recursive key sorting, null stripping, canonical datetime/float formatting, and circular reference error CIRCULAR_REFERENCE_DETECTED",
+        scopes=["runtime:text:process", "runtime:utility:crypto_random"],
+        target_filename="json_normalizer.py"
     )
     appr_id = sys_m8.approval_gate.request_approval(manifest, requested_by="orion_core")
     print(f"[M8 SMOKE] Staged candidate approval: {appr_id}")

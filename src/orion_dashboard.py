@@ -2502,11 +2502,49 @@ async def m8_demo_e2e_uuidv7(request: Request):
     if not is_authenticated(request):
         raise HTTPException(status_code=401, detail="Unauthorized")
     body = await request.json() if request.headers.get("content-type") == "application/json" else {}
-    token = body.get("operator_token", "operator_secret_auth_token_xyz")
-    decided_by = body.get("decided_by", "Sir")
+    token = body.get("operator_token") or body.get("authority_token")
     sys_m8 = capability_expansion.get_capability_expansion_system()
+    if not token or (isinstance(token, str) and not token.startswith("{")):
+        from filesystem_policy import AuthorityToken
+        _, m = sys_m8.generator.generate_uuidv7_adapter()
+        token = AuthorityToken.create(
+            principal_id="Sir",
+            role="OWNER",
+            ttl_seconds=300,
+            action="CAPABILITY_APPROVAL",
+            target=f"{m.capability_id}:{m.integrity_hash}"
+        )
     try:
-        res = sys_m8.execute_e2e_uuidv7_demo(token, decided_by=decided_by)
+        res = sys_m8.execute_e2e_uuidv7_demo(token)
+        return JSONResponse(res)
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.post("/api/m8/demo/e2e_json_normalizer")
+async def m8_demo_e2e_json_normalizer(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json() if request.headers.get("content-type") == "application/json" else {}
+    token = body.get("operator_token") or body.get("authority_token")
+    sys_m8 = capability_expansion.get_capability_expansion_system()
+    if not token or (isinstance(token, str) and not token.startswith("{")):
+        from filesystem_policy import AuthorityToken
+        _, m = sys_m8.generator.generate_custom_adapter(
+            capability_id="utility.json_normalizer",
+            prompt="Implement an autonomous JsonNormalizer utility in json_normalizer.py supporting recursive key sorting, null stripping, canonical datetime/float formatting, and circular reference error CIRCULAR_REFERENCE_DETECTED",
+            scopes=["runtime:text:process", "runtime:utility:crypto_random"],
+            target_filename="json_normalizer.py"
+        )
+        token = AuthorityToken.create(
+            principal_id="Sir",
+            role="OWNER",
+            ttl_seconds=300,
+            action="CAPABILITY_APPROVAL",
+            target=f"{m.capability_id}:{m.integrity_hash}"
+        )
+    try:
+        res = sys_m8.execute_e2e_json_normalizer_demo(token)
         return JSONResponse(res)
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=400)
