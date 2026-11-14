@@ -594,6 +594,18 @@ CONSOLE_HTML = """<!DOCTYPE html>
                     <div>• GitHub Workflow: <span style="color: var(--text-primary);">Draft PRs Only (No Forced Push)</span></div>
                 </div>
             </div>
+
+            <!-- M7 Autonomous Business Operations & Chief of Staff -->
+            <div class="card" style="padding: 12px; margin-top: 12px;">
+                <div class="section-label" style="margin-bottom: 8px;">M7 Business Operations & Chief of Staff</div>
+                <div style="font-family: var(--font-mono); font-size: 11px; line-height: 1.6; color: var(--text-muted);">
+                    <div>• Active Venture: <span style="color: var(--cyan-core);" id="m7-active-project">ZENITH Focus Platform</span></div>
+                    <div>• Product Analytics: <span style="color: var(--status-success);" id="m7-kpi-status">Retention Cohorts Reconciled</span></div>
+                    <div>• Scoped Approvals: <span style="color: var(--gold-primary);" id="m7-pending-approvals-count">0 Staged (Draft-First)</span></div>
+                    <div>• Support Triage: <span style="color: var(--ice-blue);" id="m7-support-status">0 Escalated Cases</span></div>
+                    <div>• Operating Cadence: <span style="color: var(--text-primary);" id="m7-cadence-status">Weekly Business Review (Active)</span></div>
+                </div>
+            </div>
         </section>
     </main>
 
@@ -1438,6 +1450,21 @@ WORKBENCH_HTML = """<!DOCTYPE html>
                         <div>• CLI Governance: <span style="color: var(--status-success);" id="m6-wb-cli">Antigravity Restricted (No --dangerously-skip-permissions)</span></div>
                         <div>• QA Verification Gate: <span style="color: var(--gold-primary);" id="m6-wb-qa">Independent Test & Security Sign-Off</span></div>
                         <div>• GitHub Deliverables: <span style="color: var(--text-primary);" id="m6-wb-gh">Draft PRs & Cryptographic Action Receipts</span></div>
+                    </div>
+                </div>
+
+                <!-- M7 Autonomous Business Operations & Chief of Staff -->
+                <div class="demo-panel" style="margin-top: 14px;">
+                    <span class="section-title">M7 Autonomous Business Operations & Chief of Staff</span>
+                    <p style="font-size: 11px; color: var(--text-muted);">Executive orchestration, source-grounded research, product analytics, and customer triage:</p>
+                    
+                    <div style="font-family: var(--font-mono); font-size: 11px; line-height: 1.8; color: var(--text-primary); margin-top: 4px;">
+                        <div>• Active Business Context: <span style="color: var(--cyan-core);" id="m7-wb-venture">ZENITH (Full Stack Focus Platform)</span></div>
+                        <div>• Product Analytics Engine: <span style="color: var(--status-success);" id="m7-wb-analytics">Exact CSV Row Math (Activation & Retention)</span></div>
+                        <div>• Research Analyst: <span style="color: var(--ice-blue);" id="m7-wb-research">Source-Backed Citations (Fail-Closed When Offline)</span></div>
+                        <div>• Customer Operations: <span style="color: var(--gold-primary);" id="m7-wb-support">Automated Triage & Escalation Gate</span></div>
+                        <div>• Cross-Functional Delegation: <span style="color: var(--text-primary);" id="m7-wb-delegation">M6 Engineering Worktrees & QA Certificates</span></div>
+                        <div>• Autonomous Cadence: <span style="color: var(--ice-blue);" id="m7-wb-cadence">Durable Scheduled Reviews (macOS Sleep Aware)</span></div>
                     </div>
                 </div>
             </section>

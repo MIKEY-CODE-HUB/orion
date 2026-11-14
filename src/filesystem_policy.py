@@ -11,7 +11,7 @@ import hmac
 import hashlib
 import secrets
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
 from datetime import datetime
 from typing import List, Optional, Any, Dict
 

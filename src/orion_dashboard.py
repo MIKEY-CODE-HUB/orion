@@ -43,6 +43,7 @@ import orion_session
 import antigravity_bridge
 import personal_assistant
 import engineering_org
+import business_operations
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -1771,6 +1772,359 @@ async def m6_emergency_stop(request: Request):
         "message": "Emergency Stop Triggered across Engineering Organisation."
     })
     return JSONResponse(res)
+
+# ----------------------------------------------------------------------
+# Milestone M7: Autonomous Business Operations & Chief-of-Staff Endpoints
+# ----------------------------------------------------------------------
+
+@app.get("/api/m7/business/status")
+async def get_m7_business_status(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_m7 = business_operations.get_business_operations_system()
+    status_data = sys_m7.get_system_status()
+    return JSONResponse({"success": True, "status": status_data})
+
+@app.get("/api/m7/companies")
+async def list_m7_companies(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_m7 = business_operations.get_business_operations_system()
+    rows = sys_m7.conn.execute("SELECT * FROM companies ORDER BY created_at ASC").fetchall()
+    companies = [dict(r) for r in rows]
+    return JSONResponse({"success": True, "companies": companies})
+
+@app.post("/api/m7/companies")
+async def register_m7_company(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    sys_m7 = business_operations.get_business_operations_system()
+    comp = sys_m7.registry.register_company(
+        company_id=body.get("company_id", f"comp_{secrets.token_hex(4)}"),
+        name=body.get("name", "New Venture"),
+        industry=body.get("industry", "Software & Technology"),
+        description=body.get("description", ""),
+        settings=body.get("settings", {})
+    )
+    return JSONResponse({"success": True, "company": comp.to_dict()})
+
+@app.get("/api/m7/projects")
+async def list_m7_projects(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    company_id = request.query_params.get("company_id")
+    sys_m7 = business_operations.get_business_operations_system()
+    projects = sys_m7.registry.list_projects(company_id=company_id)
+    return JSONResponse({"success": True, "projects": [p.to_dict() for p in projects]})
+
+@app.post("/api/m7/projects")
+async def register_m7_project(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    sys_m7 = business_operations.get_business_operations_system()
+    try:
+        proj = sys_m7.registry.register_project(
+            project_id=body.get("project_id", f"proj_{secrets.token_hex(4)}"),
+            company_id=body.get("company_id", "comp_zenith"),
+            name=body.get("name", "Zenith"),
+            description=body.get("description", ""),
+            owner=body.get("owner", "Founder & CEO"),
+            budget_usd=float(body.get("budget_usd", 10000.0)),
+            operating_cadence=body.get("operating_cadence", business_operations.CadenceType.WEEKLY_BUSINESS_REVIEW.value),
+            metadata=body.get("metadata", {})
+        )
+        return JSONResponse({"success": True, "project": proj.to_dict()})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/m7/projects/active")
+async def set_m7_active_project(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    project_id = body.get("project_id")
+    sys_m7 = business_operations.get_business_operations_system()
+    try:
+        sys_m7.registry.set_active_project(project_id)
+        return JSONResponse({"success": True, "active_project_id": project_id})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/m7/planning/goals")
+async def create_m7_goal(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    try:
+        goal, milestones = sys_m7.planner.create_goal_from_objective(
+            project_id=body.get("project_id", "proj_zenith"),
+            objective_text=body.get("objective", "Launch Onboarding Flow Redesign"),
+            target_metric=body.get("target_metric", "Day-7 Retention"),
+            target_value=float(body.get("target_value", 25.0)),
+            current_value=float(body.get("current_value", 18.0)),
+            deadline_days=int(body.get("deadline_days", 30))
+        )
+        return JSONResponse({
+            "success": True,
+            "goal": goal.to_dict(),
+            "milestones": [m.to_dict() for m in milestones]
+        })
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.get("/api/m7/planning/milestones")
+async def list_m7_milestones(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    project_id = request.query_params.get("project_id", "proj_zenith")
+    sys_m7 = business_operations.get_business_operations_system()
+    ms = sys_m7.planner.list_milestones(project_id=project_id)
+    return JSONResponse({"success": True, "milestones": [m.to_dict() for m in ms]})
+
+@app.post("/api/m7/research/competitor")
+async def analyze_m7_competitor(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    try:
+        insight = sys_m7.research.analyze_competitor(
+            project_id=body.get("project_id", "proj_zenith"),
+            competitor_name=body.get("competitor_name", "FocusMate"),
+            target_domain=body.get("target_domain", "deep-work"),
+            public_source_data=body.get("source_data"),
+            allow_offline_fallback=body.get("allow_offline_fallback", False)
+        )
+        return JSONResponse({"success": True, "insight": insight.to_dict()})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.get("/api/m7/research/insights")
+async def list_m7_insights(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    project_id = request.query_params.get("project_id", "proj_zenith")
+    sys_m7 = business_operations.get_business_operations_system()
+    insights = sys_m7.research.list_insights(project_id=project_id)
+    return JSONResponse({"success": True, "insights": [i.to_dict() for i in insights]})
+
+@app.post("/api/m7/analytics/ingest")
+async def ingest_m7_analytics(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    try:
+        res = sys_m7.analytics.ingest_sessions_csv(
+            project_id=body.get("project_id", "proj_zenith"),
+            csv_content=body.get("csv_content", ""),
+            is_synthetic_fixture=body.get("is_synthetic_fixture", False)
+        )
+        return JSONResponse({"success": True, "analytics": res})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.get("/api/m7/analytics/kpis")
+async def list_m7_kpis(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    project_id = request.query_params.get("project_id", "proj_zenith")
+    sys_m7 = business_operations.get_business_operations_system()
+    kpis = sys_m7.analytics.list_kpis(project_id=project_id)
+    return JSONResponse({"success": True, "kpis": [k.to_dict() for k in kpis]})
+
+@app.post("/api/m7/support/tickets")
+async def triage_m7_ticket(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    try:
+        ticket = sys_m7.support.triage_ticket(
+            project_id=body.get("project_id", "proj_zenith"),
+            customer_id=body.get("customer_id", "cust_101"),
+            customer_email=body.get("customer_email", "user@example.com"),
+            subject=body.get("subject", "Issue with focus session"),
+            body=body.get("body", "Unable to complete session.")
+        )
+        return JSONResponse({"success": True, "ticket": ticket.to_dict()})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.get("/api/m7/support/tickets")
+async def list_m7_tickets(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    project_id = request.query_params.get("project_id", "proj_zenith")
+    sys_m7 = business_operations.get_business_operations_system()
+    tickets = sys_m7.support.list_tickets(project_id=project_id)
+    return JSONResponse({"success": True, "tickets": [t.to_dict() for t in tickets]})
+
+@app.post("/api/m7/documents/wbr")
+async def generate_m7_wbr(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    project_id = body.get("project_id", "proj_zenith")
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    proj = sys_m7.registry.get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found.")
+    kpis = sys_m7.analytics.list_kpis(project_id)
+    milestones = sys_m7.planner.list_milestones(project_id)
+    insights = sys_m7.research.list_insights(project_id)
+    doc = sys_m7.writer.generate_weekly_business_review(proj, kpis, milestones, insights)
+    return JSONResponse({"success": True, "document": doc.to_dict()})
+
+@app.post("/api/m7/documents/memo")
+async def generate_m7_memo(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    project_id = body.get("project_id", "proj_zenith")
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    proj = sys_m7.registry.get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found.")
+    doc = sys_m7.writer.generate_decision_memo(
+        project=proj,
+        title=body.get("title", "Strategic Option Memo"),
+        context=body.get("context", "Evaluation of platform onboarding architecture"),
+        options=body.get("options", []),
+        recommended_option=body.get("recommended_option", "Option A")
+    )
+    return JSONResponse({"success": True, "document": doc.to_dict()})
+
+@app.get("/api/m7/approvals")
+async def list_m7_approvals(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    project_id = request.query_params.get("project_id")
+    sys_m7 = business_operations.get_business_operations_system()
+    approvals = sys_m7.approvals.list_pending_approvals(project_id=project_id)
+    return JSONResponse({"success": True, "pending_approvals": [a.to_dict() for a in approvals]})
+
+@app.post("/api/m7/approvals/stage")
+async def stage_m7_approval(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    try:
+        approval = sys_m7.approvals.stage_outbound_action(
+            project_id=body.get("project_id", "proj_zenith"),
+            action_type=body.get("action_type", "EMAIL_DISPATCH"),
+            target=body.get("target", "user@example.com"),
+            payload=body.get("payload", {}),
+            idempotency_key=body.get("idempotency_key", f"idemp_{secrets.token_hex(6)}")
+        )
+        return JSONResponse({"success": True, "pending_approval": approval.to_dict()})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/m7/approvals/{approval_id}/dispatch")
+async def dispatch_m7_approval(approval_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    authority_token = body.get("authority_token")
+    caller_role = body.get("caller_role", "SUPERVISOR")
+    if not authority_token:
+        raise HTTPException(status_code=400, detail="Missing required authority_token dictionary.")
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    try:
+        res = sys_m7.approvals.approve_and_dispatch(
+            approval_id=approval_id,
+            authority_token_dict=authority_token,
+            caller_role=caller_role
+        )
+        return JSONResponse(res)
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/m7/approvals/{approval_id}/reject")
+async def reject_m7_approval(approval_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    reason = body.get("reason", "Operator rejected request")
+    sys_m7 = business_operations.get_business_operations_system()
+    try:
+        sys_m7.approvals.reject_action(approval_id=approval_id, reason=reason)
+        return JSONResponse({"success": True, "approval_id": approval_id, "status": "DENIED"})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/m7/delegation/engineering")
+async def delegate_m7_engineering(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    try:
+        res = sys_m7.delegator.delegate_engineering_task(
+            project_id=body.get("project_id", "proj_zenith"),
+            task_title=body.get("task_title", "Implement feature"),
+            feature_prompt=body.get("feature_prompt", "Scaffold module"),
+            target_repo_path=body.get("target_repo_path", "/tmp/demo_repo"),
+            acceptance_tests=body.get("acceptance_tests"),
+            allow_remote_push=body.get("allow_remote_push", False),
+            allow_demo_fixture=body.get("allow_demo_fixture", False)
+        )
+        return JSONResponse({"success": True, "delegation_result": res})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/m7/cadence/trigger")
+async def trigger_m7_cadence(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    triggered = sys_m7.cadence.trigger_due_cadences()
+    return JSONResponse({"success": True, "triggered_cadences": triggered})
+
+@app.post("/api/m7/emergency_stop")
+async def m7_emergency_stop(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json() if request.headers.get("content-type") == "application/json" else {}
+    reason = body.get("reason", "Operator tripped Chief-of-Staff emergency stop")
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.trip_emergency_stop(reason)
+    await broadcast_m4_event({
+        "type": "emergency_stop",
+        "state": "EMERGENCY_STOP",
+        "message": f"M7 Business Operations Emergency Stop Tripped: {reason}"
+    })
+    return JSONResponse({"success": True, "status": "HALTED", "reason": reason})
+
+@app.post("/api/m7/emergency_stop/reset")
+async def m7_emergency_stop_reset(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.reset_emergency_stop()
+    await broadcast_m4_event({
+        "type": "emergency_stop_reset",
+        "state": "OPERATIONAL",
+        "message": "M7 Business Operations Emergency Stop Reset to Operational."
+    })
+    return JSONResponse({"success": True, "status": "OPERATIONAL"})
 
 if __name__ == "__main__":
     import uvicorn
