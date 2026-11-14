@@ -1708,6 +1708,7 @@ async def dispatch_m6_feature(request: Request):
     operator_authority_token = body.get("operator_authority_token")
     dry_run = bool(body.get("dry_run", False))
     allow_sandbox_mock = bool(body.get("allow_sandbox_mock", False))
+    allow_demo_fixture = bool(body.get("allow_demo_fixture", False))
     acceptance_tests = body.get("acceptance_tests")
     allow_remote_push = bool(body.get("allow_remote_push", False))
     if not (project_id and prompt):
@@ -1720,7 +1721,8 @@ async def dispatch_m6_feature(request: Request):
         dry_run=dry_run,
         allow_sandbox_mock=allow_sandbox_mock,
         acceptance_tests=acceptance_tests,
-        allow_remote_push=allow_remote_push
+        allow_remote_push=allow_remote_push,
+        allow_demo_fixture=allow_demo_fixture
     )
     await broadcast_m4_event({
         "type": "engineering_workflow_dispatched",

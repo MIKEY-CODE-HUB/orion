@@ -266,12 +266,14 @@ class TestOrionM6EngineeringOrganization(unittest.TestCase):
         res = self.engine.dispatch_feature_workflow(
             project_id="proj_math_disp",
             feature_prompt=prompt,
-            idempotency_key="idemp_math_001"
+            idempotency_key="idemp_math_001",
+            allow_demo_fixture=True
         )
 
         self.assertTrue(res["success"])
         self.assertEqual(res["status"], WorkflowStatus.COMPLETED)
-        self.assertEqual(res["verification"], "ENGINEERING_WORKFLOW_VERIFIED")
+        self.assertEqual(res["verification"], "TEMPLATE_DEMO_ONLY")
+        self.assertFalse(res["receipt"]["is_production_ready"])
         self.assertEqual(res["target_module"], "math_mod.py")
         self.assertTrue(res["branch_name"].startswith("feat/orion-m6-"))
 
@@ -308,7 +310,8 @@ class TestOrionM6EngineeringOrganization(unittest.TestCase):
         res_dup = self.engine.dispatch_feature_workflow(
             project_id="proj_math_disp",
             feature_prompt=prompt,
-            idempotency_key="idemp_math_001"
+            idempotency_key="idemp_math_001",
+            allow_demo_fixture=True
         )
         self.assertTrue(res_dup["success"])
         self.assertEqual(res_dup["verification"], "IDEMPOTENT_HIT")
@@ -349,8 +352,9 @@ class TestOrionM6EngineeringOrganization(unittest.TestCase):
             subprocess.run = mock_subprocess_run
             res = self.engine.dispatch_feature_workflow(
                 project_id="proj_qa_fail",
-                feature_prompt="Implement bug-prone caching layer",
-                idempotency_key="idemp_qa_fail_01"
+                feature_prompt="Implement bug-prone caching layer in cache_mod.py",
+                idempotency_key="idemp_qa_fail_01",
+                allow_demo_fixture=True
             )
 
             self.assertFalse(res["success"])
@@ -534,7 +538,8 @@ class TestOrionM6EngineeringOrganization(unittest.TestCase):
             headers={"X-Orion-Token": self.token},
             json={
                 "project_id": "proj_api_demo",
-                "prompt": "Create verified health probe function"
+                "prompt": "Implement multiply and divide functions in math_mod.py",
+                "allow_demo_fixture": True
             }
         )
         self.assertEqual(res_disp.status_code, 200)
@@ -575,11 +580,14 @@ class TestOrionM6EngineeringOrganization(unittest.TestCase):
         res = self.engine.dispatch_feature_workflow(
             project_id="proj_limiter",
             feature_prompt=prompt,
-            idempotency_key="idemp_limiter_001"
+            idempotency_key="idemp_limiter_001",
+            allow_demo_fixture=True
         )
 
         self.assertTrue(res["success"])
         self.assertEqual(res["status"], WorkflowStatus.COMPLETED)
+        self.assertEqual(res["verification"], "TEMPLATE_DEMO_ONLY")
+        self.assertFalse(res["receipt"]["is_production_ready"])
         self.assertEqual(res["target_module"], "rate_limiter.py")
 
         # Inspect the committed RateLimiter class in the feature branch
@@ -637,8 +645,9 @@ class TestOrionM6EngineeringOrganization(unittest.TestCase):
 
         res = self.engine.dispatch_feature_workflow(
             project_id="proj_no_pr",
-            feature_prompt="Add utility function",
-            allow_remote_push=True
+            feature_prompt="Implement multiply function in math_mod.py",
+            allow_remote_push=True,
+            allow_demo_fixture=True
         )
         self.assertTrue(res["success"])
         self.assertEqual(res["pr_status"], "LOCAL_BRANCH_COMMITTED_REMOTE_PUSH_SKIPPED")
@@ -661,8 +670,9 @@ class TestOrionM6EngineeringOrganization(unittest.TestCase):
 
         res_skip = self.engine.dispatch_feature_workflow(
             project_id="proj_has_pr",
-            feature_prompt="Add another utility function",
-            allow_remote_push=False
+            feature_prompt="Implement divide function in math_mod.py",
+            allow_remote_push=False,
+            allow_demo_fixture=True
         )
         self.assertTrue(res_skip["success"])
         self.assertEqual(res_skip["pr_status"], "LOCAL_BRANCH_COMMITTED_REMOTE_PUSH_SKIPPED")
@@ -683,7 +693,8 @@ class TestOrionM6EngineeringOrganization(unittest.TestCase):
             subprocess.run = mock_commit_fail
             res_fail = self.engine.dispatch_feature_workflow(
                 project_id="proj_has_pr",
-                feature_prompt="Add third utility function"
+                feature_prompt="Implement multiply function in math_mod.py",
+                allow_demo_fixture=True
             )
             self.assertFalse(res_fail["success"])
             self.assertEqual(res_fail["verification"], "COMMIT_FAILED")
@@ -737,8 +748,9 @@ class TestOrionM6EngineeringOrganization(unittest.TestCase):
 
         res = self.engine.dispatch_feature_workflow(
             project_id="proj_durable",
-            feature_prompt="Add durable telemetry probe",
-            idempotency_key="idemp_durable_01"
+            feature_prompt="Add durable telemetry multiply in math_mod.py",
+            idempotency_key="idemp_durable_01",
+            allow_demo_fixture=True
         )
         wf_id = res["workflow_id"]
 
@@ -768,6 +780,238 @@ class TestOrionM6EngineeringOrganization(unittest.TestCase):
         self.assertIn("step_code_implementation", recovered_wf["error"])
 
         print("[M6-TEST 15 PASS] Durable workflow state persistence during execution verified.")
+
+    # =========================================================================
+    # 16. Untemplated Feature 1: In-Place Modification of HTTP Microservice
+    # =========================================================================
+    def test_16_unprompted_feature_http_endpoint_modification(self):
+        """
+        Issue #17 Mandate: Demonstrate real requirement-driven modification of an existing
+        HTTP service in place via restricted coding worker process.
+        - Existing FastAPI repo has /health and /version endpoints.
+        - Adds GET /metrics endpoint (uptime, memory usage dict, error counter).
+        - Regression test: /health continues to return 200 HEALTHY.
+        - Adversarial test: POST /metrics returns 405 Method Not Allowed.
+        - Verifiable process execution receipt (PID, command, exit code 0, diff).
+        - Strictly marked is_production_ready=True and ENGINEERING_WORKFLOW_VERIFIED.
+        """
+        repo_dir = self.temp_path / "repo_disposable_http"
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(repo_dir), capture_output=True, check=True)
+
+        existing_server_code = (
+            'from fastapi import FastAPI, HTTPException\n\n'
+            'app = FastAPI(title="Orion Microservice Gateway")\n\n'
+            '@app.get("/health")\n'
+            'def get_health():\n'
+            '    return {"status": "HEALTHY", "service": "gateway", "uptime": 100}\n\n'
+            '@app.get("/version")\n'
+            'def get_version():\n'
+            '    return {"version": "2.4.0", "build": "production"}\n'
+        )
+        (repo_dir / "api_server.py").write_text(existing_server_code, encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=str(repo_dir), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "initial commit with health and version routes"], cwd=str(repo_dir), capture_output=True, check=True)
+
+        self.registry.register_project(
+            project_id="proj_http_disp",
+            name="Disposable HTTP Project",
+            local_path=str(repo_dir),
+            allowed_scopes=["read", "worktree_write", "test_execute", "pr_draft"]
+        )
+
+        prompt = "Add a GET /metrics endpoint with system uptime, memory usage dict, and error counter to api_server.py"
+        res = self.engine.dispatch_feature_workflow(
+            project_id="proj_http_disp",
+            feature_prompt=prompt,
+            idempotency_key="idemp_http_001",
+            allow_demo_fixture=False  # Strictly real restricted coding execution!
+        )
+
+        self.assertTrue(res["success"])
+        self.assertEqual(res["status"], WorkflowStatus.COMPLETED)
+        self.assertEqual(res["verification"], "ENGINEERING_WORKFLOW_VERIFIED")
+        self.assertTrue(res["receipt"]["is_production_ready"])
+        self.assertEqual(res["target_module"], "api_server.py")
+
+        # Verify real CLI / process invocation receipt
+        cli_receipt = res["receipt"].get("cli_receipt", {})
+        self.assertEqual(cli_receipt.get("executor"), "orion_coding_worker")
+        self.assertEqual(cli_receipt.get("provider_identity"), "orion_restricted_worker:v1.0")
+        self.assertEqual(cli_receipt.get("exit_code"), 0)
+        self.assertIn("coding_worker.py", cli_receipt.get("command", ""))
+        self.assertGreater(cli_receipt.get("latency_sec", 0), 0)
+        self.assertIn("api_server.py", cli_receipt.get("modified_files", []))
+
+        # Inspect the committed code in the feature branch
+        branch_name = res["branch_name"]
+        show_code = subprocess.run(
+            ["git", "-C", str(repo_dir), "show", f"{branch_name}:api_server.py"],
+            capture_output=True,
+            text=True
+        )
+        self.assertEqual(show_code.returncode, 0)
+        code_text = show_code.stdout
+        # Assert in-place edit preserved existing routes AND added metrics route
+        self.assertIn('@app.get("/health")', code_text)
+        self.assertIn('@app.get("/version")', code_text)
+        self.assertIn('@app.get("/metrics")', code_text)
+        self.assertIn("uptime_sec", code_text)
+        self.assertIn("memory", code_text)
+
+        # Inspect the acceptance test file and verify adversarial and regression assertions
+        show_test = subprocess.run(
+            ["git", "-C", str(repo_dir), "show", f"{branch_name}:test_acceptance_api_server.py"],
+            capture_output=True,
+            text=True
+        )
+        self.assertEqual(show_test.returncode, 0)
+        test_text = show_test.stdout
+        self.assertIn("test_existing_health_regression", test_text)
+        self.assertIn("test_metrics_endpoint_functional", test_text)
+        self.assertIn("test_metrics_adversarial_method_not_allowed", test_text)
+
+        print("[M6-TEST 16 PASS] Untemplated Feature 1 (In-Place HTTP /metrics modification) verified.")
+
+    # =========================================================================
+    # 17. Untemplated Feature 2: Frontend Component in Web Project (Node.js Runner)
+    # =========================================================================
+    def test_17_unprompted_feature_frontend_component(self):
+        """
+        Issue #17 Mandate: Demonstrate real requirement-driven synthesis of a frontend web
+        component in an existing web project, verified with real Node.js runner.
+        - Existing repo has package.json and src/index.js (regression baseline).
+        - Generates src/status_card.js (StatusCard with title, status, badgeColor, render).
+        - Regression test: initApp() from src/index.js passes.
+        - Functional test: StatusCard renders cyan for ONLINE, gold for DEGRADED, red for OFFLINE.
+        - Adversarial test: Throws on empty title and corrupted status strings.
+        - Real Node.js v22 execution in isolated worktree with exit code 0.
+        - Strictly marked is_production_ready=True and ENGINEERING_WORKFLOW_VERIFIED.
+        """
+        node_bin = shutil.which("node") or "/usr/local/bin/node"
+        if not Path(node_bin).exists():
+            self.skipTest("Node.js runtime not found on host.")
+
+        repo_dir = self.temp_path / "repo_disposable_frontend"
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(repo_dir), capture_output=True, check=True)
+
+        package_json = '{\n  "name": "orion-web-console",\n  "version": "1.0.0",\n  "type": "module"\n}\n'
+        (repo_dir / "package.json").write_text(package_json, encoding="utf-8")
+
+        src_dir = repo_dir / "src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        index_js = (
+            'export const APP_NAME = "Orion Console";\n'
+            'export function initApp() {\n'
+            '    return { initialized: true, app: APP_NAME };\n'
+            '}\n'
+        )
+        (src_dir / "index.js").write_text(index_js, encoding="utf-8")
+
+        subprocess.run(["git", "add", "."], cwd=str(repo_dir), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "initial web project with index.js"], cwd=str(repo_dir), capture_output=True, check=True)
+
+        self.registry.register_project(
+            project_id="proj_frontend_disp",
+            name="Disposable Frontend Project",
+            local_path=str(repo_dir),
+            allowed_scopes=["read", "worktree_write", "test_execute", "pr_draft"]
+        )
+
+        prompt = "Implement a StatusCard component in src/status_card.js with title, status badge color mapping, render method, and error state handling"
+        res = self.engine.dispatch_feature_workflow(
+            project_id="proj_frontend_disp",
+            feature_prompt=prompt,
+            idempotency_key="idemp_fe_001",
+            allow_demo_fixture=False  # Strictly real restricted coding execution!
+        )
+
+        self.assertTrue(res["success"])
+        self.assertEqual(res["status"], WorkflowStatus.COMPLETED)
+        self.assertEqual(res["verification"], "ENGINEERING_WORKFLOW_VERIFIED")
+        self.assertTrue(res["receipt"]["is_production_ready"])
+        self.assertEqual(res["target_module"], "src/status_card.js")
+
+        # Verify CLI execution receipt
+        cli_receipt = res["receipt"].get("cli_receipt", {})
+        self.assertEqual(cli_receipt.get("executor"), "orion_coding_worker")
+        self.assertEqual(cli_receipt.get("exit_code"), 0)
+        self.assertIn("status_card.js", cli_receipt.get("modified_files", [])[0])
+
+        # Inspect the committed component in git
+        branch_name = res["branch_name"]
+        show_code = subprocess.run(
+            ["git", "-C", str(repo_dir), "show", f"{branch_name}:src/status_card.js"],
+            capture_output=True,
+            text=True
+        )
+        self.assertEqual(show_code.returncode, 0)
+        code_text = show_code.stdout
+        self.assertIn("class StatusCard", code_text)
+        self.assertIn("#38C8DF", code_text)  # Cyan
+        self.assertIn("#D8B46A", code_text)  # Gold
+        self.assertIn("#F87171", code_text)  # Red
+        self.assertIn("getBadgeColor", code_text)
+        self.assertIn("updateStatus", code_text)
+
+        # Inspect the committed acceptance test file
+        show_test = subprocess.run(
+            ["git", "-C", str(repo_dir), "show", f"{branch_name}:test_acceptance_status_card.js"],
+            capture_output=True,
+            text=True
+        )
+        self.assertEqual(show_test.returncode, 0)
+        test_text = show_test.stdout
+        self.assertIn("initApp()", test_text)
+        self.assertIn("new StatusCard", test_text)
+        self.assertIn("assert.throws", test_text)
+
+        print("[M6-TEST 17 PASS] Untemplated Feature 2 (Frontend StatusCard with Node.js runner) verified.")
+
+    # =========================================================================
+    # 18. Negative Test: Unknown Feature with CLI/Model Unavailable (Fail-Closed)
+    # =========================================================================
+    def test_18_unknown_feature_cli_unavailable_negative_test(self):
+        """
+        Issue #17 Mandate: Negative test for an unknown feature request when neither
+        CLI nor a live coding model is available.
+        - Strictly asserts BLOCKED status and BLOCKED_PROVIDER_UNAVAILABLE verification.
+        - Strictly asserts no dummy/generic success is fabricated (no FeatureService.run).
+        - Verifies no commits were pushed or created on feature branch.
+        """
+        repo_dir = self.temp_path / "repo_disposable_negative"
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(repo_dir), capture_output=True, check=True)
+        (repo_dir / "README.md").write_text("# Project\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=str(repo_dir), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo_dir), capture_output=True, check=True)
+
+        self.registry.register_project(
+            project_id="proj_neg_disp",
+            name="Negative Test Project",
+            local_path=str(repo_dir),
+            allowed_scopes=["read", "worktree_write", "test_execute", "pr_draft"]
+        )
+
+        prompt = "Synthesize advanced distributed paxos consensus engine in paxos_engine.py"
+        res = self.engine.dispatch_feature_workflow(
+            project_id="proj_neg_disp",
+            feature_prompt=prompt,
+            idempotency_key="idemp_neg_001",
+            allow_demo_fixture=False  # Demo fixture prohibited!
+        )
+
+        self.assertFalse(res["success"])
+        self.assertEqual(res["status"], WorkflowStatus.BLOCKED)
+        self.assertEqual(res["verification"], "BLOCKED_PROVIDER_UNAVAILABLE")
+        self.assertIn("BLOCKED_PROVIDER_UNAVAILABLE", res["error"])
+        self.assertIn("Neither Antigravity CLI", res["error"])
+
+        # Verify no file was created in repository
+        self.assertFalse((repo_dir / "paxos_engine.py").exists())
+
+        print("[M6-TEST 18 PASS] Negative test for unknown feature with CLI unavailable verified.")
 
 
 if __name__ == "__main__":

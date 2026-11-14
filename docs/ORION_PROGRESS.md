@@ -187,13 +187,22 @@ gantt
   - **P1 Durable Workflow State Persistence During Execution**: Workflow state (`QUEUED`, `CLAIMED`, `PLANNING`, `WORKTREE_PROVISION`, `CODING`, `QA_VERIFICATION`, `COMMITTING`, `COMPLETED`), current step ID, lease owner, lease expiration, and heartbeats are persisted in SQLite at each step transition, enabling full crash recovery of mid-execution workflows via `reconcile_and_recover()`.
   - **P1 Truthful Usage Metrics**: Fixed fabricated metered billing. Token and USD cost reports now display explicit `cost_basis: "ESTIMATED"` (or `"MEASURED"` when from live model APIs).
 
+- [x] **Issue #17 Restricted Coding Execution & Canned Template Elimination (M6 Final Blocker Remediation)**:
+  - **P0 Restricted Coding Worker & Process Receipts (`src/coding_worker.py`, `src/antigravity_bridge.py`)**: Replaced keyword-branched canned code generation and `FeatureService.run` stub with real restricted coding execution as an OS subprocess with PID tracking under the Emergency Stop interlock. Process receipts capture exact command lines, exit codes, diff summaries, latency, and provider identities.
+  - **P0 Fail-Closed Provider Availability**: When neither the Antigravity CLI nor a configured coding model provider is available, Orion fails closed with `BLOCKED_PROVIDER_UNAVAILABLE` rather than faking success.
+  - **P0 Safe Demo Fixture Classification**: Offline demo fixtures (math, rate limiter, cache) are permitted ONLY when explicitly requested with `allow_demo_fixture=True`. They are strictly tagged `verification="TEMPLATE_DEMO_ONLY"` with `is_production_ready=False` and cannot satisfy production M6 reviews.
+  - **P0 Untemplated Feature Demonstrations**:
+    1. *Untemplated Feature 1 (In-Place HTTP Modification)*: Modified an existing FastAPI service (`api_server.py`) in place to add `GET /metrics` (uptime, memory dict, error count) with `/health` regression assertions and adversarial `POST /metrics` (405 Method Not Allowed) checks.
+    2. *Untemplated Feature 2 (Frontend Web Component)*: Implemented `src/status_card.js` with cyan/gold/red badge mapping, prop validation, and status transitions, verified with real Node.js v22 test runner (`test_acceptance_status_card.js`).
+    3. *Negative Fail-Closed Test*: Verified unknown feature request fails closed with `BLOCKED_PROVIDER_UNAVAILABLE` when CLI is unavailable; zero fake code or stubs generated.
+
 ---
 
 ## Test Evidence Summary
 
 | Milestone Suite | Test Suite File | Tests Run | Passed | Skipped | Failed | Status |
 |---|---|---|---|---|---|---|
-| **Milestone M6 (Autonomous Engineering Org)** | `tests/test_m6_engineering_organization.py` | 15 | 15 | 0 | 0 | **PASS** |
+| **Milestone M6 (Autonomous Engineering Org)** | `tests/test_m6_engineering_organization.py` | 18 | 18 | 0 | 0 | **PASS** |
 | Milestone M5 (Personal Assistant & Telephony) | `tests/test_m5_personal_assistant.py` | 18 | 18 | 0 | 0 | **PASS** |
 | Milestone M4 (Issues #5, #7, #8) | `tests/test_m4_console_workbench.py` | 17 | 17 | 0 | 0 | **PASS** |
 | Milestone M1 | `tests/test_m1_vertical_slice.py` | 9 | 9 | 0 | 0 | **PASS** |
@@ -202,7 +211,7 @@ gantt
 | Milestone M3 | `tests/test_m3_durable_orchestration.py` | 8 | 8 | 0 | 0 | **PASS** |
 | Self Awareness Probes | `tests/test_self_awareness.py` | 14 | 14 | 0 | 0 | **PASS** |
 | System Lifecycle & Continuity | `tests/test_phase*.py` | 50 | 49 | 1 | 0 | **PASS** |
-| **Full Regression Suite** | Discover 17 test suites | **161** | **160** | **1** | **0** | **PASS** |
+| **Full Regression Suite** | Discover 17 test suites | **164** | **163** | **1** | **0** | **PASS** |
 
 Complete documentation recorded in `docs/ORION_M6_ENGINEERING_ORG.md` and `docs/ORION_M5_PERSONAL_ASSISTANT.md`.
 

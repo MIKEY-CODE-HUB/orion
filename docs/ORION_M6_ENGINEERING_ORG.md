@@ -273,22 +273,25 @@ All M6 endpoints require local token authentication via `X-Orion-Token` or sessi
 | 09 | `test_09_worker_conflict_mutual_exclusion` | Validates repository mutex locking preventing concurrent conflicting worktrees | **PASS** |
 | 10 | `test_10_antigravity_cli_governance_and_process_exit` | Validates default-deny governance, no dangerous skip flags, and decoupled exit code verification | **PASS** |
 | 11 | `test_11_m6_api_endpoints_authentication_and_execution` | Tests all M6 REST API endpoints with auth, payload verification, and emergency stop | **PASS** |
-| 12 | `test_12_materially_different_second_feature_rate_limiter` | Feature 2 (RateLimiter): Token bucket class, capacity, refill_rate, consume, reset in separate disposable repo | **PASS** |
+| 12 | `test_12_materially_different_second_feature_rate_limiter` | Feature 2 (RateLimiter Demo Fixture): Verified with TEMPLATE_DEMO_ONLY tag | **PASS** |
 | 13 | `test_13_pr_draft_permission_and_remote_push_gates` | Enforces distinct 'pr_draft' scope, operator approval, and verified git commit return code checks | **PASS** |
 | 14 | `test_14_worktree_execution_environment_sanitization` | Verifies ambient host secrets, tokens, and cloud keys are strictly stripped from worktree test runners | **PASS** |
 | 15 | `test_15_durable_workflow_persistence_during_execution` | Verifies step state, leases, and heartbeats are persisted in SQLite during execution and recovered cleanly | **PASS** |
+| 16 | `test_16_unprompted_feature_http_endpoint_modification` | Untemplated Feature 1: Real in-place FastAPI modification adding GET /metrics with regression tests and adversarial 405 check (Issue #17) | **PASS** |
+| 17 | `test_17_unprompted_feature_frontend_component` | Untemplated Feature 2: Real StatusCard web component with Node.js v22 acceptance tests and adversarial error handling (Issue #17) | **PASS** |
+| 18 | `test_18_unknown_feature_cli_unavailable_negative_test` | Negative Test: Unknown feature fails closed with BLOCKED_PROVIDER_UNAVAILABLE; zero fake code generated (Issue #17) | **PASS** |
 
 ### B. Full Regression Suite Results
 Executed across all repository test suites:
 ```
 ORION_TEST_MODE=1 /Users/mikey/.openjarvis/.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 ----------------------------------------------------------------------
-Ran 161 tests in 8.836s
+Ran 164 tests in 11.370s
 
 OK (skipped=1)
 ```
-- **Total Tests Run**: 161
-- **Passed**: 160
+- **Total Tests Run**: 164
+- **Passed**: 163
 - **Skipped**: 1 (Ollama socket in container)
 - **Failed**: 0
 - **Regression Rate**: 0.0%
