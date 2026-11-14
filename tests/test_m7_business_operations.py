@@ -852,15 +852,19 @@ usr_11,CORRUPT_DATE,2026-11-01,1,0
         client_alice = TestClient(orion_dashboard.app)
         client_bob = TestClient(orion_dashboard.app)
 
+        # Register distinct tenant credentials for Alice and Bob (Issue #26 P0.1 Anti-Spoofing)
+        orion_dashboard.register_principal_credential("principal_alice", "cred_alice_secret_12345")
+        orion_dashboard.register_principal_credential("principal_bob", "cred_bob_secret_67890")
+
         # Establish server-side authenticated sessions for distinct principals
         res_a = client_alice.post("/api/auth/session", json={
-            "token": orion_dashboard.DASHBOARD_TOKEN,
+            "token": "cred_alice_secret_12345",
             "principal_id": "principal_alice"
         })
         self.assertEqual(res_a.status_code, 200)
 
         res_b = client_bob.post("/api/auth/session", json={
-            "token": orion_dashboard.DASHBOARD_TOKEN,
+            "token": "cred_bob_secret_67890",
             "principal_id": "principal_bob"
         })
         self.assertEqual(res_b.status_code, 200)
@@ -1201,16 +1205,43 @@ usr_11,CORRUPT_DATE,2026-11-01,1,0
         client_alpha = TestClient(orion_dashboard.app)
         client_beta = TestClient(orion_dashboard.app)
 
-        # 1. Login Alpha and Beta to get bound session cookies
-        res_a = client_alpha.post("/api/auth/session", json={
+        # Register distinct tenant credentials (Issue #26 P0.1 Anti-Spoofing Remediation)
+        orion_dashboard.register_principal_credential("principal_alpha_sec", "cred_alpha_sec_secret_111")
+        orion_dashboard.register_principal_credential("principal_beta_sec", "cred_beta_sec_secret_222")
+
+        # 1. Adversarial Test: Beta attempts to assume Alpha's principal ID with Beta's credential -> HTTP 403
+        res_beta_spoof_session = client_beta.post("/api/auth/session", json={
+            "token": "cred_beta_sec_secret_222",
+            "principal_id": "principal_alpha_sec"
+        })
+        self.assertEqual(res_beta_spoof_session.status_code, 403)
+        self.assertIn("PRINCIPAL_SPOOFING_REJECTED", res_beta_spoof_session.json()["error"])
+
+        # 2. Adversarial Test: Global DASHBOARD_TOKEN cannot assume tenant principal -> HTTP 403
+        res_host_spoof_session = client_beta.post("/api/auth/session", json={
             "token": orion_dashboard.DASHBOARD_TOKEN,
+            "principal_id": "principal_alpha_sec"
+        })
+        self.assertEqual(res_host_spoof_session.status_code, 403)
+        self.assertIn("PRINCIPAL_SPOOFING_REJECTED", res_host_spoof_session.json()["error"])
+
+        # 3. Adversarial Test: Unknown credential -> HTTP 401
+        res_bad_cred = client_alpha.post("/api/auth/session", json={
+            "token": "completely_bogus_token",
+            "principal_id": "principal_alpha_sec"
+        })
+        self.assertEqual(res_bad_cred.status_code, 401)
+
+        # 4. Legitimate Session Establishment with Distinct Credentials
+        res_a = client_alpha.post("/api/auth/session", json={
+            "token": "cred_alpha_sec_secret_111",
             "principal_id": "principal_alpha_sec"
         })
         self.assertEqual(res_a.status_code, 200)
         self.assertEqual(res_a.json()["principal_id"], "principal_alpha_sec")
 
         res_b = client_beta.post("/api/auth/session", json={
-            "token": orion_dashboard.DASHBOARD_TOKEN,
+            "token": "cred_beta_sec_secret_222",
             "principal_id": "principal_beta_sec"
         })
         self.assertEqual(res_b.status_code, 200)
@@ -1521,6 +1552,171 @@ usr_11,CORRUPT_DATE,2026-11-01,1,0
             os.environ.pop("TELEGRAM_BOT_TOKEN", None)
 
         print("[M7-TEST 21 PASS] Issue #25 P1 missing adapter fallback blocking verified.")
+
+    # =========================================================================
+    # 22. Issue #26 P0.2: SSRF DNS TOCTOU & DNS Rebinding IP Pinning Defense
+    # =========================================================================
+    def test_22_m7_issue_26_dns_rebinding_ssrf_and_ip_pinning_defense(self):
+        """
+        Issue #26 P0.2 Remediation:
+        1. Pre-resolves and validates public IPs at network layer.
+        2. Pins socket connections directly to the pre-validated IP using PinnedIPHTTPSConnection.
+        3. DNS rebinding simulation: initial resolution returns safe public IP, but subsequent
+           lookups return 127.0.0.1 or 169.254.169.254. Proves socket connects strictly to
+           the pinned public IP, preventing connection to internal resources.
+        4. Blocks private, loopback, carrier-grade NAT, and cloud metadata IPs at resolution.
+        5. Validates redirects recursively, re-pinning public IPs.
+        """
+        from unittest.mock import patch, MagicMock
+        import socket
+
+        # 1. SSRF IP resolution blocking: loopback, private RFC-1918, CGNAT, link-local, cloud metadata
+        malicious_ips = [
+            "127.0.0.1",
+            "::1",
+            "10.254.0.1",
+            "172.16.50.1",
+            "192.168.100.1",
+            "169.254.169.254",
+            "100.64.0.1",
+        ]
+        for bad_ip in malicious_ips:
+            with patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", (bad_ip, 443))]):
+                with self.assertRaises(ValueError) as ctx_ip:
+                    business_operations.validate_and_fetch_https_url("https://malicious-lookup.example.com/api")
+                self.assertIn("SECURITY_VIOLATION", str(ctx_ip.exception))
+                self.assertIn("not a public global address", str(ctx_ip.exception))
+
+        # 2. DNS Rebinding Simulation
+        # Simulate DNS server that returns public IP 93.184.216.34 on 1st call,
+        # but rebinds to 127.0.0.1 on 2nd / subsequent calls.
+        dns_call_count = [0]
+        def mock_dns(host, port, *args, **kwargs):
+            dns_call_count[0] += 1
+            if dns_call_count[0] == 1:
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+            else:
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+
+        recorded_connections = []
+        def mock_create_connection(address, timeout=None, **kwargs):
+            recorded_connections.append(address)
+            sock = MagicMock()
+            return sock
+
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.getheader.side_effect = lambda h, default="": "text/plain; charset=utf-8" if h.lower() == "content-type" else default
+        mock_resp.read.side_effect = [b"Safe verified public content.", b""]
+
+        with patch("socket.getaddrinfo", side_effect=mock_dns):
+            with patch("socket.create_connection", side_effect=mock_create_connection):
+                with patch("ssl.create_default_context") as mock_ssl_ctx:
+                    mock_wrapped_sock = MagicMock()
+                    mock_ssl_ctx.return_value.wrap_socket.return_value = mock_wrapped_sock
+                    with patch.object(business_operations.PinnedIPHTTPSConnection, "getresponse", return_value=mock_resp):
+                        text, content_hash = business_operations.validate_and_fetch_https_url("https://rebind.attacker.com/intel")
+
+        self.assertEqual(text, "Safe verified public content.")
+        self.assertTrue(len(recorded_connections) >= 1)
+        # Verify that socket.create_connection was called strictly with the pinned public IP!
+        self.assertEqual(recorded_connections[0], ("93.184.216.34", 443))
+        # Verify socket.create_connection was NEVER called with 127.0.0.1 or hostname
+        for conn_addr in recorded_connections:
+            self.assertNotEqual(conn_addr[0], "127.0.0.1")
+            self.assertNotEqual(conn_addr[0], "rebind.attacker.com")
+
+        print("[M7-TEST 22 PASS] Issue #26 P0.2 DNS rebinding SSRF and IP pinning defense verified.")
+
+    # =========================================================================
+    # 23. Issue #26 P1: Claim-Level Evidence Verification & Non-Overstatement
+    # =========================================================================
+    def test_23_m7_issue_26_claim_evidence_attribution_and_non_overstatement(self):
+        """
+        Issue #26 P1 Remediation:
+        1. Loose single-word overlap in unrelated documents does NOT corroborate user claims.
+        2. When evidence is unsupported, data_provenance is SOURCE_RETRIEVED with baseline confidence (0.20),
+           not CLAIMS_VERIFIED, and claims are not overstated.
+        3. Factual document with exact proposition matches produces exact attributed quote spans
+           in evidence_snippets, populates verified claims, and grants CLAIMS_VERIFIED.
+        """
+        # 1. Unrelated document with casual generic vocabulary ("security", "speed", "pricing")
+        unrelated_doc = Path(self.temp_dir) / "unrelated_recipe_with_keywords.txt"
+        unrelated_doc.write_text(
+            "Acme Kitchen Recipes 2026\n"
+            "We believe in kitchen security, rapid cooking speed, and affordable meal pricing for families.\n"
+            "Preheat oven to 375 degrees F. Mix ingredients thoroughly.\n",
+            encoding="utf-8"
+        )
+
+        unsupported_user_data = {
+            "source_urls": [f"file://{unrelated_doc}"],
+            "strengths": [
+                "Patented zero-knowledge cryptographic end-to-end encryption with HSM key escrow"
+            ],
+            "weaknesses": [
+                "Complex enterprise onboarding requiring 6 months of professional services"
+            ],
+            "features": {
+                "quantum_resilient_lattice_cryptography": "Supported"
+            }
+        }
+
+        insight_unverified = self.sys.research.analyze_competitor(
+            project_id="proj_zenith_main",
+            competitor_name="AcmeTech",
+            target_domain="cryptography",
+            public_source_data=unsupported_user_data
+        )
+
+        # Assert loose word matches ("security", "pricing") did NOT verify the unrelated claims
+        self.assertEqual(insight_unverified.strengths, [])
+        self.assertEqual(insight_unverified.weaknesses, [])
+        self.assertEqual(insight_unverified.feature_comparison, {})
+        self.assertEqual(insight_unverified.confidence_score, 0.20)
+        self.assertNotEqual(insight_unverified.data_provenance, "CLAIMS_VERIFIED")
+
+        # 2. Corroborated document with exact factual statements
+        factual_doc = Path(self.temp_dir) / "factual_crypto_audit.txt"
+        factual_doc.write_text(
+            "AcmeTech Cryptographic Security Evaluation 2026\n"
+            "Strengths: Patented zero-knowledge cryptographic end-to-end encryption with HSM key escrow.\n"
+            "Weaknesses: Complex enterprise onboarding requiring 6 months of professional services.\n"
+            "Features: quantum_resilient_lattice_cryptography is Supported.\n",
+            encoding="utf-8"
+        )
+
+        supported_user_data = {
+            "source_urls": [f"file://{factual_doc}"],
+            "strengths": [
+                "Patented zero-knowledge cryptographic end-to-end encryption with HSM key escrow"
+            ],
+            "weaknesses": [
+                "Complex enterprise onboarding requiring 6 months of professional services"
+            ],
+            "features": {
+                "quantum_resilient_lattice_cryptography": "Supported"
+            }
+        }
+
+        insight_verified = self.sys.research.analyze_competitor(
+            project_id="proj_zenith_main",
+            competitor_name="AcmeTech",
+            target_domain="cryptography",
+            public_source_data=supported_user_data
+        )
+
+        # Assert exact propositions were extracted and attributed
+        self.assertTrue(len(insight_verified.strengths) >= 1)
+        self.assertTrue(any("Patented zero-knowledge" in s for s in insight_verified.strengths))
+        self.assertTrue(len(insight_verified.weaknesses) >= 1)
+        self.assertTrue(any("Complex enterprise onboarding" in w for w in insight_verified.weaknesses))
+        self.assertIn("quantum_resilient_lattice_cryptography", insight_verified.feature_comparison)
+        self.assertEqual(insight_verified.feature_comparison["quantum_resilient_lattice_cryptography"], "Supported")
+        self.assertTrue(insight_verified.confidence_score >= 0.70)
+        self.assertTrue(len(insight_verified.evidence_snippets) >= 2)
+
+        print("[M7-TEST 23 PASS] Issue #26 P1 claim evidence attribution and non-overstatement verified.")
 
 
 if __name__ == "__main__":

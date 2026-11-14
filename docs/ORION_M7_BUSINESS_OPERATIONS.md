@@ -243,11 +243,31 @@ All 4 acceptance criteria demos from Issue #22 are fully implemented and verifie
    - In `ChiefOfStaffApprovalGate.execute_approval()`, removed all fallback logic that fabricated `LIVE_SMTP_ACCEPTED`, `TELEGRAM_DISPATCHED`, or synthetic calendar event IDs when `personal_assistant` adapters are missing.
    - If `personal_assistant` or specific adapter (`EmailDraftStore`, `CalendarStore`, `TelegramAdapter`) is unavailable, returns `BLOCKED_ADAPTER_UNAVAILABLE` with status `BLOCKED`, updating pending approval to `DENIED`.
 
+### 4.3 Issue #26 Remediation: Session Principal Anti-Spoofing, DNS Rebinding IP Pinning & Truthful Claim Attribution
+
+1. **P0.1 — Session Principal Body Spoofing Remediation (`src/orion_dashboard.py`)**:
+   - The `/api/auth/session` endpoint now independently authenticates caller credentials server-side via `authenticate_principal_credential()` against the `PRINCIPAL_CREDENTIALS` registry.
+   - The global `DASHBOARD_TOKEN` is strictly bound to `default_principal` and can never assume arbitrary tenant identities (e.g., `principal_alice` or `principal_alpha_sec`).
+   - If a caller supplies a credential belonging to one principal (e.g. Bob) but requests `principal_id` belonging to another (e.g. Alice), the server immediately rejects the request with HTTP 403 `PRINCIPAL_SPOOFING_REJECTED`.
+   - Distinct tenant credentials can be securely registered via `register_principal_credential()` and admin endpoint `POST /api/auth/principals`.
+   - Raw token authentication in `get_authenticated_principal` verifies credentials against the registry; mismatched `X-Orion-Principal-Id` headers raise HTTP 403 `PRINCIPAL_SPOOFING_REJECTED`.
+
+2. **P0.2 — SSRF DNS TOCTOU & DNS Rebinding Elimination (`src/business_operations.py`)**:
+   - Implemented `PinnedIPHTTPSConnection(http.client.HTTPSConnection)`: connects TCP sockets directly to the pre-validated public IP address `(self.pinned_ip, self.port)` via `socket.create_connection()`, completely preventing subsequent DNS resolutions from rebinding to loopback (`127.0.0.1`), private RFC-1918 networks, or cloud metadata (`169.254.169.254`).
+   - TLS SNI and X.509 certificate verification strictly validate against `self.target_hostname` via `self._context.wrap_socket(raw_sock, server_hostname=self.target_hostname)`.
+   - Manual redirect inspection recursively re-validates scheme (`https`), hostname blacklists, and re-resolves and re-pins the destination public IP.
+
+3. **P1 — Claim-Level Evidence Attribution & Non-Overstatement (`src/business_operations.py`)**:
+   - Replaced loose single-word matching with `ResearchAnalyst._find_supporting_quote()`.
+   - Requires substantive exact propositions or sentence-level quote spans in `evidence_snippets` for any claim marked as verified.
+   - Casual vocabulary overlap (e.g., a cooking recipe mentioning "security" or "pricing") strictly yields `strengths = []`, `weaknesses = []`, `data_provenance = "SOURCE_RETRIEVED"`, and baseline confidence `0.20`.
+   - `data_provenance = "CLAIMS_VERIFIED"` is granted only when exact supporting quotes are extracted and captured in `evidence_snippets`.
+
 ### Test Suite Execution
 ```
 ORION_TEST_MODE=1 /Users/mikey/.openjarvis/.venv/bin/python -m unittest tests.test_m7_business_operations
 ----------------------------------------------------------------------
-Ran 21 tests in 1.901s
+Ran 23 tests in 1.846s
 
 OK
 ```
@@ -256,12 +276,12 @@ OK
 ```
 ORION_TEST_MODE=1 /Users/mikey/.openjarvis/.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 ----------------------------------------------------------------------
-Ran 190 tests in 25.903s
+Ran 192 tests in 44.926s
 
 OK (skipped=1)
 ```
-- **Total Tests Run**: 190
-- **Passed**: 189
+- **Total Tests Run**: 192
+- **Passed**: 191
 - **Skipped**: 1 (Ollama socket in container)
 - **Failed**: 0
 - **Regression Rate**: 0.0%

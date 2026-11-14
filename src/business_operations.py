@@ -33,6 +33,8 @@ from enum import Enum
 import urllib.request
 import urllib.parse
 import urllib.error
+import http.client
+import ssl
 import socket
 import ipaddress
 
@@ -851,17 +853,35 @@ def is_safe_public_ip(ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -
         return False
     return True
 
-class CustomNoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Prevent default automatic redirect so we can inspect and validate the redirect target
-        return None
+class PinnedIPHTTPSConnection(http.client.HTTPSConnection):
+    """
+    An HTTPSConnection that connects its TCP socket directly to a pre-validated IP address,
+    preventing DNS rebinding (TOCTOU).
+    TLS SNI and certificate verification still validate against the original target hostname.
+    """
+    def __init__(self, pinned_ip: str, target_hostname: str, port: int = 443, timeout: float = 5.0, context: Optional[ssl.SSLContext] = None):
+        if context is None:
+            context = ssl.create_default_context()
+        super().__init__(host=target_hostname, port=port, timeout=timeout, context=context)
+        self.pinned_ip = pinned_ip
+        self.target_hostname = target_hostname
+
+    def connect(self):
+        # Connect directly to the pre-validated pinned IP (never re-resolve target_hostname)
+        raw_sock = socket.create_connection((self.pinned_ip, self.port), self.timeout)
+        if self._tunnel_host:
+            self.sock = raw_sock
+            self._tunnel()
+        # Wrap socket with TLS, asserting target_hostname for SNI and X.509 cert validation
+        self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.target_hostname)
 
 def validate_and_fetch_https_url(url: str, timeout: float = 5.0, max_redirects: int = 3, max_bytes: int = 512 * 1024) -> Tuple[str, str]:
     """
     Safely fetches a public HTTPS URL with:
     - Hostname blacklist checks
     - DNS pre-resolution & IP range validation (no private/loopback/link-local/metadata IPs)
-    - Manual redirect validation (re-validating every redirect target for SSRF)
+    - IP Pinning: Socket connections are pinned directly to pre-validated public IPs to prevent DNS Rebinding (TOCTOU)
+    - Manual redirect validation (re-validating every redirect target for SSRF and re-pinning IP)
     - Bounded response bytes (max 512 KB)
     - Content-type validation (text/html, text/plain, application/json, etc.)
     - Strict timeout
@@ -895,59 +915,74 @@ def validate_and_fetch_https_url(url: str, timeout: float = 5.0, max_redirects: 
         if not addr_infos:
             raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: No IP addresses resolved for '{hostname}'.")
 
+        safe_ips: List[str] = []
         for addr in addr_infos:
             ip_str = addr[4][0]
             try:
                 ip_obj = ipaddress.ip_address(ip_str)
                 if not is_safe_public_ip(ip_obj):
                     raise ValueError(f"SECURITY_VIOLATION: Resolved IP '{ip_str}' for host '{hostname}' is not a public global address (SSRF blocked).")
+                safe_ips.append(ip_str)
             except ValueError as ve:
                 if "SECURITY_VIOLATION" in str(ve):
                     raise
                 raise ValueError(f"SECURITY_VIOLATION: Invalid IP address '{ip_str}': {ve}")
 
-        # Build request with CustomNoRedirectHandler
-        opener = urllib.request.build_opener(CustomNoRedirectHandler())
-        req = urllib.request.Request(
-            current_url,
-            headers={
-                "User-Agent": "Orion-ResearchAnalyst/1.0",
-                "Accept": "text/html,text/plain,application/json,text/markdown;q=0.9,*/*;q=0.8"
-            }
-        )
+        if not safe_ips:
+            raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: No safe public IP resolved for '{hostname}'.")
+
+        # Pick pre-validated pinned IP (prefer IPv4 for compatibility, else IPv6)
+        pinned_ip = safe_ips[0]
+        for sip in safe_ips:
+            if ":" not in sip:
+                pinned_ip = sip
+                break
+
+        # Build connection pinned strictly to the validated IP
+        conn = PinnedIPHTTPSConnection(pinned_ip=pinned_ip, target_hostname=hostname, port=port, timeout=timeout)
+        req_headers = {
+            "Host": f"{hostname}:{port}" if port != 443 else hostname,
+            "User-Agent": "Orion-ResearchAnalyst/1.0",
+            "Accept": "text/html,text/plain,application/json,text/markdown;q=0.9,*/*;q=0.8",
+            "Connection": "close"
+        }
+        req_path = parsed.path or "/"
+        if parsed.query:
+            req_path += f"?{parsed.query}"
 
         try:
-            resp = opener.open(req, timeout=timeout)
-        except urllib.error.HTTPError as he:
-            if he.code in (301, 302, 303, 307, 308):
-                redirects_followed += 1
-                if redirects_followed > max_redirects:
-                    raise ValueError("SECURITY_VIOLATION: Maximum redirect limit exceeded (max 3).")
-                location = he.headers.get("Location")
-                if not location:
-                    raise ValueError("SECURITY_VIOLATION: Redirect response missing Location header.")
-                next_url = urllib.parse.urljoin(current_url, location)
-                current_url = next_url
-                continue
-            raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: HTTP error {he.code} fetching '{current_url}': {he.reason}")
+            conn.request("GET", req_path, headers=req_headers)
+            resp = conn.getresponse()
+        except ValueError as ve:
+            conn.close()
+            if "SECURITY_VIOLATION" in str(ve):
+                raise
+            raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: Connection error fetching '{current_url}': {ve}")
         except Exception as fetch_err:
+            conn.close()
             raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: Failed to connect to '{current_url}': {fetch_err}")
 
-        # Check status code if returned without HTTPError
+        # Check for redirects
         if resp.status in (301, 302, 303, 307, 308):
+            conn.close()
             redirects_followed += 1
             if redirects_followed > max_redirects:
                 raise ValueError("SECURITY_VIOLATION: Maximum redirect limit exceeded (max 3).")
-            location = resp.headers.get("Location")
+            location = resp.getheader("Location")
             if not location:
                 raise ValueError("SECURITY_VIOLATION: Redirect response missing Location header.")
             next_url = urllib.parse.urljoin(current_url, location)
             current_url = next_url
             continue
 
+        if resp.status != 200:
+            conn.close()
+            raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: HTTP error {resp.status} fetching '{current_url}': {resp.reason}")
+
         # Content-Type check
-        content_type = resp.headers.get("Content-Type", "").lower()
+        content_type = (resp.getheader("Content-Type") or "").lower()
         if content_type and not any(ct in content_type for ct in ("text/", "application/json", "application/xml")):
+            conn.close()
             raise ValueError(f"SECURITY_VIOLATION: Non-textual content type '{content_type}' is prohibited.")
 
         # Bounded read
@@ -959,8 +994,11 @@ def validate_and_fetch_https_url(url: str, timeout: float = 5.0, max_redirects: 
                 break
             total_bytes += len(chunk)
             if total_bytes > max_bytes:
+                conn.close()
                 raise ValueError(f"SECURITY_VIOLATION: Response exceeded maximum allowed byte limit ({max_bytes} bytes).")
             chunks.append(chunk)
+
+        conn.close()
 
         content_bytes = b"".join(chunks)
         content_text = content_bytes.decode("utf-8", errors="replace")
@@ -1038,6 +1076,63 @@ class ResearchAnalyst:
         else:
             raise ValueError(f"SECURITY_VIOLATION: Unsupported URL scheme for research: '{url}'. Only HTTPS is permitted.")
 
+    @staticmethod
+    def _find_supporting_quote(claim: str, text: str) -> Optional[str]:
+        """
+        Finds an exact, substantive supporting quote or span from text that corroborates claim.
+        Rejects loose single-word overlap (e.g. 'security' or 'pricing').
+        Requires:
+        1. Exact substring match in text, OR
+        2. High-overlap phrase or sentence match (at least 3-4 significant consecutive words or >=70% key proposition words).
+        Returns the exact matching sentence/quote span from text, or None if uncorroborated.
+        """
+        if not claim or not text:
+            return None
+
+        clean_claim = str(claim).strip()
+        if len(clean_claim) < 4:
+            return None
+
+        lower_claim = clean_claim.lower()
+        lower_text = text.lower()
+
+        # 1. Exact substring match
+        if lower_claim in lower_text:
+            idx = lower_text.find(lower_claim)
+            start = max(0, text.rfind("\n", 0, idx) + 1)
+            end = text.find("\n", idx + len(clean_claim))
+            if end == -1:
+                end = len(text)
+            snippet = text[start:end].strip()
+            return snippet if snippet else clean_claim
+
+        # 2. Sentence-by-sentence check for substantive support
+        sentences = [s.strip() for s in re.split(r"[.\n;]", text) if s.strip()]
+        claim_words = [w.lower() for w in re.findall(r"\b[a-zA-Z0-9_\-]{3,}\b", clean_claim)]
+        stop_words = {"the", "and", "for", "with", "that", "this", "from", "are", "have", "has", "will", "our", "all", "its", "their"}
+        sig_claim_words = [w for w in claim_words if w not in stop_words]
+
+        if not sig_claim_words:
+            return None
+
+        for sent in sentences:
+            lower_sent = sent.lower()
+            sent_words = set(re.findall(r"\b[a-zA-Z0-9_\-]{3,}\b", lower_sent))
+
+            # Check contiguous word sequence (phrase match of >=3 consecutive words)
+            if len(claim_words) >= 3:
+                for i in range(len(claim_words) - 2):
+                    phrase = " ".join(claim_words[i:i+3])
+                    if phrase in lower_sent:
+                        return sent
+
+            # High semantic overlap: at least 70% of significant words and >=3 significant words matched
+            matched_words = [w for w in sig_claim_words if w in sent_words]
+            if len(sig_claim_words) >= 3 and len(matched_words) / len(sig_claim_words) >= 0.70:
+                return sent
+
+        return None
+
     def _extract_grounded_claims(self, text: str, competitor_name: str) -> Tuple[List[str], List[str], Dict[str, Any], List[str]]:
         strengths = []
         weaknesses = []
@@ -1067,14 +1162,23 @@ class ResearchAnalyst:
         m_trial = re.search(r"(?i)(\d+)[- ]day(?:\s+free)?\s+trial", text)
         if m_trial:
             features["free_trial"] = f"{m_trial.group(1)} days"
+            for line in lines:
+                if m_trial.group(0).lower() in line.lower() and line not in evidence_snippets:
+                    evidence_snippets.append(line)
 
         m_pricing = re.search(r"(?i)(\$\d+(?:\.\d+)?(?:\s*/\s*(?:mo|month|yr|year|user))?)", text)
         if m_pricing:
             features["pricing"] = m_pricing.group(1)
+            for line in lines:
+                if m_pricing.group(0).lower() in line.lower() and line not in evidence_snippets:
+                    evidence_snippets.append(line)
 
         for kw in ["webrtc", "calendar_sync", "sso", "focus_rooms", "analytics"]:
             if kw.replace("_", " ") in text.lower() or kw in text.lower():
                 features[kw] = "Supported"
+                for line in lines:
+                    if (kw.replace("_", " ") in line.lower() or kw in line.lower()) and line not in evidence_snippets:
+                        evidence_snippets.append(line)
 
         return strengths[:5], weaknesses[:5], features, evidence_snippets[:5]
 
@@ -1139,26 +1243,41 @@ class ResearchAnalyst:
             extracted_s, extracted_w, extracted_f, snippets = self._extract_grounded_claims(fetched_text, competitor_name)
             evidence_snippets = snippets
 
-            # If user supplied claims, verify if corroborated by text
+            # If user supplied claims, verify if corroborated by text with exact quote support
             for user_s in raw_sources.get("strengths", []):
-                if any(word.lower() in fetched_text.lower() for word in user_s.split() if len(word) > 4):
-                    if user_s not in extracted_s:
+                quote = self._find_supporting_quote(user_s, fetched_text)
+                if quote:
+                    if not any(user_s.lower() in s.lower() or s.lower() in user_s.lower() for s in extracted_s):
                         extracted_s.append(user_s)
+                    if quote not in evidence_snippets:
+                        evidence_snippets.append(quote)
 
             for user_w in raw_sources.get("weaknesses", []):
-                if any(word.lower() in fetched_text.lower() for word in user_w.split() if len(word) > 4):
-                    if user_w not in extracted_w:
+                quote = self._find_supporting_quote(user_w, fetched_text)
+                if quote:
+                    if not any(user_w.lower() in w.lower() or w.lower() in user_w.lower() for w in extracted_w):
                         extracted_w.append(user_w)
+                    if quote not in evidence_snippets:
+                        evidence_snippets.append(quote)
 
             for fk, fv in (raw_sources.get("features", {}) or {}).items():
-                if fk.lower() in fetched_text.lower() or str(fv).lower() in fetched_text.lower():
+                feature_claim = f"{fk} {fv}".strip()
+                quote = self._find_supporting_quote(feature_claim, fetched_text)
+                if not quote and (fk.lower() in fetched_text.lower() and str(fv).lower() in fetched_text.lower()):
+                    for sent in [s.strip() for s in re.split(r"[.\n;]", fetched_text) if s.strip()]:
+                        if fk.lower() in sent.lower() and str(fv).lower() in sent.lower():
+                            quote = sent
+                            break
+                if quote:
                     extracted_f[fk] = fv
+                    if quote not in evidence_snippets:
+                        evidence_snippets.append(quote)
 
             strengths = extracted_s
             weaknesses = extracted_w
             features = extracted_f
 
-            if strengths or weaknesses or features:
+            if (strengths or weaknesses or features) and evidence_snippets:
                 if data_provenance != "SYNTHETIC_TEST_FIXTURE":
                     data_provenance = "CLAIMS_VERIFIED"
                 claim_count = len(strengths) + len(weaknesses) + len(features)

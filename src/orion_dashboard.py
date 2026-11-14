@@ -12,6 +12,7 @@ import shutil
 import subprocess
 from datetime import datetime
 from pathlib import Path
+import hmac
 
 import secrets
 import asyncio
@@ -94,6 +95,57 @@ def get_session_principal(token: str) -> Optional[str]:
             return meta["principal_id"]
     return None
 
+# Principal credential registry (Issue #26 P0.1 Anti-Spoofing Defense)
+PRINCIPAL_CREDENTIALS: Dict[str, str] = {
+    "default_principal": DASHBOARD_TOKEN,
+}
+PRINCIPAL_METADATA: Dict[str, Dict[str, Any]] = {
+    "default_principal": {"role": "OWNER", "registered_at": time.time()}
+}
+
+def register_principal_credential(principal_id: str, credential_secret: str, role: str = "OWNER") -> None:
+    """Registers or updates a distinct credential secret for a tenant principal."""
+    if not principal_id or not credential_secret:
+        raise ValueError("principal_id and credential_secret must be non-empty strings")
+    PRINCIPAL_CREDENTIALS[str(principal_id).strip()] = str(credential_secret).strip()
+    PRINCIPAL_METADATA[str(principal_id).strip()] = {"role": str(role).strip(), "registered_at": time.time()}
+
+def clear_principal_credentials() -> None:
+    """Resets principal credentials back to default_principal only (for tests)."""
+    PRINCIPAL_CREDENTIALS.clear()
+    PRINCIPAL_CREDENTIALS["default_principal"] = DASHBOARD_TOKEN
+    PRINCIPAL_METADATA.clear()
+    PRINCIPAL_METADATA["default_principal"] = {"role": "OWNER", "registered_at": time.time()}
+
+def authenticate_principal_credential(credential_secret: str, claimed_principal_id: Optional[str] = None) -> Optional[str]:
+    """
+    Independently authenticates a credential secret against registered principals using constant-time comparison.
+    If claimed_principal_id is passed, ensures the authenticated credential strictly matches it.
+    Returns authenticated principal_id, or None if invalid.
+    Raises PermissionError if credential belongs to a different principal than claimed_principal_id.
+    """
+    if not credential_secret:
+        return None
+
+    matched_principal = None
+    for pid, secret in list(PRINCIPAL_CREDENTIALS.items()):
+        if hmac.compare_digest(str(secret), str(credential_secret)):
+            matched_principal = pid
+            break
+
+    if not matched_principal:
+        return None
+
+    if claimed_principal_id and claimed_principal_id.strip():
+        clean_claimed = claimed_principal_id.strip()
+        if clean_claimed != matched_principal:
+            raise PermissionError(
+                f"PRINCIPAL_SPOOFING_REJECTED: Supplied credential belongs to '{matched_principal}', "
+                f"cannot assume claimed identity '{clean_claimed}'."
+            )
+
+    return matched_principal
+
 def create_ticket() -> str:
     """Creates a single-use ticket for WebSocket authentication."""
     ticket = secrets.token_hex(24)
@@ -122,12 +174,21 @@ def check_dashboard_auth(request: Request) -> bool:
         return True
 
     header_token = request.headers.get("X-Orion-Token")
-    if header_token and header_token == DASHBOARD_TOKEN:
-        return True
+    if header_token:
+        try:
+            if authenticate_principal_credential(header_token):
+                return True
+        except PermissionError:
+            return False
 
     auth_header = request.headers.get("Authorization")
-    if auth_header and auth_header == f"Bearer {DASHBOARD_TOKEN}":
-        return True
+    if auth_header and auth_header.startswith("Bearer "):
+        token_val = auth_header.split(" ", 1)[1].strip()
+        try:
+            if authenticate_principal_credential(token_val):
+                return True
+        except PermissionError:
+            return False
 
     return False
 
@@ -782,35 +843,44 @@ HTML_DASHBOARD = """
 @app.post("/api/auth/session")
 async def create_auth_session(request: Request, response: Response):
     """
-    Session exchange: Validates X-Orion-Token or Bearer token and issues
-    an HttpOnly SameSite=Strict session cookie (orion_session).
-    Binds the session exclusively to a server-side principal (default_principal or principal_id from body).
+    Session exchange: Validates credentials and issues an HttpOnly SameSite=Strict session cookie.
+    Binds the session exclusively to the authenticated server-side principal.
+    Rejects caller-supplied principal_id spoofing: if the credential does not match
+    the claimed principal_id, HTTP 403 PRINCIPAL_SPOOFING_REJECTED is returned.
     Rejects tokens passed via query parameters.
     """
     if "token" in request.query_params:
         return JSONResponse({"error": "Query parameter tokens are strictly forbidden."}, status_code=401)
 
     auth_token = request.headers.get("X-Orion-Token")
-    principal_id = "default_principal"
+    claimed_principal = None
 
     if not auth_token:
         auth_header = request.headers.get("Authorization")
         if auth_header and auth_header.startswith("Bearer "):
-            auth_token = auth_header.split(" ", 1)[1]
+            auth_token = auth_header.split(" ", 1)[1].strip()
 
     try:
         body = await request.json()
         if not auth_token:
-            auth_token = body.get("token")
+            auth_token = body.get("token") or body.get("credential") or body.get("credential_secret")
         if "principal_id" in body and body["principal_id"]:
-            principal_id = str(body["principal_id"]).strip()
+            claimed_principal = str(body["principal_id"]).strip()
     except Exception:
         pass
 
-    if not auth_token or auth_token != DASHBOARD_TOKEN:
-        return JSONResponse({"error": "Unauthorized: Invalid token"}, status_code=401)
+    if not auth_token:
+        return JSONResponse({"error": "Unauthorized: Missing credential"}, status_code=401)
 
-    session_id = create_session(principal_id=principal_id)
+    try:
+        authenticated_principal = authenticate_principal_credential(auth_token, claimed_principal_id=claimed_principal)
+    except PermissionError as pe:
+        return JSONResponse({"error": str(pe)}, status_code=403)
+
+    if not authenticated_principal:
+        return JSONResponse({"error": "Unauthorized: Invalid token or credential"}, status_code=401)
+
+    session_id = create_session(principal_id=authenticated_principal)
     response.set_cookie(
         key="orion_session",
         value=session_id,
@@ -819,7 +889,25 @@ async def create_auth_session(request: Request, response: Response):
         max_age=SESSION_TTL,
         secure=False
     )
-    return {"success": True, "session_ttl": SESSION_TTL, "principal_id": principal_id}
+    return {"success": True, "session_ttl": SESSION_TTL, "principal_id": authenticated_principal}
+
+@app.post("/api/auth/principals")
+async def register_principal_api(request: Request):
+    """Admin endpoint to register tenant credentials. Only callable by default_principal / OWNER."""
+    caller = get_authenticated_principal(request)
+    if caller != "default_principal":
+        raise HTTPException(status_code=403, detail="Forbidden: Only default_principal / system owner may register tenant credentials.")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body.")
+    p_id = body.get("principal_id")
+    secret = body.get("credential_secret") or body.get("secret")
+    role = body.get("role", "OWNER")
+    if not p_id or not secret:
+        raise HTTPException(status_code=400, detail="principal_id and credential_secret are required.")
+    register_principal_credential(str(p_id).strip(), str(secret).strip(), role=str(role).strip())
+    return {"success": True, "principal_id": p_id, "role": role}
 
 @app.post("/api/auth/ticket")
 def create_auth_ticket(request: Request):
@@ -1837,14 +1925,27 @@ def get_authenticated_principal(request: Request) -> str:
             pass
 
     # 3. Direct header token auth (e.g. X-Orion-Token or Bearer)
-    if check_dashboard_auth(request):
+    raw_token = request.headers.get("X-Orion-Token")
+    if not raw_token:
+        auth_hdr = request.headers.get("Authorization")
+        if auth_hdr and auth_hdr.startswith("Bearer "):
+            raw_token = auth_hdr.split(" ", 1)[1].strip()
+
+    if raw_token:
         client_header = request.headers.get("X-Orion-Principal-Id")
-        if client_header and client_header.strip():
-            raise HTTPException(
-                status_code=403,
-                detail="PRINCIPAL_SPOOFING_REJECTED: Client-supplied X-Orion-Principal-Id is forbidden with raw token authentication. Establish a server-side authenticated session via /api/auth/session."
-            )
-        return "default_principal"
+        claimed_id = client_header.strip() if client_header else None
+        try:
+            matched_principal = authenticate_principal_credential(raw_token, claimed_principal_id=claimed_id)
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+
+        if matched_principal:
+            if claimed_id and claimed_id != matched_principal:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"PRINCIPAL_SPOOFING_REJECTED: Client-supplied X-Orion-Principal-Id '{claimed_id}' does not match authenticated token principal '{matched_principal}'."
+                )
+            return matched_principal
 
     raise HTTPException(status_code=401, detail="Unauthorized: No valid session or token.")
 
