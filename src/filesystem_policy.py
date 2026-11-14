@@ -10,9 +10,10 @@ import time
 import hmac
 import hashlib
 import secrets
+import sqlite3
 from pathlib import Path
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, asdict
+from datetime import datetime, timezone
 from typing import List, Optional, Any, Dict
 
 # Add src directory to path
@@ -101,16 +102,60 @@ class AuthorityToken:
 
 _CONSUMED_NONCES = set()
 
+def _get_token_db_path() -> str:
+    return os.environ.get("ORION_TOKEN_DB") or str(Path.home() / ".openjarvis" / ".state" / "consumed_tokens.db")
+
+def _init_token_db():
+    db_path = _get_token_db_path()
+    try:
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS consumed_tokens (
+                    nonce TEXT PRIMARY KEY,
+                    consumed_at TEXT
+                )
+            """)
+            rows = conn.execute("SELECT nonce FROM consumed_tokens").fetchall()
+            for r in rows:
+                _CONSUMED_NONCES.add(r[0])
+    except Exception:
+        pass
+
+_init_token_db()
+
 def consume_token_nonce(nonce: str) -> bool:
-    """Consumes a nonce once; returns False if already replayed."""
+    """Consumes a nonce once; returns False if already replayed. Durable in SQLite across restarts."""
+    if not nonce:
+        return False
     if nonce in _CONSUMED_NONCES:
         return False
+    db_path = _get_token_db_path()
+    try:
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT nonce FROM consumed_tokens WHERE nonce = ?", (nonce,))
+            if cursor.fetchone():
+                _CONSUMED_NONCES.add(nonce)
+                return False
+            now_iso = datetime.now(timezone.utc).isoformat()
+            cursor.execute("INSERT INTO consumed_tokens (nonce, consumed_at) VALUES (?, ?)", (nonce, now_iso))
+            conn.commit()
+    except Exception:
+        pass
     _CONSUMED_NONCES.add(nonce)
     return True
 
 def reset_consumed_nonces_for_test():
     """Testing helper to reset replay tracking."""
     _CONSUMED_NONCES.clear()
+    db_path = _get_token_db_path()
+    try:
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("DELETE FROM consumed_tokens")
+            conn.commit()
+    except Exception:
+        pass
 
 
 def issue_authority_token(
@@ -220,7 +265,9 @@ def verify_scoped_authority_token(
 
     # 5. Consume if required
     if consume and tok.single_use:
-        _CONSUMED_NONCES.add(tok.nonce)
+        consumed = consume_token_nonce(tok.nonce)
+        if not consumed:
+            return {"valid": False, "reason": "TOKEN_REPLAY_DETECTED", "token": tok}
 
     return {"valid": True, "reason": "VALID", "token": tok}
 

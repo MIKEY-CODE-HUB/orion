@@ -12,6 +12,7 @@ import shutil
 import subprocess
 from datetime import datetime
 from pathlib import Path
+import hmac
 
 import secrets
 import asyncio
@@ -43,6 +44,7 @@ import orion_session
 import antigravity_bridge
 import personal_assistant
 import engineering_org
+import business_operations
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -52,13 +54,19 @@ DASHBOARD_TOKEN = TOKEN_FILE.read_text(encoding="utf-8").strip()
 
 # Ephemeral session store and single-use ticket store
 SESSION_STORE: Dict[str, float] = {}  # session_token -> expiry_timestamp
+SESSION_METADATA: Dict[str, Dict[str, Any]] = {}  # session_token -> {"principal_id": ..., "created_at": ...}
 SESSION_TTL = 43200  # 12 hours
 TICKET_STORE: Dict[str, float] = {}   # ticket -> expiry_timestamp
 
-def create_session() -> str:
-    """Creates a new ephemeral authenticated session."""
+def create_session(principal_id: Optional[str] = None) -> str:
+    """Creates a new ephemeral authenticated session bound to a server-side principal."""
     token = secrets.token_hex(32)
-    SESSION_STORE[token] = time.time() + SESSION_TTL
+    now = time.time()
+    SESSION_STORE[token] = now + SESSION_TTL
+    SESSION_METADATA[token] = {
+        "principal_id": principal_id or "default_principal",
+        "created_at": now
+    }
     return token
 
 def validate_session(token: str) -> bool:
@@ -70,12 +78,73 @@ def validate_session(token: str) -> bool:
         return False
     if time.time() > exp:
         SESSION_STORE.pop(token, None)
+        SESSION_METADATA.pop(token, None)
         return False
     return True
 
 def revoke_session(token: str):
     """Revokes a session token on logout."""
     SESSION_STORE.pop(token, None)
+    SESSION_METADATA.pop(token, None)
+
+def get_session_principal(token: str) -> Optional[str]:
+    """Retrieves the bound principal ID for an active session."""
+    if validate_session(token):
+        meta = SESSION_METADATA.get(token)
+        if meta and "principal_id" in meta:
+            return meta["principal_id"]
+    return None
+
+# Principal credential registry (Issue #26 P0.1 Anti-Spoofing Defense)
+PRINCIPAL_CREDENTIALS: Dict[str, str] = {
+    "default_principal": DASHBOARD_TOKEN,
+}
+PRINCIPAL_METADATA: Dict[str, Dict[str, Any]] = {
+    "default_principal": {"role": "OWNER", "registered_at": time.time()}
+}
+
+def register_principal_credential(principal_id: str, credential_secret: str, role: str = "OWNER") -> None:
+    """Registers or updates a distinct credential secret for a tenant principal."""
+    if not principal_id or not credential_secret:
+        raise ValueError("principal_id and credential_secret must be non-empty strings")
+    PRINCIPAL_CREDENTIALS[str(principal_id).strip()] = str(credential_secret).strip()
+    PRINCIPAL_METADATA[str(principal_id).strip()] = {"role": str(role).strip(), "registered_at": time.time()}
+
+def clear_principal_credentials() -> None:
+    """Resets principal credentials back to default_principal only (for tests)."""
+    PRINCIPAL_CREDENTIALS.clear()
+    PRINCIPAL_CREDENTIALS["default_principal"] = DASHBOARD_TOKEN
+    PRINCIPAL_METADATA.clear()
+    PRINCIPAL_METADATA["default_principal"] = {"role": "OWNER", "registered_at": time.time()}
+
+def authenticate_principal_credential(credential_secret: str, claimed_principal_id: Optional[str] = None) -> Optional[str]:
+    """
+    Independently authenticates a credential secret against registered principals using constant-time comparison.
+    If claimed_principal_id is passed, ensures the authenticated credential strictly matches it.
+    Returns authenticated principal_id, or None if invalid.
+    Raises PermissionError if credential belongs to a different principal than claimed_principal_id.
+    """
+    if not credential_secret:
+        return None
+
+    matched_principal = None
+    for pid, secret in list(PRINCIPAL_CREDENTIALS.items()):
+        if hmac.compare_digest(str(secret), str(credential_secret)):
+            matched_principal = pid
+            break
+
+    if not matched_principal:
+        return None
+
+    if claimed_principal_id and claimed_principal_id.strip():
+        clean_claimed = claimed_principal_id.strip()
+        if clean_claimed != matched_principal:
+            raise PermissionError(
+                f"PRINCIPAL_SPOOFING_REJECTED: Supplied credential belongs to '{matched_principal}', "
+                f"cannot assume claimed identity '{clean_claimed}'."
+            )
+
+    return matched_principal
 
 def create_ticket() -> str:
     """Creates a single-use ticket for WebSocket authentication."""
@@ -105,12 +174,21 @@ def check_dashboard_auth(request: Request) -> bool:
         return True
 
     header_token = request.headers.get("X-Orion-Token")
-    if header_token and header_token == DASHBOARD_TOKEN:
-        return True
+    if header_token:
+        try:
+            if authenticate_principal_credential(header_token):
+                return True
+        except PermissionError:
+            return False
 
     auth_header = request.headers.get("Authorization")
-    if auth_header and auth_header == f"Bearer {DASHBOARD_TOKEN}":
-        return True
+    if auth_header and auth_header.startswith("Bearer "):
+        token_val = auth_header.split(" ", 1)[1].strip()
+        try:
+            if authenticate_principal_credential(token_val):
+                return True
+        except PermissionError:
+            return False
 
     return False
 
@@ -765,30 +843,44 @@ HTML_DASHBOARD = """
 @app.post("/api/auth/session")
 async def create_auth_session(request: Request, response: Response):
     """
-    Session exchange: Validates X-Orion-Token or Bearer token and issues
-    an HttpOnly SameSite=Strict session cookie (orion_session).
+    Session exchange: Validates credentials and issues an HttpOnly SameSite=Strict session cookie.
+    Binds the session exclusively to the authenticated server-side principal.
+    Rejects caller-supplied principal_id spoofing: if the credential does not match
+    the claimed principal_id, HTTP 403 PRINCIPAL_SPOOFING_REJECTED is returned.
     Rejects tokens passed via query parameters.
     """
     if "token" in request.query_params:
         return JSONResponse({"error": "Query parameter tokens are strictly forbidden."}, status_code=401)
 
     auth_token = request.headers.get("X-Orion-Token")
+    claimed_principal = None
+
     if not auth_token:
         auth_header = request.headers.get("Authorization")
         if auth_header and auth_header.startswith("Bearer "):
-            auth_token = auth_header.split(" ", 1)[1]
+            auth_token = auth_header.split(" ", 1)[1].strip()
+
+    try:
+        body = await request.json()
+        if not auth_token:
+            auth_token = body.get("token") or body.get("credential") or body.get("credential_secret")
+        if "principal_id" in body and body["principal_id"]:
+            claimed_principal = str(body["principal_id"]).strip()
+    except Exception:
+        pass
 
     if not auth_token:
-        try:
-            body = await request.json()
-            auth_token = body.get("token")
-        except Exception:
-            pass
+        return JSONResponse({"error": "Unauthorized: Missing credential"}, status_code=401)
 
-    if not auth_token or auth_token != DASHBOARD_TOKEN:
-        return JSONResponse({"error": "Unauthorized: Invalid token"}, status_code=401)
+    try:
+        authenticated_principal = authenticate_principal_credential(auth_token, claimed_principal_id=claimed_principal)
+    except PermissionError as pe:
+        return JSONResponse({"error": str(pe)}, status_code=403)
 
-    session_id = create_session()
+    if not authenticated_principal:
+        return JSONResponse({"error": "Unauthorized: Invalid token or credential"}, status_code=401)
+
+    session_id = create_session(principal_id=authenticated_principal)
     response.set_cookie(
         key="orion_session",
         value=session_id,
@@ -797,7 +889,25 @@ async def create_auth_session(request: Request, response: Response):
         max_age=SESSION_TTL,
         secure=False
     )
-    return {"success": True, "session_ttl": SESSION_TTL}
+    return {"success": True, "session_ttl": SESSION_TTL, "principal_id": authenticated_principal}
+
+@app.post("/api/auth/principals")
+async def register_principal_api(request: Request):
+    """Admin endpoint to register tenant credentials. Only callable by default_principal / OWNER."""
+    caller = get_authenticated_principal(request)
+    if caller != "default_principal":
+        raise HTTPException(status_code=403, detail="Forbidden: Only default_principal / system owner may register tenant credentials.")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body.")
+    p_id = body.get("principal_id")
+    secret = body.get("credential_secret") or body.get("secret")
+    role = body.get("role", "OWNER")
+    if not p_id or not secret:
+        raise HTTPException(status_code=400, detail="principal_id and credential_secret are required.")
+    register_principal_credential(str(p_id).strip(), str(secret).strip(), role=str(role).strip())
+    return {"success": True, "principal_id": p_id, "role": role}
 
 @app.post("/api/auth/ticket")
 def create_auth_ticket(request: Request):
@@ -1771,6 +1881,490 @@ async def m6_emergency_stop(request: Request):
         "message": "Emergency Stop Triggered across Engineering Organisation."
     })
     return JSONResponse(res)
+
+# ----------------------------------------------------------------------
+# Milestone M7: Autonomous Business Operations & Chief-of-Staff Endpoints
+# ----------------------------------------------------------------------
+
+def get_authenticated_principal(request: Request) -> str:
+    """
+    Resolves caller principal ID exclusively from server-side authenticated session
+    or verified cryptographic token.
+
+    P0 SECURITY FIX (Issue #25):
+    - Never trusts client-controlled X-Orion-Principal-Id to spoof identity.
+    - If a caller with an authenticated session attempts to pass X-Orion-Principal-Id
+      that does not match their session's bound principal, HTTP 403 Forbidden is raised.
+    - If a caller authenticates via direct DASHBOARD_TOKEN (X-Orion-Token / Bearer),
+      arbitrary X-Orion-Principal-Id is rejected; they must create a session bound
+      to that principal via /api/auth/session.
+    """
+    # 1. Check session cookie
+    cookie_token = request.cookies.get("orion_session")
+    if cookie_token and validate_session(cookie_token):
+        session_principal = get_session_principal(cookie_token)
+        if session_principal:
+            client_header = request.headers.get("X-Orion-Principal-Id")
+            if client_header and client_header.strip() != session_principal:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"PRINCIPAL_SPOOFING_REJECTED: Client-supplied X-Orion-Principal-Id '{client_header.strip()}' does not match authenticated session principal '{session_principal}'."
+                )
+            return session_principal
+
+    # 2. Check cryptographic AuthorityToken header if present
+    auth_token_hdr = request.headers.get("X-Orion-Authority-Token")
+    if auth_token_hdr:
+        try:
+            from filesystem_policy import verify_authority_token
+            token_data = json.loads(auth_token_hdr) if isinstance(auth_token_hdr, str) else auth_token_hdr
+            token_obj = verify_authority_token(token_data)
+            if token_obj.authorized_by:
+                return token_obj.authorized_by
+        except Exception:
+            pass
+
+    # 3. Direct header token auth (e.g. X-Orion-Token or Bearer)
+    raw_token = request.headers.get("X-Orion-Token")
+    if not raw_token:
+        auth_hdr = request.headers.get("Authorization")
+        if auth_hdr and auth_hdr.startswith("Bearer "):
+            raw_token = auth_hdr.split(" ", 1)[1].strip()
+
+    if raw_token:
+        client_header = request.headers.get("X-Orion-Principal-Id")
+        claimed_id = client_header.strip() if client_header else None
+        try:
+            matched_principal = authenticate_principal_credential(raw_token, claimed_principal_id=claimed_id)
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+
+        if matched_principal:
+            if claimed_id and claimed_id != matched_principal:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"PRINCIPAL_SPOOFING_REJECTED: Client-supplied X-Orion-Principal-Id '{claimed_id}' does not match authenticated token principal '{matched_principal}'."
+                )
+            return matched_principal
+
+    raise HTTPException(status_code=401, detail="Unauthorized: No valid session or token.")
+
+def enforce_tenant_access(request: Request, company_id: Optional[str] = None, project_id: Optional[str] = None) -> str:
+    """
+    Enforces per-principal tenant authorization across all M7 endpoints.
+    Returns authenticated principal_id, or raises HTTPException(403).
+    Caller-supplied role strings in headers or body are strictly ignored for tenant boundaries.
+    """
+    principal_id = get_authenticated_principal(request)
+    sys_m7 = business_operations.get_business_operations_system()
+    try:
+        sys_m7.registry.validate_principal_access(principal_id=principal_id, company_id=company_id, project_id=project_id)
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    return principal_id
+
+@app.get("/api/m7/business/status")
+async def get_m7_business_status(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_m7 = business_operations.get_business_operations_system()
+    status_data = sys_m7.get_system_status()
+    return JSONResponse({"success": True, "status": status_data})
+
+@app.get("/api/m7/companies")
+async def list_m7_companies(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    principal_id = get_authenticated_principal(request)
+    sys_m7 = business_operations.get_business_operations_system()
+    auth_comp_ids = sys_m7.registry.list_authorized_companies(principal_id)
+    if not auth_comp_ids:
+        return JSONResponse({"success": True, "companies": []})
+    placeholders = ",".join("?" for _ in auth_comp_ids)
+    rows = sys_m7.conn.execute(f"SELECT * FROM companies WHERE company_id IN ({placeholders}) ORDER BY created_at ASC", auth_comp_ids).fetchall()
+    companies = [dict(r) for r in rows]
+    return JSONResponse({"success": True, "companies": companies})
+
+@app.post("/api/m7/companies")
+async def register_m7_company(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    principal_id = get_authenticated_principal(request)
+    body = await request.json()
+    sys_m7 = business_operations.get_business_operations_system()
+    comp = sys_m7.registry.register_company(
+        company_id=body.get("company_id", f"comp_{secrets.token_hex(4)}"),
+        name=body.get("name", "New Venture"),
+        industry=body.get("industry", "Software & Technology"),
+        description=body.get("description", ""),
+        settings=body.get("settings", {}),
+        owner_principal_id=principal_id
+    )
+    return JSONResponse({"success": True, "company": comp.to_dict()})
+
+@app.get("/api/m7/projects")
+async def list_m7_projects(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    principal_id = get_authenticated_principal(request)
+    company_id = request.query_params.get("company_id")
+    if company_id:
+        enforce_tenant_access(request, company_id=company_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    projects = sys_m7.registry.list_projects(company_id=company_id, principal_id=principal_id)
+    return JSONResponse({"success": True, "projects": [p.to_dict() for p in projects]})
+
+@app.post("/api/m7/projects")
+async def register_m7_project(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    company_id = body.get("company_id", "comp_zenith")
+    enforce_tenant_access(request, company_id=company_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    try:
+        proj = sys_m7.registry.register_project(
+            project_id=body.get("project_id", f"proj_{secrets.token_hex(4)}"),
+            company_id=company_id,
+            name=body.get("name", "Zenith"),
+            description=body.get("description", ""),
+            owner=body.get("owner", "Founder & CEO"),
+            budget_usd=float(body.get("budget_usd", 10000.0)),
+            operating_cadence=body.get("operating_cadence", business_operations.CadenceType.WEEKLY_BUSINESS_REVIEW.value),
+            metadata=body.get("metadata", {})
+        )
+        return JSONResponse({"success": True, "project": proj.to_dict()})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/m7/projects/active")
+async def set_m7_active_project(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    project_id = body.get("project_id")
+    enforce_tenant_access(request, project_id=project_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    try:
+        sys_m7.registry.set_active_project(project_id)
+        return JSONResponse({"success": True, "active_project_id": project_id})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/m7/planning/goals")
+async def create_m7_goal(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    project_id = body.get("project_id", "proj_zenith")
+    enforce_tenant_access(request, project_id=project_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    try:
+        goal, milestones = sys_m7.planner.create_goal_from_objective(
+            project_id=project_id,
+            objective_text=body.get("objective", "Launch Onboarding Flow Redesign"),
+            target_metric=body.get("target_metric", "Day-7 Retention"),
+            target_value=float(body.get("target_value", 25.0)),
+            current_value=float(body.get("current_value", 18.0)),
+            deadline_days=int(body.get("deadline_days", 30))
+        )
+        return JSONResponse({
+            "success": True,
+            "goal": goal.to_dict(),
+            "milestones": [m.to_dict() for m in milestones]
+        })
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.get("/api/m7/planning/milestones")
+async def list_m7_milestones(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    project_id = request.query_params.get("project_id", "proj_zenith")
+    enforce_tenant_access(request, project_id=project_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    ms = sys_m7.planner.list_milestones(project_id=project_id)
+    return JSONResponse({"success": True, "milestones": [m.to_dict() for m in ms]})
+
+@app.post("/api/m7/research/competitor")
+async def analyze_m7_competitor(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    project_id = body.get("project_id", "proj_zenith")
+    enforce_tenant_access(request, project_id=project_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    try:
+        insight = sys_m7.research.analyze_competitor(
+            project_id=project_id,
+            competitor_name=body.get("competitor_name", "FocusMate"),
+            target_domain=body.get("target_domain", "deep-work"),
+            public_source_data=body.get("source_data"),
+            allow_offline_fallback=body.get("allow_offline_fallback", False)
+        )
+        return JSONResponse({"success": True, "insight": insight.to_dict()})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.get("/api/m7/research/insights")
+async def list_m7_insights(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    project_id = request.query_params.get("project_id", "proj_zenith")
+    enforce_tenant_access(request, project_id=project_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    insights = sys_m7.research.list_insights(project_id=project_id)
+    return JSONResponse({"success": True, "insights": [i.to_dict() for i in insights]})
+
+@app.post("/api/m7/analytics/ingest")
+async def ingest_m7_analytics(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    project_id = body.get("project_id", "proj_zenith")
+    enforce_tenant_access(request, project_id=project_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    try:
+        res = sys_m7.analytics.ingest_sessions_csv(
+            project_id=project_id,
+            csv_content=body.get("csv_content", ""),
+            is_synthetic_fixture=body.get("is_synthetic_fixture", False)
+        )
+        return JSONResponse({"success": True, "analytics": res})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.get("/api/m7/analytics/kpis")
+async def list_m7_kpis(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    project_id = request.query_params.get("project_id", "proj_zenith")
+    enforce_tenant_access(request, project_id=project_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    kpis = sys_m7.analytics.list_kpis(project_id=project_id)
+    return JSONResponse({"success": True, "kpis": [k.to_dict() for k in kpis]})
+
+@app.post("/api/m7/support/tickets")
+async def triage_m7_ticket(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    project_id = body.get("project_id", "proj_zenith")
+    enforce_tenant_access(request, project_id=project_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    try:
+        ticket = sys_m7.support.triage_ticket(
+            project_id=project_id,
+            customer_id=body.get("customer_id", "cust_101"),
+            customer_email=body.get("customer_email", "user@example.com"),
+            subject=body.get("subject", "Issue with focus session"),
+            body=body.get("body", "Unable to complete session.")
+        )
+        return JSONResponse({"success": True, "ticket": ticket.to_dict()})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.get("/api/m7/support/tickets")
+async def list_m7_tickets(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    project_id = request.query_params.get("project_id", "proj_zenith")
+    enforce_tenant_access(request, project_id=project_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    tickets = sys_m7.support.list_tickets(project_id=project_id)
+    return JSONResponse({"success": True, "tickets": [t.to_dict() for t in tickets]})
+
+@app.post("/api/m7/documents/wbr")
+async def generate_m7_wbr(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    project_id = body.get("project_id", "proj_zenith")
+    enforce_tenant_access(request, project_id=project_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    proj = sys_m7.registry.get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found.")
+    kpis = sys_m7.analytics.list_kpis(project_id)
+    milestones = sys_m7.planner.list_milestones(project_id)
+    insights = sys_m7.research.list_insights(project_id)
+    doc = sys_m7.writer.generate_weekly_business_review(proj, kpis, milestones, insights)
+    return JSONResponse({"success": True, "document": doc.to_dict()})
+
+@app.post("/api/m7/documents/memo")
+async def generate_m7_memo(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    project_id = body.get("project_id", "proj_zenith")
+    enforce_tenant_access(request, project_id=project_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    proj = sys_m7.registry.get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found.")
+    doc = sys_m7.writer.generate_decision_memo(
+        project=proj,
+        title=body.get("title", "Strategic Option Memo"),
+        context=body.get("context", "Evaluation of platform onboarding architecture"),
+        options=body.get("options", []),
+        recommended_option=body.get("recommended_option", "Option A")
+    )
+    return JSONResponse({"success": True, "document": doc.to_dict()})
+
+@app.get("/api/m7/approvals")
+async def list_m7_approvals(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    principal_id = get_authenticated_principal(request)
+    project_id = request.query_params.get("project_id")
+    sys_m7 = business_operations.get_business_operations_system()
+    if project_id:
+        enforce_tenant_access(request, project_id=project_id)
+        approvals = sys_m7.approvals.list_pending_approvals(project_id=project_id)
+    else:
+        auth_companies = sys_m7.registry.list_authorized_companies(principal_id)
+        all_apps = sys_m7.approvals.list_pending_approvals()
+        approvals = []
+        for a in all_apps:
+            proj = sys_m7.registry.get_project(a.project_id)
+            if proj and proj.company_id in auth_companies:
+                approvals.append(a)
+    return JSONResponse({"success": True, "pending_approvals": [a.to_dict() for a in approvals]})
+
+@app.post("/api/m7/approvals/stage")
+async def stage_m7_approval(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    project_id = body.get("project_id", "proj_zenith")
+    enforce_tenant_access(request, project_id=project_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    try:
+        approval = sys_m7.approvals.stage_outbound_action(
+            project_id=project_id,
+            action_type=body.get("action_type", "EMAIL_DISPATCH"),
+            target=body.get("target", "user@example.com"),
+            payload=body.get("payload", {}),
+            idempotency_key=body.get("idempotency_key", f"idemp_{secrets.token_hex(6)}")
+        )
+        return JSONResponse({"success": True, "pending_approval": approval.to_dict()})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/m7/approvals/{approval_id}/dispatch")
+async def dispatch_m7_approval(approval_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_m7 = business_operations.get_business_operations_system()
+    appr_row = sys_m7.conn.execute("SELECT project_id FROM pending_approvals WHERE approval_id = ?", (approval_id,)).fetchone()
+    if not appr_row:
+        raise HTTPException(status_code=404, detail=f"Approval '{approval_id}' not found.")
+    enforce_tenant_access(request, project_id=appr_row["project_id"])
+    body = await request.json()
+    authority_token = body.get("authority_token")
+    caller_role = body.get("caller_role", "SUPERVISOR")
+    if not authority_token:
+        raise HTTPException(status_code=400, detail="Missing required authority_token dictionary.")
+    sys_m7.check_emergency_stop()
+    try:
+        res = sys_m7.approvals.approve_and_dispatch(
+            approval_id=approval_id,
+            authority_token_dict=authority_token,
+            caller_role=caller_role
+        )
+        return JSONResponse(res)
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/m7/approvals/{approval_id}/reject")
+async def reject_m7_approval(approval_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_m7 = business_operations.get_business_operations_system()
+    appr_row = sys_m7.conn.execute("SELECT project_id FROM pending_approvals WHERE approval_id = ?", (approval_id,)).fetchone()
+    if not appr_row:
+        raise HTTPException(status_code=404, detail=f"Approval '{approval_id}' not found.")
+    enforce_tenant_access(request, project_id=appr_row["project_id"])
+    body = await request.json()
+    reason = body.get("reason", "Operator rejected request")
+    try:
+        sys_m7.approvals.reject_action(approval_id=approval_id, reason=reason)
+        return JSONResponse({"success": True, "approval_id": approval_id, "status": "DENIED"})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/m7/delegation/engineering")
+async def delegate_m7_engineering(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    project_id = body.get("project_id", "proj_zenith")
+    enforce_tenant_access(request, project_id=project_id)
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    try:
+        res = sys_m7.delegator.delegate_engineering_task(
+            project_id=project_id,
+            task_title=body.get("task_title", "Implement feature"),
+            feature_prompt=body.get("feature_prompt", "Scaffold module"),
+            target_repo_path=body.get("target_repo_path", "/tmp/demo_repo"),
+            operator_authority_token=body.get("operator_authority_token"),
+            acceptance_tests=body.get("acceptance_tests"),
+            allow_remote_push=body.get("allow_remote_push", False),
+            allow_demo_fixture=body.get("allow_demo_fixture", False),
+            idempotency_key=body.get("idempotency_key")
+        )
+        return JSONResponse({"success": True, "delegation_result": res})
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/m7/cadence/trigger")
+async def trigger_m7_cadence(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.check_emergency_stop()
+    triggered = sys_m7.cadence.trigger_due_cadences()
+    return JSONResponse({"success": True, "triggered_cadences": triggered})
+
+@app.post("/api/m7/emergency_stop")
+async def m7_emergency_stop(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json() if request.headers.get("content-type") == "application/json" else {}
+    reason = body.get("reason", "Operator tripped Chief-of-Staff emergency stop")
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.trip_emergency_stop(reason)
+    await broadcast_m4_event({
+        "type": "emergency_stop",
+        "state": "EMERGENCY_STOP",
+        "message": f"M7 Business Operations Emergency Stop Tripped: {reason}"
+    })
+    return JSONResponse({"success": True, "status": "HALTED", "reason": reason})
+
+@app.post("/api/m7/emergency_stop/reset")
+async def m7_emergency_stop_reset(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_m7 = business_operations.get_business_operations_system()
+    sys_m7.reset_emergency_stop()
+    await broadcast_m4_event({
+        "type": "emergency_stop_reset",
+        "state": "OPERATIONAL",
+        "message": "M7 Business Operations Emergency Stop Reset to Operational."
+    })
+    return JSONResponse({"success": True, "status": "OPERATIONAL"})
 
 if __name__ == "__main__":
     import uvicorn
