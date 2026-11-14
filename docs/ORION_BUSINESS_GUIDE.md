@@ -40,11 +40,23 @@ All external communications (emails, telegram messages, calendar invitations, or
 - Uploaded CSVs are computed row-by-row with verifiable mathematical formulas.
 - Test datasets are explicitly tagged `DATASET_TYPE: SYNTHETIC_TEST_FIXTURE`.
 
-### C. Source-Backed Research (Zero Hallucinated Citations)
-- Competitor analyses require verifiable source URLs and confidence scores.
-- When external network is unreachable and no authorized local source document is provided, Orion reports `BLOCKED_PROVIDER_UNAVAILABLE` fail-closed rather than inventing evidence.
+### C. Source-Backed Research & Provenance
+- Competitor analyses require verifiable source URLs or local file references with cryptographic SHA-256 content hashes and evidence snippets.
+- External text is strictly passive and checked against prompt injections (`SECURITY_VIOLATION`).
+- If external network is unreachable and no authorized local document is provided, Orion fails closed with `BLOCKED_PROVIDER_UNAVAILABLE` rather than inventing evidence.
+- User-supplied unverified notes are explicitly tagged `UNVERIFIED_USER_SUPPLIED` with confidence `0.0`, stale warnings, and zero invented claims.
 
-### D. Advisory Disclaimers
+### D. Per-Principal Tenant Authorization
+- Every company and project is bound to authorized principal IDs in SQLite (`principal_tenant_grants`).
+- API requests enforce the caller's principal ID (`X-Orion-Principal-Id`). Cross-tenant access attempts return HTTP 403 `TENANT_ACCESS_DENIED`.
+- Client-supplied roles in headers or bodies cannot elevate privileges across tenants.
+
+### E. Real Cadence Execution & Outbox Durability
+- Operating cadences (Daily Standups, Weekly WBRs, Monthly Reviews) track outbox states in SQLite (`cadence_executions`).
+- Real documents are formulated, checked, and persisted to `business_documents` before schedules advance.
+- Interrupted or missed executions recover durably on restart.
+
+### F. Advisory Disclaimers
 - Orion produces strategic recommendations, trade-off evaluations, and draft specs.
 - Orion does not guarantee financial performance or execute legal/commercial agreements autonomously.
 

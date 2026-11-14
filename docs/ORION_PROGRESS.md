@@ -234,7 +234,7 @@ gantt
 
 | Milestone Suite | Test Suite File | Tests Run | Passed | Skipped | Failed | Status |
 |---|---|---|---|---|---|---|
-| **Milestone M7 (Autonomous Business Ops)** | `tests/test_m7_business_operations.py` | 11 | 11 | 0 | 0 | **PASS** |
+| **Milestone M7 (Autonomous Business Ops & Issue #24)** | `tests/test_m7_business_operations.py` | 17 | 17 | 0 | 0 | **PASS** |
 | Milestone M6 (Autonomous Engineering Org) | `tests/test_m6_engineering_organization.py` | 23 | 23 | 0 | 0 | **PASS** |
 | Milestone M5 (Personal Assistant & Telephony) | `tests/test_m5_personal_assistant.py` | 18 | 18 | 0 | 0 | **PASS** |
 | Milestone M4 (Issues #5, #7, #8) | `tests/test_m4_console_workbench.py` | 17 | 17 | 0 | 0 | **PASS** |
@@ -245,7 +245,7 @@ gantt
 | Self Awareness Probes | `tests/test_self_awareness.py` | 14 | 14 | 0 | 0 | **PASS** |
 | System Lifecycle & Continuity | `tests/test_phase*.py` | 50 | 49 | 1 | 0 | **PASS** |
 | Orion E2E Acceptance | `tests/test_orion_e2e.py` | 8 | 8 | 0 | 0 | **PASS** |
-| **Full Regression Suite** | Discover 19 test suites | **180** | **179** | **1** | **0** | **PASS** |
+| **Full Regression Suite** | Discover 19 test suites | **186** | **185** | **1** | **0** | **PASS** |
 
 Complete documentation recorded in `docs/ORION_M7_BUSINESS_OPERATIONS.md`, `docs/ORION_BUSINESS_GUIDE.md`, and `docs/ORION_M6_ENGINEERING_ORG.md`.
 

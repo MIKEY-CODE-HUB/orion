@@ -168,26 +168,71 @@ All 4 acceptance criteria demos from Issue #22 are fully implemented and verifie
 | 09 | `test_09_autonomous_cadence_scheduling_and_restart_recovery` | Verifies recurring cadence scheduling, SQLite recovery on restart, and macOS sleep caveat documentation | **PASS** |
 | 10 | `test_10_observability_costs_and_emergency_stop_circuit_breaker` | Verifies status metrics, audit logging, emergency stop circuit breaker tripping, and clean reset | **PASS** |
 | 11 | `test_11_m7_rest_api_endpoints_authentication_and_contracts` | **Acceptance Demo D**: Starlette TestClient REST API contracts (401 gating, status, ingest, tickets, stop) | **PASS** |
+| 12 | `test_12_m7_issue_24_communications_and_dispatch_receipts` | **P0.1 Remediation**: Actual M5 provider integration, client sandbox bypass rejection (`CLIENT_SANDBOX_BYPASS_REJECTED`), truthful `BLOCKED_PROVIDER_UNCONFIGURED` and `SIMULATED_TEST_ONLY` | **PASS** |
+| 13 | `test_13_m7_issue_24_per_principal_tenant_authorization_matrix` | **P0.2 Remediation**: Two principals, distinct companies, per-principal authorization matrix (`principal_tenant_grants`), HTTP 403 `TENANT_ACCESS_DENIED`, spoofed role rejection | **PASS** |
+| 14 | `test_14_m7_issue_24_verified_research_retrieval_and_provenance` | **P0.3 Remediation**: Genuine source document retrieval (`file://`), SHA-256 `content_hash`, evidence snippets, injection defense (`SECURITY_VIOLATION`), unverified user notes explicit labeling (`UNVERIFIED_USER_SUPPLIED`, confidence 0.0), offline fail-closed | **PASS** |
+| 15 | `test_15_m7_issue_24_cadence_real_execution_and_outbox_durability` | **P1.1 Remediation**: Outbox state tracking in `cadence_executions`, real WBR and standup brief formulation and persistence before schedule advance, crash recovery | **PASS** |
+| 16 | `test_16_m7_issue_24_engineering_delegation_settings_and_idempotency` | **P1.2 Remediation**: Scoped authority token gate (`ENGINEERING_DELEGATION`), project settings verification (`allow_engineering_delegation`), disabled remote push by default, durable idempotency cache (`IDEMPOTENT_HIT`) | **PASS** |
+| 17 | `test_17_m7_issue_24_durable_token_replay_protection_across_reconnects` | **P1.3 Remediation**: Transactional SQLite token nonce persistence (`consumed_tokens`), replay defense surviving full in-memory cache clear and process restarts | **PASS** |
+
+### Issue #24 P0/P1 Architectural Remediation Summary
+
+1. **P0.1 — Communications & Dispatch Receipts**:
+   - Integrated `ChiefOfStaffApprovalGate` with M5 personal assistant providers (`EmailDraftStore`, `TelegramAdapter`, `CalendarStore`).
+   - Staged outbound email and calendar events automatically stage corresponding provider drafts, capturing `m5_draft_id` and `m5_confirmation_token`.
+   - Client sandbox bypass defense: if client supplies `"sandbox_mode": true` outside test mode (`ORION_TEST_MODE != "1"`), raises `PermissionError("CLIENT_SANDBOX_BYPASS_REJECTED: Client-requested sandbox mode is prohibited outside test environment.")`.
+   - Truthful statuses: test mode dispatches are explicitly marked `SIMULATED_SUCCESS` and `SIMULATED_TEST_ONLY`, never claiming `LIVE_SMTP_ACCEPTED`. Live mode with unconfigured SMTP or Telegram returns `BLOCKED_PROVIDER_UNCONFIGURED` and updates approval status to `DENIED`.
+
+2. **P0.2 — Per-Principal Per-Tenant Authorization Matrix**:
+   - Added `principal_tenant_grants` table to SQLite (`principal_id`, `company_id`, `role`, `granted_at`).
+   - Added `grant_principal_access`, `revoke_principal_access`, `list_authorized_companies`, `is_principal_authorized_for_company`, `is_principal_authorized_for_project`, and `validate_principal_access` to `BusinessRegistry`.
+   - Added `get_authenticated_principal(request)` and `enforce_tenant_access(request, company_id, project_id)` to `src/orion_dashboard.py`.
+   - Every `/api/m7/...` endpoint verifies caller principal access. Cross-tenant access attempts return HTTP 403 `TENANT_ACCESS_DENIED`.
+   - Caller-supplied `role` strings in headers or request bodies are strictly ignored for cross-tenant boundaries.
+
+3. **P0.3 — Verified Research Retrieval & Truthful Provenance**:
+   - Implemented `_fetch_source_url` in `ResearchAnalyst` supporting local files (`file://`, absolute paths) and HTTP/HTTPS.
+   - Computes SHA-256 `content_hash`, extracts first 5 evidence snippets from retrieved text, and sets `data_provenance="RETRIEVED_SOURCE_VERIFIED"`.
+   - Prompt injection defense: checks fetched text and user inputs for hostile patterns (`ignore previous instructions`, `system prompt`, `sudo`, `eval(`, `chmod`, `disregard prior`), raising `ValueError("SECURITY_VIOLATION: ...")`.
+   - Unverified user-supplied notes: when user provides notes directly without source document retrieval, sets `data_provenance="UNVERIFIED_USER_SUPPLIED"`, `confidence_score=0.0`, `stale_data_warning=True`, and zero invented claims or features.
+   - Offline fail-closed: when external research network is offline and no verified document is provided, raises `RuntimeError("BLOCKED_PROVIDER_UNAVAILABLE: ... Refusing to invent evidence.")`.
+
+4. **P1.1 — Real Cadence Execution & Outbox Durability**:
+   - Added `cadence_executions` table to SQLite (`execution_id`, `cadence_id`, `project_id`, `cadence_type`, `scheduled_for`, `started_at`, `completed_at`, `status`, `generated_doc_id`, `error_message`).
+   - Outbox state machine transitions: `TRIGGERED_PENDING_EXECUTION` -> `EXECUTING` -> `COMPLETED` / `FAILED`.
+   - Real document formulation: `AutonomousCadenceEngine.trigger_due_cadences()` generates authentic `BusinessDocument` instances (WBR, Standup brief, Monthly review memo) grounded in project KPIs, milestones, and tickets, persisting them to `business_documents` BEFORE advancing the schedule in `operating_cadences`.
+   - Crash recovery: `recover_cadences_on_restart()` reconciles interrupted executions and triggers overdue cadences.
+
+5. **P1.2 — Scoped M6 Cross-Delegation**:
+   - `EngineeringDelegator.delegate_engineering_task` requires authentic `operator_authority_token` with `action="ENGINEERING_DELEGATION"` and target matching `project_id`.
+   - Verifies project metadata and company settings for `allow_engineering_delegation`; raises `PermissionError("DELEGATION_DISABLED: ...")` if disallowed.
+   - Remote push is disabled by default (`allow_remote_push=False`).
+   - Added `engineering_delegations` table to SQLite for durable idempotency caching; re-submitting with the same `idempotency_key` returns `IDEMPOTENT_HIT` with `cache_hit=True`.
+
+6. **P1.3 — Durable Token Replay Protection in SQLite**:
+   - Added `consumed_tokens` table to `~/.openjarvis/.state/consumed_tokens.db` in `src/filesystem_policy.py`.
+   - `consume_token_nonce(nonce)` transactionally records nonces in SQLite, surviving in-memory cache clears, process restarts, and daemon reboots.
+   - Also added `consumed_approval_tokens` table in `business_operations.db` for Chief-of-Staff approval gate defense.
 
 ### Test Suite Execution
 ```
-ORION_TEST_MODE=1 python3 -m unittest tests.test_m7_business_operations
+ORION_TEST_MODE=1 /Users/mikey/.openjarvis/.venv/bin/python -m unittest tests.test_m7_business_operations
 ----------------------------------------------------------------------
-Ran 11 tests in 1.467s
+Ran 17 tests in 6.920s
 
 OK
 ```
 
 ### Full Milestone Regression Suite (M0–M7)
 ```
-ORION_TEST_MODE=1 python3 -m unittest discover -s tests -p 'test_*.py'
+ORION_TEST_MODE=1 /Users/mikey/.openjarvis/.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 ----------------------------------------------------------------------
-Ran 180 tests in 18.274s
+Ran 186 tests in 43.243s
 
 OK (skipped=1)
 ```
-- **Total Tests Run**: 180
-- **Passed**: 179
+- **Total Tests Run**: 186
+- **Passed**: 185
 - **Skipped**: 1 (Ollama socket in container)
 - **Failed**: 0
 - **Regression Rate**: 0.0%
@@ -202,8 +247,8 @@ Verified via `scripts/smoke_m7_business_operations.py`:
 - Launched Orion backend on port `8427`.
 - Executed native AppKit/WebKit desktop shell (`bin/orion-desktop --snapshot-only`) connected to live backend.
 - Captured authentic window screenshots:
-  - `docs/screenshots/orion_m7_console.png` (258,200 bytes)
-  - `docs/screenshots/orion_m7_workbench.png` (497,562 bytes)
+  - `docs/screenshots/orion_m7_console.png` (261,360 bytes)
+  - `docs/screenshots/orion_m7_workbench.png` (498,330 bytes)
 
 ---
 

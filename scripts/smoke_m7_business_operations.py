@@ -110,9 +110,11 @@ usr_05,2026-11-01,2026-11-01,1,0
         body="We are deploying Zenith to 200 engineers and require SAML SSO configuration."
     )
 
-    # 5. Competitor Insight (with public source fallback)
+    # 5. Competitor Insight (with verified local source document)
+    local_doc = Path("/tmp/focus_benchmark_doc.txt")
+    local_doc.write_text("FocusFlow Pro Benchmark 2026: group_rooms up to 50 users, calendar_sync Google/Outlook, strong WebRTC latency.", encoding="utf-8")
     source_data = {
-        "source_urls": ["https://public.zenith-benchmarks.org/2026-focus.html"],
+        "source_urls": [f"file://{local_doc}"],
         "strengths": ["Strong WebRTC latency", "Zero distraction mode"],
         "weaknesses": ["Mobile app lacking feature parity"],
         "features": {"group_rooms": "Up to 50 users", "calendar_sync": "Google/Outlook"},
