@@ -1,11 +1,11 @@
 # ORION — Progress Tracker & Milestone Status
 **Repository:** https://github.com/MIKEY-CODE-HUB/orion  
-**Branch:** `feat/orion-m7-business-operations`  
+**Branch:** `feat/orion-m8-capability-expansion`  
 **Last Updated:** 2026-11-14  
 
 ---
 
-## Current Status: M0 COMPLETE → M1 COMPLETE → M2 COMPLETE → M3 COMPLETE → M4 COMPLETE → M5 COMPLETE → M6 COMPLETE → M7 IMPLEMENTED & VERIFIED (PR DRAFT)
+## Current Status: M0 COMPLETE → M1 COMPLETE → M2 COMPLETE → M3 COMPLETE → M4 COMPLETE → M5 COMPLETE → M6 COMPLETE → M7 COMPLETE → M8 IMPLEMENTED & VERIFIED (PR DRAFT)
 
 ```mermaid
 gantt
@@ -21,7 +21,8 @@ gantt
     M5 Voice, macOS Actions & Calling       :done,    m5, 2026-11-14, 1d
     M6 Autonomous Engineering Organisation  :done,    m6, 2026-11-14, 1d
     M7 Autonomous Business Operations       :done,    m7, 2026-11-14, 1d
-    M8 Production Operations & Scaling      :planned, m8, 2026-11-15, 1d
+    M8 Controlled Capability Expansion      :done,    m8, 2026-11-14, 1d
+    M9 Production Operations & Scaling      :planned, m9, 2026-11-15, 1d
 ```
 
 ---
@@ -228,13 +229,26 @@ gantt
   - **P0.10 Observability & Emergency Stop Interlock**: Real-time status reporting, central audit log in `business_audit.jsonl`, measured vs estimated cost accounting, and emergency stop circuit breaker immediately halting all operations with `EMERGENCY_STOP_ACTIVE`.
   - **P0.11 Native UI Integration & Verified App Snapshots**: Live cards in Operator Console and Strategic Workbench adhering strictly to dark navy / cool cyan / ice blue / gold spec (zero orange). Authenticated AppKit/WebKit desktop shell screenshots captured to `docs/screenshots/orion_m7_console.png` and `orion_m7_workbench.png`.
 
+- [x] **Milestone M8: Controlled Capability Expansion & Verifiable Self-Improvement (GitHub Issue #27)**:
+  - **P0.1 Persistent Capability Inventory & Provenance (`src/capability_expansion.py`)**: Transactional SQLite store (`capability_expansion.db`) tracking capability lifecycle, status, provenance, dependencies, receipts, and verifiable readiness score (0.0 to 1.0) derived from objective criteria (docs 25%, tests 35%, security 25%, approval 15%).
+  - **P0.2 Capability Gap Analysis & Scope Ceiling Enforcer**: Analyzes natural-language requests in English and Hinglish; maps intent to existing capabilities or identifies novel needs; enforces default-deny security scope ceiling (immediately rejects requests for root, shadow, or keychain access with `PERMISSION_DENIED_EXCESSIVE_SCOPE` and `CRITICAL` risk level).
+  - **P0.3 Safe Documentation Research & Prompt Injection Defense**: Retrieves official technical documentation via HTTPS with M7 Pinned-IP connection preventing DNS rebinding; scans documentation for prompt injections (`ignore previous instructions`, `system override`, `eval(`, `exfiltrate`); immediately quarantines adversarial documents with `SECURITY_VIOLATION`.
+  - **P0.4 Typed Skill & Integration Generator**: Synthesizes typed adapter skeletons and `CapabilityManifest` with SHA-256 integrity hash; executes in ephemeral worktrees via M6 `CodingWorker`; strictly prohibits dynamic `eval`, `exec`, or unsigned shell execution.
+  - **P0.5 Independent Evaluation Harness**: Independently authored contract tests, AST security audits, scope containment checks, and regression benchmark verification; emits verifiable test receipts.
+  - **P0.6 Permission & Approval Workflow Gate**: Least-privilege scope manifests; strictly rejects autonomous agent self-authorization (`SELF_AUTHORIZATION_REJECTED`); validates human/operator authority tokens; supports instant emergency capability revocation (`REVOKED`).
+  - **P0.7 Controlled 5-Stage Rollout Pipeline & Instant Rollback**: Coordinates `DISPOSABLE_TEST -> EVALUATED -> VERIFIED_STAGING -> APPROVED -> INTEGRATED`; executes instant rollback of temporary worktrees and database state upon failure or operator command, leaving zero orphaned files.
+  - **P0.8 Meta-Evaluation & Verifiable Self-Improvement Engine**: Compares baseline vs. candidate components on reproducible fixtures; measures latency, throughput, and error rates; verifies 0 regressions; explicitly disclaims recursive general intelligence.
+  - **P0.9 Native macOS UI Integration & Verified App Snapshots**: Operator Console and Strategic Workbench display capability catalog, readiness scores, and self-improvement deltas. Captured authentic AppKit/WebKit window snapshots to `docs/screenshots/orion_m8_console.png` and `orion_m8_workbench.png`.
+  - **P0.10 Multilingual Interoperability**: Preserves Hinglish support and non-destructive PR #18 integration hooks; documents low-risk merge plan.
+
 ---
 
 ## Test Evidence Summary
 
 | Milestone Suite | Test Suite File | Tests Run | Passed | Skipped | Failed | Status |
 |---|---|---|---|---|---|---|
-| **Milestone M7 (Autonomous Business Ops & Issues #24, #25, #26)** | `tests/test_m7_business_operations.py` | 23 | 23 | 0 | 0 | **PASS** |
+| **Milestone M8 (Controlled Capability Expansion)** | `tests/test_m8_capability_expansion.py` | 20 | 20 | 0 | 0 | **PASS** |
+| Milestone M7 (Autonomous Business Ops) | `tests/test_m7_business_operations.py` | 23 | 23 | 0 | 0 | **PASS** |
 | Milestone M6 (Autonomous Engineering Org) | `tests/test_m6_engineering_organization.py` | 23 | 23 | 0 | 0 | **PASS** |
 | Milestone M5 (Personal Assistant & Telephony) | `tests/test_m5_personal_assistant.py` | 18 | 18 | 0 | 0 | **PASS** |
 | Milestone M4 (Issues #5, #7, #8) | `tests/test_m4_console_workbench.py` | 17 | 17 | 0 | 0 | **PASS** |
@@ -245,13 +259,13 @@ gantt
 | Self Awareness Probes | `tests/test_self_awareness.py` | 14 | 14 | 0 | 0 | **PASS** |
 | System Lifecycle & Continuity | `tests/test_phase*.py` | 50 | 49 | 1 | 0 | **PASS** |
 | Orion E2E Acceptance | `tests/test_orion_e2e.py` | 8 | 8 | 0 | 0 | **PASS** |
-| **Full Regression Suite** | Discover 19 test suites | **192** | **191** | **1** | **0** | **PASS** |
+| **Full Regression Suite** | Discover 20 test suites | **212** | **211** | **1** | **0** | **PASS** |
 
-Complete documentation recorded in `docs/ORION_M7_BUSINESS_OPERATIONS.md`, `docs/ORION_BUSINESS_GUIDE.md`, and `docs/ORION_M6_ENGINEERING_ORG.md`.
+Complete documentation recorded in `docs/ORION_M8_CAPABILITY_EXPANSION.md`, `docs/ORION_M7_BUSINESS_OPERATIONS.md`, `docs/ORION_BUSINESS_GUIDE.md`, and `docs/ORION_M6_ENGINEERING_ORG.md`.
 
 ---
 
-## Next Priorities (Milestone M8 — Production Operations & Controlled Scaling)
-1. **Architecture Review:** Submit M7 Draft PR for human and GPT-6 review.
-2. **Multilingual PR #18 Integration Planning:** Controlled, non-overwriting integration of multilingual capabilities with business operations.
-3. **Do Not Merge / Advance to M8:** Hold merge into `main` and hold M8 execution until authorized by reviewer.
+## Next Priorities (Milestone M8 Governance & Review)
+1. **Architecture Review:** Submit M8 Draft PR for human and GPT-6 review.
+2. **Multilingual PR #18 Integration Planning:** Controlled, non-overwriting integration of multilingual capabilities following formal sign-offs.
+3. **Do Not Merge / Advance to Production:** Hold merge into `main` and hold M9 production rollout until authorized by reviewer.

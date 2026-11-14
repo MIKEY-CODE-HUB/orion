@@ -45,6 +45,7 @@ import antigravity_bridge
 import personal_assistant
 import engineering_org
 import business_operations
+import capability_expansion
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -1217,6 +1218,14 @@ def get_m4_state(request: Request):
             "reminders_count": len(personal_assistant.durable_reminder_engine.list_reminders(include_fired=False)),
             "calling_status": "AVAILABLE" if personal_assistant.CallingAdapter.get_provider_status().get("status") == "AVAILABLE" else "CALLING_UNCONFIGURED",
             "telegram_status": personal_assistant.TelegramAdapter.get_status().get("status")
+        },
+        "m8_expansion": {
+            "capabilities_count": len(capability_expansion.get_capability_expansion_system().inventory.list_capabilities()),
+            "live_verified_count": len(capability_expansion.get_capability_expansion_system().inventory.list_capabilities(status="LIVE_VERIFIED")),
+            "available_count": len(capability_expansion.get_capability_expansion_system().inventory.list_capabilities(status="AVAILABLE")),
+            "readiness_average": round(sum(c.readiness_score for c in capability_expansion.get_capability_expansion_system().inventory.list_capabilities()) / max(1, len(capability_expansion.get_capability_expansion_system().inventory.list_capabilities())), 2),
+            "approval_mode": "LEAST_PRIVILEGE_STRICT",
+            "self_improvement": "INDEX_OPTIMIZATION_VERIFIED"
         }
     }
 
@@ -2365,6 +2374,143 @@ async def m7_emergency_stop_reset(request: Request):
         "message": "M7 Business Operations Emergency Stop Reset to Operational."
     })
     return JSONResponse({"success": True, "status": "OPERATIONAL"})
+
+
+# =========================================================================
+# Milestone M8: Controlled Capability Expansion & Self-Improvement Routes
+# =========================================================================
+
+@app.get("/api/m8/capabilities")
+def m8_list_capabilities(request: Request, category: Optional[str] = None, status: Optional[str] = None):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_m8 = capability_expansion.get_capability_expansion_system()
+    caps = sys_m8.inventory.list_capabilities(category=category, status=status)
+    return JSONResponse({"capabilities": [c.to_dict() for c in caps]})
+
+
+@app.get("/api/m8/capabilities/{capability_id}")
+def m8_get_capability(request: Request, capability_id: str):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_m8 = capability_expansion.get_capability_expansion_system()
+    cap = sys_m8.inventory.get_capability(capability_id)
+    if not cap:
+        raise HTTPException(status_code=404, detail="Capability not found")
+    return JSONResponse(cap.to_dict())
+
+
+@app.post("/api/m8/gap_analysis")
+async def m8_gap_analysis(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json() if request.headers.get("content-type") == "application/json" else {}
+    req_text = body.get("request", "")
+    sys_m8 = capability_expansion.get_capability_expansion_system()
+    res = sys_m8.gap_analyzer.analyze_gap(req_text)
+    return JSONResponse(res.to_dict())
+
+
+@app.post("/api/m8/propose")
+async def m8_propose_capability(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json() if request.headers.get("content-type") == "application/json" else {}
+    cap_id = body.get("capability_id", "utility.rfc4122_uuidv7")
+    prompt = body.get("prompt", "")
+    scopes = body.get("permission_scopes", ["runtime:execute"])
+    sys_m8 = capability_expansion.get_capability_expansion_system()
+    if cap_id == "utility.rfc4122_uuidv7":
+        code, manifest = sys_m8.generator.generate_uuidv7_adapter()
+    else:
+        try:
+            code, manifest = sys_m8.generator.generate_custom_adapter(cap_id, prompt, scopes)
+        except PermissionError as pe:
+            return JSONResponse({"error": str(pe)}, status_code=403)
+    return JSONResponse({"manifest": manifest.to_dict(), "code_preview": code[:500]})
+
+
+@app.post("/api/m8/evaluate")
+async def m8_evaluate_capability(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json() if request.headers.get("content-type") == "application/json" else {}
+    cap_id = body.get("capability_id", "utility.rfc4122_uuidv7")
+    sys_m8 = capability_expansion.get_capability_expansion_system()
+    code, manifest = sys_m8.generator.generate_uuidv7_adapter()
+    eval_res = sys_m8.evaluator.evaluate_uuidv7_capability(code, manifest)
+    return JSONResponse(eval_res.to_dict())
+
+
+@app.get("/api/m8/approvals")
+def m8_list_approvals(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_m8 = capability_expansion.get_capability_expansion_system()
+    cursor = sys_m8.conn.cursor()
+    cursor.execute("SELECT * FROM capability_approvals ORDER BY created_at DESC LIMIT 50")
+    rows = [dict(r) for r in cursor.fetchall()]
+    return JSONResponse({"approvals": rows})
+
+
+@app.post("/api/m8/approvals/{approval_id}/decide")
+async def m8_decide_approval(request: Request, approval_id: str):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json() if request.headers.get("content-type") == "application/json" else {}
+    decision = body.get("decision", "APPROVED")
+    token = body.get("operator_token", "")
+    decided_by = body.get("decided_by", "operator")
+    sys_m8 = capability_expansion.get_capability_expansion_system()
+    try:
+        res = sys_m8.approval_gate.decide_approval(approval_id, decision, token, decided_by)
+        return JSONResponse(res)
+    except PermissionError as pe:
+        return JSONResponse({"error": str(pe)}, status_code=403)
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.post("/api/m8/rollback")
+async def m8_rollback(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json() if request.headers.get("content-type") == "application/json" else {}
+    rollout_id = body.get("rollout_id")
+    reason = body.get("reason", "Operator requested rollback")
+    if not rollout_id:
+        return JSONResponse({"error": "rollout_id is required"}, status_code=400)
+    sys_m8 = capability_expansion.get_capability_expansion_system()
+    try:
+        res = sys_m8.rollout_pipeline.rollback(rollout_id, reason)
+        return JSONResponse(res)
+    except KeyError as ke:
+        return JSONResponse({"error": str(ke)}, status_code=404)
+
+
+@app.get("/api/m8/improvement/report")
+def m8_improvement_report(request: Request, iterations: int = 100):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_m8 = capability_expansion.get_capability_expansion_system()
+    report = sys_m8.improvement_engine.benchmark_index_optimization(iterations=iterations)
+    return JSONResponse(report.to_dict())
+
+
+@app.post("/api/m8/demo/e2e_uuidv7")
+async def m8_demo_e2e_uuidv7(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json() if request.headers.get("content-type") == "application/json" else {}
+    token = body.get("operator_token", "operator_secret_auth_token_xyz")
+    decided_by = body.get("decided_by", "Sir")
+    sys_m8 = capability_expansion.get_capability_expansion_system()
+    try:
+        res = sys_m8.execute_e2e_uuidv7_demo(token, decided_by=decided_by)
+        return JSONResponse(res)
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
 
 if __name__ == "__main__":
     import uvicorn

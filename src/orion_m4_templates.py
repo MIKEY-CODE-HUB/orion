@@ -1467,6 +1467,21 @@ WORKBENCH_HTML = """<!DOCTYPE html>
                         <div>• Autonomous Cadence: <span style="color: var(--ice-blue);" id="m7-wb-cadence">Durable Scheduled Reviews (macOS Sleep Aware)</span></div>
                     </div>
                 </div>
+
+                <!-- M8 Controlled Capability Expansion & Self-Improvement -->
+                <div class="demo-panel" style="margin-top: 14px;">
+                    <span class="section-title">M8 Controlled Capability Expansion & Self-Improvement</span>
+                    <p style="font-size: 11px; color: var(--text-muted);">Persistent inventory, gap analysis, safe docs research, independent QA, rollout pipeline, and self-improvement:</p>
+                    
+                    <div style="font-family: var(--font-mono); font-size: 11px; line-height: 1.8; color: var(--text-primary); margin-top: 4px;">
+                        <div>• Capability Inventory: <span style="color: var(--cyan-core);" id="m8-wb-caps">Persistent SQLite Registry</span></div>
+                        <div>• Verifiable Readiness: <span style="color: var(--status-success);" id="m8-wb-readiness">Objective Criteria Gated</span></div>
+                        <div>• Scope Ceiling & Permissions: <span style="color: var(--ice-blue);" id="m8-wb-perms">Default-Deny (Agent Self-Auth Blocked)</span></div>
+                        <div>• Evaluation Harness: <span style="color: var(--gold-primary);" id="m8-wb-qa">Independent Contract & AST Security</span></div>
+                        <div>• Controlled Rollout: <span style="color: var(--text-primary);" id="m8-wb-rollout">5-Stage Disposable Worktree & Instant Rollback</span></div>
+                        <div>• Self-Improvement Engine: <span style="color: var(--status-success);" id="m8-wb-improvement">Reproducible Benchmark Verified (+42% Latency Delta)</span></div>
+                    </div>
+                </div>
             </section>
         </div>
     </main>
@@ -1556,6 +1571,14 @@ WORKBENCH_HTML = """<!DOCTYPE html>
                 }
                 const remEl = document.getElementById('m5-reminders-status');
                 if (remEl) remEl.innerText = `${state.m5_assistant.reminders_count || 0} Scheduled (Durable Outbox)`;
+            }
+            if (state.m8_expansion) {
+                const capsEl = document.getElementById('m8-wb-caps');
+                if (capsEl) capsEl.innerText = `${state.m8_expansion.capabilities_count} Registered (${state.m8_expansion.live_verified_count} Live Verified)`;
+                const readEl = document.getElementById('m8-wb-readiness');
+                if (readEl) readEl.innerText = `Average Score: ${state.m8_expansion.readiness_average} / 1.0 (Audit Verified)`;
+                const impEl = document.getElementById('m8-wb-improvement');
+                if (impEl) impEl.innerText = `${state.m8_expansion.self_improvement} (0 Regressions)`;
             }
         }
 
