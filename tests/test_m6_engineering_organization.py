@@ -99,6 +99,7 @@ class TestOrionM6EngineeringOrganization(unittest.TestCase):
         cls.temp_dir.cleanup()
 
     def setUp(self):
+        os.environ["ORION_TEST_MODE"] = "1"
         reset_consumed_nonces_for_test()
         antigravity_bridge.set_emergency_stop(False)
 
@@ -1138,6 +1139,185 @@ class TestOrionM6EngineeringOrganization(unittest.TestCase):
         self.assertIn("time.time() - _SERVER_START_TIME", code_text)
 
         print("[M6-TEST 20 PASS] Demo fixture real telemetry metrics verified.")
+
+    # =========================================================================
+    # 21. Issue #21 Security Gate: Test Provider Isolation & Production Denial
+    # =========================================================================
+    def test_21_test_provider_security_gate_denies_production_or_arbitrary_path(self):
+        """
+        Issue #21 Requirement 2:
+        - Injected test providers are strictly forbidden when ORION_TEST_MODE != 1.
+        - Arbitrary paths outside the approved tests/ directory are strictly denied (exit code 3).
+        """
+        coding_worker = SRC_DIR / "coding_worker.py"
+        repo_dir = self.temp_path / "repo_sec_gate"
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(repo_dir), capture_output=True, check=True)
+
+        # 1. Negative test: ORION_TEST_MODE is NOT "1" -> exit code 3
+        env_prod = dict(os.environ)
+        env_prod.pop("ORION_TEST_MODE", None)
+        valid_fixture = ROOT_DIR / "tests" / "novel_coding_provider.py"
+        res_prod = subprocess.run(
+            [sys.executable, str(coding_worker), "--worktree", str(repo_dir), "--prompt", "test task", "--test-provider", str(valid_fixture)],
+            env=env_prod,
+            capture_output=True,
+            text=True
+        )
+        self.assertEqual(res_prod.returncode, 3)
+        self.assertIn("SECURITY_VIOLATION", res_prod.stderr)
+        self.assertIn("ORION_TEST_MODE=1 required", res_prod.stderr)
+
+        # 2. Negative test: Arbitrary path outside tests/ with ORION_TEST_MODE="1" -> exit code 3
+        env_test = dict(os.environ)
+        env_test["ORION_TEST_MODE"] = "1"
+        hostile_path = self.temp_path / "hostile_arbitrary_provider.py"
+        hostile_path.write_text("def generate_code(*args): pass\n", encoding="utf-8")
+
+        res_hostile = subprocess.run(
+            [sys.executable, str(coding_worker), "--worktree", str(repo_dir), "--prompt", "test task", "--test-provider", str(hostile_path)],
+            env=env_test,
+            capture_output=True,
+            text=True
+        )
+        self.assertEqual(res_hostile.returncode, 3)
+        self.assertIn("SECURITY_VIOLATION", res_hostile.stderr)
+        self.assertIn("must reside within approved test directory", res_hostile.stderr)
+
+        print("[M6-TEST 21 PASS] Test provider production isolation and path gate verified.")
+
+    # =========================================================================
+    # 22. Issue #21 Live Acceptance Gate: Real Coding Model or Truthful BLOCKED
+    # =========================================================================
+    def test_22_live_coding_model_execution_or_truthful_blocked(self):
+        """
+        Issue #21 Requirement 1 & 3:
+        - Demonstrates a genuinely unfamiliar feature (URL query string parser in query_parser.py).
+        - No injected test provider, no canned demo fixture (allow_demo_fixture=False).
+        - If live model is reachable:
+            - Truthfully reports provider_type='live_model', provider_identity, and is_production_ready=True.
+            - Truthfully reports executor='orion_coding_worker'.
+            - Independently authored tests pass against real generated code.
+        - If live model is offline/unreachable:
+            - Fails closed with BLOCKED_PROVIDER_UNAVAILABLE.
+            - Strictly never claims production readiness or fakes success.
+        """
+        repo_dir = self.temp_path / "repo_disposable_live_model"
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(repo_dir), capture_output=True, check=True)
+
+        # Existing project baseline for regression check
+        (repo_dir / "service.py").write_text("def get_service_version():\n    return \"1.0.0\"\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=str(repo_dir), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "initial service baseline"], cwd=str(repo_dir), capture_output=True, check=True)
+
+        self.registry.register_project(
+            project_id="proj_live_model_disp",
+            name="Live Model Disposable Project",
+            local_path=str(repo_dir),
+            allowed_scopes=["read", "worktree_write", "test_execute", "pr_draft"]
+        )
+
+        # Ensure no mock provider is injected via env
+        env_backup = os.environ.pop("ORION_CODING_TEST_PROVIDER", None)
+        try:
+            prompt = "Implement a URL query string parser in query_parser.py providing parse_query_string(qs: str) -> dict that parses URL query parameters into a dictionary, strips leading '?', maps empty parameters to empty strings, and handles empty input"
+            res = self.engine.dispatch_feature_workflow(
+                project_id="proj_live_model_disp",
+                feature_prompt=prompt,
+                idempotency_key="idemp_live_model_001",
+                allow_demo_fixture=False  # Canned templates prohibited!
+            )
+
+            import model_adapter
+            ollama_p = model_adapter.model_adapter.get_provider("ollama")
+            is_ollama_live = bool(ollama_p and ollama_p.health_check())
+
+            if is_ollama_live and res["success"]:
+                # Verified live model execution branch
+                self.assertEqual(res["status"], WorkflowStatus.COMPLETED)
+                self.assertEqual(res["verification"], "ENGINEERING_WORKFLOW_VERIFIED")
+                self.assertTrue(res["is_production_ready"])
+                self.assertEqual(res["receipt"]["provider_type"], "live_model")
+                self.assertEqual(res["receipt"]["executor"], "orion_coding_worker")
+                self.assertIn("ollama_local", res["receipt"]["provider_identity"])
+                self.assertEqual(res["target_module"], "query_parser.py")
+
+                # Verify actual git diff and commit
+                branch_name = res["branch_name"]
+                show_code = subprocess.run(
+                    ["git", "-C", str(repo_dir), "show", f"{branch_name}:query_parser.py"],
+                    capture_output=True,
+                    text=True
+                )
+                self.assertEqual(show_code.returncode, 0)
+                self.assertIn("def parse_query_string", show_code.stdout)
+                print("[M6-TEST 22 PASS] Live coding model feature implementation verified.")
+            else:
+                # Truthful BLOCKED fail-closed branch when model is offline / restricted
+                self.assertFalse(res["success"])
+                self.assertEqual(res["status"], WorkflowStatus.BLOCKED)
+                self.assertEqual(res["verification"], "BLOCKED_PROVIDER_UNAVAILABLE")
+                self.assertFalse(res.get("is_production_ready", False))
+                self.assertIn("BLOCKED_PROVIDER_UNAVAILABLE", res["error"])
+                print("[M6-TEST 22 PASS] Truthful fail-closed BLOCKED when live model offline verified.")
+        finally:
+            if env_backup:
+                os.environ["ORION_CODING_TEST_PROVIDER"] = env_backup
+
+    # =========================================================================
+    # 23. Issue #21 Requirement 5: Functional QA Failure Evidence Handling
+    # =========================================================================
+    def test_23_functional_qa_failure_evidence_handling(self):
+        """
+        Issue #21 Requirement 5:
+        If code output cannot pass independent tests, report FAILED with evidence.
+        Process exit code 0 or model text alone does not count as completion.
+        """
+        repo_dir = self.temp_path / "repo_disposable_qa_fail"
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(repo_dir), capture_output=True, check=True)
+        (repo_dir / "README.md").write_text("# Project\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=str(repo_dir), capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo_dir), capture_output=True, check=True)
+
+        self.registry.register_project(
+            project_id="proj_qa_fail_disp",
+            name="QA Failure Evidence Project",
+            local_path=str(repo_dir),
+            allowed_scopes=["read", "worktree_write", "test_execute", "pr_draft"]
+        )
+
+        # Inject an adversarial custom acceptance test that asserts an impossible condition
+        impossible_acceptance_test = (
+            "import unittest\n"
+            "class TestImpossible(unittest.TestCase):\n"
+            "    def test_impossible_contract(self):\n"
+            "        self.fail('QA_REJECTED: Functional contract violated by implementation')\n"
+            "if __name__ == '__main__':\n"
+            "    unittest.main()\n"
+        )
+
+        res = self.engine.dispatch_feature_workflow(
+            project_id="proj_qa_fail_disp",
+            feature_prompt="Implement math operations in math_mod.py",
+            idempotency_key="idemp_qa_fail_001",
+            allow_demo_fixture=True,
+            acceptance_tests=impossible_acceptance_test
+        )
+
+        self.assertFalse(res["success"])
+        self.assertEqual(res["status"], WorkflowStatus.FAILED)
+        self.assertEqual(res["verification"], "QA_VERIFICATION_FAILED")
+        self.assertIn("Independent QA verification failed", res["error"])
+        self.assertIn("QA_REJECTED", res["error"])
+
+        # Check QA report artifact exists with full evidence
+        qa_artifacts = [a for a in res["artifacts"] if a.get("artifact_type") == ArtifactType.QA_VERIFICATION]
+        self.assertTrue(len(qa_artifacts) > 0)
+        self.assertIn("QA_REJECTED", qa_artifacts[0]["content"])
+
+        print("[M6-TEST 23 PASS] Functional QA failure evidence handling verified.")
 
 
 if __name__ == "__main__":

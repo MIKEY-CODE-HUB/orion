@@ -1040,6 +1040,40 @@ class EngineeringWorkflowEngine:
                 f'console.log("OK: All SearchFilter acceptance tests PASSED");\n'
             )
 
+        # Novel Live Task: URL Query String Parser (Issue #21 live model gate)
+        elif any(w in p_lower for w in ["query_string", "query_parser", "parse_query", "url query"]):
+            test_filename = "test_acceptance_query_parser.py"
+            test_code = (
+                f'import unittest\n'
+                f'import query_parser\n'
+                f'import service\n\n'
+                f'class TestAcceptanceQueryParser(unittest.TestCase):\n'
+                f'    def test_existing_service_regression(self):\n'
+                f'        """Regression: Existing service baseline continues to function."""\n'
+                f'        self.assertEqual(service.get_service_version(), "1.0.0")\n\n'
+                f'    def test_standard_query_string(self):\n'
+                f'        """Acceptance: Standard key-value query parsing."""\n'
+                f'        res = query_parser.parse_query_string("foo=bar&baz=qux")\n'
+                f'        self.assertEqual(res, {{"foo": "bar", "baz": "qux"}})\n\n'
+                f'    def test_leading_question_mark_stripped(self):\n'
+                f'        """Acceptance: Strips leading question mark."""\n'
+                f'        res = query_parser.parse_query_string("?key1=val1&key2=val2")\n'
+                f'        self.assertEqual(res, {{"key1": "val1", "key2": "val2"}})\n\n'
+                f'    def test_empty_query_string(self):\n'
+                f'        """Acceptance: Empty string returns empty dictionary."""\n'
+                f'        self.assertEqual(query_parser.parse_query_string(""), {{}})\n\n'
+                f'    def test_empty_parameter_value(self):\n'
+                f'        """Acceptance: Parameter with empty value maps to empty string."""\n'
+                f'        res = query_parser.parse_query_string("flag=&name=test")\n'
+                f'        self.assertEqual(res, {{"flag": "", "name": "test"}})\n\n'
+                f'    def test_single_parameter(self):\n'
+                f'        """Acceptance: Single parameter query string."""\n'
+                f'        res = query_parser.parse_query_string("item=123")\n'
+                f'        self.assertEqual(res, {{"item": "123"}})\n\n'
+                f'if __name__ == "__main__":\n'
+                f'    unittest.main()\n'
+            )
+
         # Demo Fixture 1: HTTP / FastAPI / Metrics Endpoint Task
         elif any(w in p_lower for w in ["metrics", "endpoint", "fastapi", "uptime", "http_server"]):
             test_filename = "test_acceptance_api_server.py"
@@ -1945,6 +1979,9 @@ class EngineeringWorkflowEngine:
                 "is_production_ready": prod_ready,
                 "provider_type": coding_receipt.get("provider_type", "worker"),
                 "provider_identity": coding_receipt.get("provider_identity", "unknown"),
+                "executor": coding_receipt.get("executor", "orion_coding_worker"),
+                "coding_receipt": coding_receipt,
+                "worker_receipt": coding_receipt,
                 "cli_receipt": coding_receipt
             }
 

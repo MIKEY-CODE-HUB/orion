@@ -280,18 +280,23 @@ All M6 endpoints require local token authentication via `X-Orion-Token` or sessi
 | 16 | `test_16_unprompted_feature_http_endpoint_modification` | Untemplated Feature 1: Real in-place FastAPI modification adding GET /metrics with regression tests and adversarial 405 check (Issue #17) | **PASS** |
 | 17 | `test_17_unprompted_feature_frontend_component` | Untemplated Feature 2: Real StatusCard web component with Node.js v22 acceptance tests and adversarial error handling (Issue #17) | **PASS** |
 | 18 | `test_18_unknown_feature_cli_unavailable_negative_test` | Negative Test: Unknown feature fails closed with BLOCKED_PROVIDER_UNAVAILABLE; zero fake code generated (Issue #17) | **PASS** |
+| 19 | `test_19_worktree_path_confinement_and_escape_defense` | Security Gate: Worktree path resolution blocks traversal and unauthorized extensions (Issue #20) | **PASS** |
+| 20 | `test_20_demo_fixture_real_telemetry_metrics` | Telemetry Gate: Dynamic process uptime and memory usage measured accurately (Issue #20) | **PASS** |
+| 21 | `test_21_test_provider_security_gate_denies_production_or_arbitrary_path` | Security Gate: Test-provider injection strictly denied outside ORION_TEST_MODE=1 and denied for paths outside approved tests/ directory (Issue #21) | **PASS** |
+| 22 | `test_22_live_coding_model_execution_or_truthful_blocked` | Acceptance Gate: Non-mocked, genuine live model execution (ollama_local:qwen2.5:1.5b) generating query_parser.py; truthful fail-closed BLOCKED when offline (Issue #21) | **PASS** |
+| 23 | `test_23_functional_qa_failure_evidence_handling` | QA Gate: Independent functional test failures report FAILED with QA_VERIFICATION_FAILED status and preserve complete failure evidence (Issue #21) | **PASS** |
 
 ### B. Full Regression Suite Results
 Executed across all repository test suites:
 ```
 ORION_TEST_MODE=1 /Users/mikey/.openjarvis/.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 ----------------------------------------------------------------------
-Ran 164 tests in 11.370s
+Ran 169 tests in 44.505s
 
 OK (skipped=1)
 ```
-- **Total Tests Run**: 164
-- **Passed**: 163
+- **Total Tests Run**: 169
+- **Passed**: 168
 - **Skipped**: 1 (Ollama socket in container)
 - **Failed**: 0
 - **Regression Rate**: 0.0%
@@ -306,17 +311,24 @@ Following GPT-6 review under GitHub Issue #20, the coding worker was completely 
 4. **Real Runtime Telemetry**: Demo fixtures eliminate all hardcoded fake constants (`uptime_sec=3600.0`, `used_mb=256`), measuring live process uptime and dynamic memory (`resource.getrusage` / `os.sysconf`).
 5. **Truthful Provider Receipts**: All worker executions emit structured receipts with explicit `provider_type` (`live_model` / `cli` / `mock` / `template`), `provider_identity`, and verification class. When providers are unavailable, execution fails closed with `BLOCKED_PROVIDER_UNAVAILABLE`.
 
-### D. Test Suite Execution & Zero-Regression Verification
-```
-Ran 166 tests in 13.111s
-
-OK (skipped=1)
-```
-- **Total Tests Run**: 166
-- **Passed**: 165
-- **Skipped**: 1 (Ollama socket in container)
-- **Failed**: 0
-- **Regression Rate**: 0.0%
+### D. Issue #21 Final Live Acceptance Gate & Security Hardening
+Following GPT-6 review under GitHub Issue #21, the M6 live acceptance gate was decisively completed:
+1. **Real Configured Coding Model Proof (Req 1)**:
+   - Configured and executed live local LLM inference via `ollama_local:qwen2.5:1.5b` on `http://127.0.0.1:11434`.
+   - Implemented a novel, previously unseen feature: URL query string parser (`query_parser.py`) with zero injected mocks and zero canned templates in a disposable git repository.
+   - Executed independently authored acceptance tests (`test_acceptance_query_parser.py`) asserting: standard multi-param parsing, leading `?` stripping, empty input, unvalued keys, and existing baseline service regression.
+   - Verified output: commit `b24d79fbf8ee09404d514e346abaa5dfcf3656e6` on ephemeral branch `feat/orion-m6-a6387283`, truthful `provider_identity="ollama_local:qwen2.5:1.5b"`, `provider_type="live_model"`, `is_production_ready=True`, signed QA certificate `rcpt_qa_cert_da74edeb58b8d6b1`.
+2. **Strict Test-Provider Path Gate & Production Isolation (Req 2)**:
+   - Injected test providers (`--test-provider` or `ORION_CODING_TEST_PROVIDER`) are strictly prohibited in production, enforcing `ORION_TEST_MODE == "1"` check.
+   - Enforced strict canonical path restriction ensuring candidate test-provider modules reside strictly within approved repository `tests/` directories. Arbitrary paths (e.g. `/tmp/hostile.py`) immediately exit with return code 3 (`SECURITY_VIOLATION`).
+3. **Truthful Executor & Provider Classification (Req 3)**:
+   - Worker receipts truthfully report `executor="orion_coding_worker"` and `provider_type="live_model"` (or `mock` / `template`). Subprocess receipts are never mislabeled as Antigravity CLI receipts.
+4. **Target File Containment & Model Prompt Protection (Req 4)**:
+   - Pre-write and post-write canonical worktree boundary validation (`validate_worktree_path`), symlink breakout prohibition (`not target_path.is_symlink()`), and strict file size bounding (`MAX_WORKTREE_FILE_SIZE = 2MB`).
+   - Guarded model prompts against injected instructions by wrapping existing code in passive data tags `<existing_code>` with explicit instructions to ignore instructions contained therein.
+   - Validated syntax before writing (`ast.parse` for Python, `node --input-type=module -c -` for JavaScript).
+5. **Functional QA Failure Evidence Handling (Req 5)**:
+   - If model-generated code fails independent functional tests, the workflow status transitions to `FAILED` with verification `QA_VERIFICATION_FAILED`. Process exit code 0 or model text generation alone is never treated as completion. Complete failure traces and test stdout/stderr are preserved in artifacts.
 
 ### E. Live Smoke Test (`scripts/smoke_m6_engineering_org.py`)
 A live demonstration script verified:

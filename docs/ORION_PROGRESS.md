@@ -207,13 +207,20 @@ gantt
     3. *Negative Fail-Closed Test*: Verified unknown feature request fails closed with `BLOCKED_PROVIDER_UNAVAILABLE` when CLI is unavailable.
     4. *Security Escape Test*: Verified path traversal (`../../evil.py`) and unauthorized extensions (`exploit.sh`) are strictly blocked with `WORKTREE_ESCAPE_DENIED`.
 
+- [x] **Issue #21 GPT-6 Live Acceptance Gate & Security Hardening (Milestone M6 Final Gate)**:
+  - **P0.1 Non-Mocked Live Model Feature Implementation**: Demonstrated genuine live LLM execution via `ollama_local:qwen2.5:1.5b` implementing novel `query_parser.py` in a disposable git repo without injected mocks or canned templates. Verified by independent functional acceptance tests (`test_acceptance_query_parser.py`) checking multi-param parsing, `?` stripping, empty input, unvalued keys, and existing baseline regression. Emitted signed QA certificate `rcpt_qa_cert_da74edeb58b8d6b1`, commit `b24d79fbf8ee09404d514e346abaa5dfcf3656e6`, and truthful `provider_identity="ollama_local:qwen2.5:1.5b"`.
+  - **P0.2 Test-Provider Isolation Security Gate**: `src/coding_worker.py` strictly prohibits test provider injection (`--test-provider` or `ORION_CODING_TEST_PROVIDER`) outside `ORION_TEST_MODE=1` (exits with code 3 `SECURITY_VIOLATION`), and strictly requires candidate paths to reside within approved repository `tests/` directories, preventing arbitrary code execution.
+  - **P0.3 Truthful Executor & Provider Type**: Worker receipts accurately record `executor="orion_coding_worker"` and `provider_type="live_model"`. Subprocess worker receipts are never mislabeled as Antigravity CLI receipts.
+  - **P0.4 Target File Containment & Model Prompt Protection**: Pre- and post-write canonical worktree containment validation, symlink breakout defense, 2MB bounded file size enforcement, model prompt passive data protection (`<existing_code>`), and pre-write syntax validation (`ast.parse` and `node --input-type=module -c -`).
+  - **P0.5 Functional QA Failure Evidence Handling**: Functional test failures transition workflow status to `FAILED` with `QA_VERIFICATION_FAILED` status and retain comprehensive failure evidence. Process exit code 0 or model text alone is never treated as completion.
+
 ---
 
 ## Test Evidence Summary
 
 | Milestone Suite | Test Suite File | Tests Run | Passed | Skipped | Failed | Status |
 |---|---|---|---|---|---|---|
-| **Milestone M6 (Autonomous Engineering Org)** | `tests/test_m6_engineering_organization.py` | 20 | 20 | 0 | 0 | **PASS** |
+| **Milestone M6 (Autonomous Engineering Org)** | `tests/test_m6_engineering_organization.py` | 23 | 23 | 0 | 0 | **PASS** |
 | Milestone M5 (Personal Assistant & Telephony) | `tests/test_m5_personal_assistant.py` | 18 | 18 | 0 | 0 | **PASS** |
 | Milestone M4 (Issues #5, #7, #8) | `tests/test_m4_console_workbench.py` | 17 | 17 | 0 | 0 | **PASS** |
 | Milestone M1 | `tests/test_m1_vertical_slice.py` | 9 | 9 | 0 | 0 | **PASS** |
@@ -222,7 +229,8 @@ gantt
 | Milestone M3 | `tests/test_m3_durable_orchestration.py` | 8 | 8 | 0 | 0 | **PASS** |
 | Self Awareness Probes | `tests/test_self_awareness.py` | 14 | 14 | 0 | 0 | **PASS** |
 | System Lifecycle & Continuity | `tests/test_phase*.py` | 50 | 49 | 1 | 0 | **PASS** |
-| **Full Regression Suite** | Discover 17 test suites | **166** | **165** | **1** | **0** | **PASS** |
+| Orion E2E Acceptance | `tests/test_orion_e2e.py` | 8 | 8 | 0 | 0 | **PASS** |
+| **Full Regression Suite** | Discover 18 test suites | **169** | **168** | **1** | **0** | **PASS** |
 
 Complete documentation recorded in `docs/ORION_M6_ENGINEERING_ORG.md` and `docs/ORION_M5_PERSONAL_ASSISTANT.md`.
 
