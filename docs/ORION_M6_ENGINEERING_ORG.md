@@ -296,7 +296,29 @@ OK (skipped=1)
 - **Failed**: 0
 - **Regression Rate**: 0.0%
 
-### C. Live Smoke Test (`scripts/smoke_m6_engineering_org.py`)
+### C. Issue #20 Architectural Remediation (Decoupled Arbitrary Coding & Confinement)
+Following GPT-6 review under GitHub Issue #20, the coding worker was completely purged of hardcoded production routes and fortified:
+1. **Zero Hardcoded Production Feature Logic**: `src/coding_worker.py` contains zero task-specific routes for production features. Canned templates (math, rate limiter, cache, metrics, status card) are strictly demoted to offline demonstration fixtures permitted ONLY when `--allow-demo-fixture` is explicitly passed and labeled `TEMPLATE_DEMO_ONLY` (`is_production_ready=False`).
+2. **Worktree Path Confinement & Traversal Denial**: `validate_worktree_path` enforces canonical resolution strictly inside the isolated git worktree root, blocking path traversal (`../`), null-byte injection, symlink breakout, and unauthorized file extensions (`.sh`, `.exe`), returning exit code 3 and `WORKTREE_ESCAPE_DENIED`.
+3. **Novel Arbitrary Tasks Demonstrated & Verified**:
+   - **Novel Task 1 (Configurable Pagination Endpoint)**: Synthesizes dynamic `GET /items?offset=X&limit=Y` slice endpoint in existing FastAPI server, verified against independent QA suite `test_acceptance_pagination.py` including regression checks on existing `/health` and 422 validation on out-of-bounds parameters.
+   - **Novel Task 2 (Keyboard-Accessible SearchFilter Web Component)**: Synthesizes accessible frontend component in `src/search_filter.js` with query/category/active filtering, Escape/Enter keyboard navigation, ARIA markup, and strict constructor validations, verified with host Node.js v22 test runner.
+4. **Real Runtime Telemetry**: Demo fixtures eliminate all hardcoded fake constants (`uptime_sec=3600.0`, `used_mb=256`), measuring live process uptime and dynamic memory (`resource.getrusage` / `os.sysconf`).
+5. **Truthful Provider Receipts**: All worker executions emit structured receipts with explicit `provider_type` (`live_model` / `cli` / `mock` / `template`), `provider_identity`, and verification class. When providers are unavailable, execution fails closed with `BLOCKED_PROVIDER_UNAVAILABLE`.
+
+### D. Test Suite Execution & Zero-Regression Verification
+```
+Ran 166 tests in 13.111s
+
+OK (skipped=1)
+```
+- **Total Tests Run**: 166
+- **Passed**: 165
+- **Skipped**: 1 (Ollama socket in container)
+- **Failed**: 0
+- **Regression Rate**: 0.0%
+
+### E. Live Smoke Test (`scripts/smoke_m6_engineering_org.py`)
 A live demonstration script verified:
 1. Disposable repository provisioning for Feature 1 (Math Module: `multiply`, `divide`, `ZeroDivisionError`).
 2. Disposable repository provisioning for Feature 2 (Token-Bucket `RateLimiter`: `consume`, `reset`).

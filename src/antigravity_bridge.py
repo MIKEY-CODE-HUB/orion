@@ -410,13 +410,17 @@ def execute_coding_task(
     worktree_path: str,
     task_description: str,
     target_filename: Optional[str] = None,
-    timeout_sec: int = 30
+    timeout_sec: int = 30,
+    allow_demo_fixture: bool = False,
+    test_provider: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Executes a real software engineering coding task in an isolated git worktree.
-    - Verified process invocation: real OS subprocess, PID registration, exit code, diff.
-    - Supervised by emergency stop interlock (can be killed with SIGTERM/SIGKILL).
-    - If no CLI or coding worker is available, truthfully reports BLOCKED_PROVIDER_UNAVAILABLE.
+    Executes a software engineering coding task in an isolated git worktree.
+    - Runs src/coding_worker.py as an OS subprocess with PID tracking in _ACTIVE_WORKER_PROCESSES.
+    - Supervised by emergency stop safety interlock (SIGTERM/SIGKILL).
+    - Strictly confines all edits to the isolated git worktree.
+    - Truthfully reports provider identity, provider type (live_model / cli / mock / template), and verification class.
+    - If no CLI or coding worker is available, truthfully reports BLOCKED_PROVIDER_UNAVAILABLE fail-closed.
     """
     if is_emergency_stop_active():
         return {
@@ -456,6 +460,10 @@ def execute_coding_task(
     ]
     if target_filename:
         cmd.extend(["--target-file", str(target_filename)])
+    if allow_demo_fixture:
+        cmd.append("--allow-demo-fixture")
+    if test_provider:
+        cmd.extend(["--test-provider", str(test_provider)])
 
     t0 = time.time()
     w_id = f"worker_code_{secrets.token_hex(4)}"
@@ -484,8 +492,19 @@ def execute_coding_task(
                 "error": "Worker process terminated by emergency stop safety interlock."
             }
 
+        if proc.returncode == 3:
+            return {
+                "success": False,
+                "status": "BLOCKED",
+                "verification": "WORKTREE_ESCAPE_DENIED",
+                "error": err or out or "Security policy violation: Path escapes worktree root",
+                "exit_code": proc.returncode,
+                "stderr": err,
+                "latency_sec": elapsed
+            }
+
         if proc.returncode == 0 and out:
-            parsed = None
+            parsed = {}
             try:
                 parsed = json.loads(out)
             except Exception:
@@ -495,11 +514,17 @@ def execute_coding_task(
             diff_res = subprocess.run(["git", "-C", str(worktree_path), "diff"], capture_output=True, text=True, check=False)
             diff_text = diff_res.stdout or (parsed.get("diff_summary") if parsed else "")
 
-            return {
+            p_type = parsed.get("provider_type", "worker")
+            p_ident = parsed.get("provider_identity", "orion_restricted_worker:v1.0")
+            v_class = parsed.get("verification", "WORKER_EXECUTION_VERIFIED")
+            prod_ready = bool(parsed.get("is_production_ready", False))
+
+            result_dict = {
                 "success": True,
                 "status": "COMPLETED",
-                "executor": "orion_coding_worker",
-                "provider_identity": (parsed.get("provider_identity") if parsed else "orion_restricted_worker:v1.0"),
+                "executor": parsed.get("executor", "orion_coding_worker"),
+                "provider_type": p_type,
+                "provider_identity": p_ident,
                 "command": " ".join(cmd),
                 "exit_code": 0,
                 "stdout": out,
@@ -508,9 +533,12 @@ def execute_coding_task(
                 "modified_files": (parsed.get("modified_files", []) if parsed else []),
                 "diff_summary": diff_text,
                 "latency_sec": elapsed,
-                "verification": "CLI_EXECUTION_VERIFIED",
-                "is_production_ready": True
+                "verification": v_class,
+                "is_production_ready": prod_ready
             }
+            if parsed.get("warning"):
+                result_dict["warning"] = parsed["warning"]
+            return result_dict
         elif "BLOCKED_PROVIDER_UNAVAILABLE" in err or "BLOCKED_PROVIDER_UNAVAILABLE" in out:
             return {
                 "success": False,

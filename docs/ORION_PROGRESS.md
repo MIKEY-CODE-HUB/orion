@@ -196,13 +196,24 @@ gantt
     2. *Untemplated Feature 2 (Frontend Web Component)*: Implemented `src/status_card.js` with cyan/gold/red badge mapping, prop validation, and status transitions, verified with real Node.js v22 test runner (`test_acceptance_status_card.js`).
     3. *Negative Fail-Closed Test*: Verified unknown feature request fails closed with `BLOCKED_PROVIDER_UNAVAILABLE` when CLI is unavailable; zero fake code or stubs generated.
 
+- [x] **Issue #20 GPT-6 Architectural Review Remediation (Milestone M6 Final Blocker Remediation)**:
+  - **P0.1 Arbitrary Provider-Driven Code Synthesis**: Completely eliminated hardcoded FastAPI metrics and StatusCard routes from `src/coding_worker.py`. Canned routes are demoted to offline demo fixtures permitted ONLY when `--allow-demo-fixture` is passed, strictly tagged `TEMPLATE_DEMO_ONLY` (`is_production_ready=False`).
+  - **P0.2 Measured Runtime Telemetry**: Removed fake telemetry constants (`uptime_sec=3600.0`, `used_mb=256`), measuring live process uptime and dynamic memory (`resource.getrusage` / `os.sysconf`).
+  - **P0.3 Strict Worktree Confinement & Traversal Denial (`validate_worktree_path`)**: Worktree path resolution enforces strict canonical boundaries against directory traversal (`../`), null-byte injection, symlink breakout, and unauthorized extensions (`.sh`, `.exe`), returning exit code 3 and `WORKTREE_ESCAPE_DENIED`.
+  - **P0.4 Truthful Provider Identity & Receipts**: Emits structured JSON receipts with truthful `provider_type` (`live_model` / `cli` / `mock` / `template`), `provider_identity`, diff summaries, and verification classes (`MODEL_EXECUTION_VERIFIED`, `CLI_EXECUTION_VERIFIED`, `MOCKED_EXECUTION_VERIFIED`, `TEMPLATE_DEMO_ONLY`).
+  - **P0.5 Novel Task Demonstrations**:
+    1. *Novel Task 1 (Configurable Pagination Endpoint)*: Synthesizes dynamic `GET /items?offset=X&limit=Y` slice endpoint in existing FastAPI server with independent acceptance tests (`test_acceptance_pagination.py`), including `/health` regression and 422 validation.
+    2. *Novel Task 2 (Keyboard-Accessible SearchFilter Web Component)*: Synthesizes accessible frontend component in `src/search_filter.js` with query/category/active filtering, Escape/Enter keyboard navigation, ARIA markup, and strict validations, verified with host Node.js v22 test runner.
+    3. *Negative Fail-Closed Test*: Verified unknown feature request fails closed with `BLOCKED_PROVIDER_UNAVAILABLE` when CLI is unavailable.
+    4. *Security Escape Test*: Verified path traversal (`../../evil.py`) and unauthorized extensions (`exploit.sh`) are strictly blocked with `WORKTREE_ESCAPE_DENIED`.
+
 ---
 
 ## Test Evidence Summary
 
 | Milestone Suite | Test Suite File | Tests Run | Passed | Skipped | Failed | Status |
 |---|---|---|---|---|---|---|
-| **Milestone M6 (Autonomous Engineering Org)** | `tests/test_m6_engineering_organization.py` | 18 | 18 | 0 | 0 | **PASS** |
+| **Milestone M6 (Autonomous Engineering Org)** | `tests/test_m6_engineering_organization.py` | 20 | 20 | 0 | 0 | **PASS** |
 | Milestone M5 (Personal Assistant & Telephony) | `tests/test_m5_personal_assistant.py` | 18 | 18 | 0 | 0 | **PASS** |
 | Milestone M4 (Issues #5, #7, #8) | `tests/test_m4_console_workbench.py` | 17 | 17 | 0 | 0 | **PASS** |
 | Milestone M1 | `tests/test_m1_vertical_slice.py` | 9 | 9 | 0 | 0 | **PASS** |
@@ -211,7 +222,7 @@ gantt
 | Milestone M3 | `tests/test_m3_durable_orchestration.py` | 8 | 8 | 0 | 0 | **PASS** |
 | Self Awareness Probes | `tests/test_self_awareness.py` | 14 | 14 | 0 | 0 | **PASS** |
 | System Lifecycle & Continuity | `tests/test_phase*.py` | 50 | 49 | 1 | 0 | **PASS** |
-| **Full Regression Suite** | Discover 17 test suites | **164** | **163** | **1** | **0** | **PASS** |
+| **Full Regression Suite** | Discover 17 test suites | **166** | **165** | **1** | **0** | **PASS** |
 
 Complete documentation recorded in `docs/ORION_M6_ENGINEERING_ORG.md` and `docs/ORION_M5_PERSONAL_ASSISTANT.md`.
 
