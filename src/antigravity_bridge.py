@@ -16,10 +16,12 @@ import subprocess
 import json
 import time
 import signal
+import secrets
 import threading
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple, Callable
 
+SRC_DIR = Path(__file__).resolve().parent
 AGY_BIN_PATH = Path.home() / ".local/bin/agy"
 
 # Process registry for supervised worker subprocess termination (Emergency Stop)
@@ -386,3 +388,194 @@ def delegate_structured_task(
         output_format="json",
         json_schema=json.dumps(schema)
     )
+
+
+# --------------------------------------------------------------------------
+# M6 Restricted Autonomous Coding Execution
+# --------------------------------------------------------------------------
+_CODING_BRIDGE_OVERRIDE: Optional[Callable] = None
+
+
+def set_coding_bridge_override(override_fn: Optional[Callable]):
+    """Allow test harnesses or external supervisors to set a custom coding bridge delegate."""
+    global _CODING_BRIDGE_OVERRIDE
+    _CODING_BRIDGE_OVERRIDE = override_fn
+
+
+def get_coding_bridge_override() -> Optional[Callable]:
+    return _CODING_BRIDGE_OVERRIDE
+
+
+def execute_coding_task(
+    worktree_path: str,
+    task_description: str,
+    target_filename: Optional[str] = None,
+    timeout_sec: int = 30,
+    allow_demo_fixture: bool = False,
+    test_provider: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Executes a software engineering coding task in an isolated git worktree.
+    - Runs src/coding_worker.py as an OS subprocess with PID tracking in _ACTIVE_WORKER_PROCESSES.
+    - Supervised by emergency stop safety interlock (SIGTERM/SIGKILL).
+    - Strictly confines all edits to the isolated git worktree.
+    - Truthfully reports provider identity, provider type (live_model / cli / mock / template), and verification class.
+    - If no CLI or coding worker is available, truthfully reports BLOCKED_PROVIDER_UNAVAILABLE fail-closed.
+    """
+    if is_emergency_stop_active():
+        return {
+            "success": False,
+            "status": "EMERGENCY_STOPPED",
+            "verification": "EMERGENCY_STOP_ACTIVE",
+            "error": "Execution refused: Emergency stop safety interlock is active."
+        }
+
+    # 1. Check custom bridge override
+    if _CODING_BRIDGE_OVERRIDE is not None:
+        try:
+            return _CODING_BRIDGE_OVERRIDE(worktree_path, task_description, target_filename)
+        except Exception as e:
+            return {
+                "success": False,
+                "status": "FAILED",
+                "verification": "CUSTOM_BRIDGE_FAILED",
+                "error": str(e)
+            }
+
+    # 2. Determine worker script path
+    worker_script = SRC_DIR / "coding_worker.py"
+    if not worker_script.exists():
+        return {
+            "success": False,
+            "status": "BLOCKED",
+            "verification": "BLOCKED_PROVIDER_UNAVAILABLE",
+            "error": "Coding execution blocked: Coding worker script not found."
+        }
+
+    cmd = [
+        sys.executable,
+        str(worker_script),
+        "--worktree", str(worktree_path),
+        "--prompt", task_description
+    ]
+    if target_filename:
+        cmd.extend(["--target-file", str(target_filename)])
+    if allow_demo_fixture:
+        cmd.append("--allow-demo-fixture")
+    if test_provider:
+        cmd.extend(["--test-provider", str(test_provider)])
+
+    t0 = time.time()
+    w_id = f"worker_code_{secrets.token_hex(4)}"
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True
+        )
+        register_active_worker(w_id, proc)
+        try:
+            out, err = proc.communicate(timeout=timeout_sec)
+        finally:
+            unregister_active_worker(w_id)
+
+        elapsed = round(time.time() - t0, 3)
+        out = (out or "").strip()
+        err = (err or "").strip()
+
+        if proc.returncode in [-signal.SIGTERM, -signal.SIGKILL, -9, -15]:
+            return {
+                "success": False,
+                "status": "EMERGENCY_STOPPED",
+                "verification": "EMERGENCY_STOP_ACTIVE",
+                "error": "Worker process terminated by emergency stop safety interlock."
+            }
+
+        if proc.returncode == 3:
+            return {
+                "success": False,
+                "status": "BLOCKED",
+                "verification": "WORKTREE_ESCAPE_DENIED",
+                "error": err or out or "Security policy violation: Path escapes worktree root",
+                "exit_code": proc.returncode,
+                "stderr": err,
+                "latency_sec": elapsed
+            }
+
+        if proc.returncode == 0 and out:
+            parsed = {}
+            try:
+                parsed = json.loads(out)
+            except Exception:
+                pass
+
+            # Capture live git diff directly from worktree
+            diff_res = subprocess.run(["git", "-C", str(worktree_path), "diff"], capture_output=True, text=True, check=False)
+            diff_text = diff_res.stdout or (parsed.get("diff_summary") if parsed else "")
+
+            p_type = parsed.get("provider_type", "worker")
+            p_ident = parsed.get("provider_identity", "orion_restricted_worker:v1.0")
+            v_class = parsed.get("verification", "WORKER_EXECUTION_VERIFIED")
+            prod_ready = bool(parsed.get("is_production_ready", False))
+
+            result_dict = {
+                "success": True,
+                "status": "COMPLETED",
+                "executor": parsed.get("executor", "orion_coding_worker"),
+                "provider_type": p_type,
+                "provider_identity": p_ident,
+                "command": " ".join(cmd),
+                "exit_code": 0,
+                "stdout": out,
+                "stderr": err,
+                "worktree_path": str(worktree_path),
+                "modified_files": (parsed.get("modified_files", []) if parsed else []),
+                "diff_summary": diff_text,
+                "latency_sec": elapsed,
+                "verification": v_class,
+                "is_production_ready": prod_ready
+            }
+            if parsed.get("warning"):
+                result_dict["warning"] = parsed["warning"]
+            return result_dict
+        elif "BLOCKED_PROVIDER_UNAVAILABLE" in err or "BLOCKED_PROVIDER_UNAVAILABLE" in out:
+            return {
+                "success": False,
+                "status": "BLOCKED",
+                "verification": "BLOCKED_PROVIDER_UNAVAILABLE",
+                "error": f"Coding execution blocked: Neither Antigravity CLI ('agy') nor a live coding model provider is available in this environment.",
+                "exit_code": proc.returncode,
+                "stderr": err,
+                "latency_sec": elapsed
+            }
+        else:
+            return {
+                "success": False,
+                "status": "FAILED",
+                "verification": "CODING_EXECUTION_FAILED",
+                "error": f"Coding worker failed with exit code {proc.returncode}: {err or out}",
+                "exit_code": proc.returncode,
+                "stderr": err,
+                "latency_sec": elapsed
+            }
+    except subprocess.TimeoutExpired:
+        unregister_active_worker(w_id)
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return {
+            "success": False,
+            "status": "TIMEOUT",
+            "verification": "TIMEOUT",
+            "error": f"Coding worker process timed out after {timeout_sec}s."
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "status": "ERROR",
+            "verification": "ERROR",
+            "error": f"Failed to spawn coding worker process: {e}"
+        }
+

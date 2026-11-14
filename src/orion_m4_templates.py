@@ -582,6 +582,18 @@ CONSOLE_HTML = """<!DOCTYPE html>
                     <div>• Scheduled Follow-ups: <span style="color: var(--ice-blue);" id="reminders-count-label">0 Scheduled</span></div>
                 </div>
             </div>
+
+            <!-- M6 Autonomous Engineering Organisation -->
+            <div class="card" style="padding: 12px; margin-top: 12px;">
+                <div class="section-label" style="margin-bottom: 8px;">M6 Autonomous Engineering Organisation</div>
+                <div style="font-family: var(--font-mono); font-size: 11px; line-height: 1.6; color: var(--text-muted);">
+                    <div>• Specialist Workers: <span style="color: var(--cyan-core);" id="m6-agents-count">8 Active Profiles</span></div>
+                    <div>• Registered Projects: <span style="color: var(--ice-blue);" id="m6-projects-count">Multi-Repo Registry</span></div>
+                    <div>• Isolated Worktrees: <span style="color: var(--status-success);">Strict Worktree Sandbox</span></div>
+                    <div>• QA Verification Gate: <span style="color: var(--gold-primary);">Independent Sign-Off</span></div>
+                    <div>• GitHub Workflow: <span style="color: var(--text-primary);">Draft PRs Only (No Forced Push)</span></div>
+                </div>
+            </div>
         </section>
     </main>
 
@@ -1412,6 +1424,20 @@ WORKBENCH_HTML = """<!DOCTYPE html>
                         <div>• Telephony Engine: <span style="color: var(--gold-primary);" id="m5-calling-status">CALLING_UNCONFIGURED</span></div>
                         <div>• Continuity Status: <span style="color: var(--text-muted);">iPhone Raw Audio Not Exposed by macOS</span></div>
                         <div>• Durable Reminders: <span style="color: var(--status-success);" id="m5-reminders-status">Active (Durable Outbox)</span></div>
+                    </div>
+                </div>
+
+                <!-- M6 Autonomous Engineering Organisation -->
+                <div class="demo-panel" style="margin-top: 14px;">
+                    <span class="section-title">M6 Autonomous Engineering Organisation</span>
+                    <p style="font-size: 11px; color: var(--text-muted);">Specialist workers, multi-repo registry, isolated worktrees, and verified PR workflows:</p>
+                    
+                    <div style="font-family: var(--font-mono); font-size: 11px; line-height: 1.8; color: var(--text-primary); margin-top: 4px;">
+                        <div>• Specialist Roster: <span style="color: var(--cyan-core);" id="m6-wb-roster">8 Specialists (EM, Architect, Backend, Frontend, Data, QA, Docs, DevOps)</span></div>
+                        <div>• Project Isolation: <span style="color: var(--ice-blue);" id="m6-wb-isolation">Worktree Sandboxed (Zero Main Contamination)</span></div>
+                        <div>• CLI Governance: <span style="color: var(--status-success);" id="m6-wb-cli">Antigravity Restricted (No --dangerously-skip-permissions)</span></div>
+                        <div>• QA Verification Gate: <span style="color: var(--gold-primary);" id="m6-wb-qa">Independent Test & Security Sign-Off</span></div>
+                        <div>• GitHub Deliverables: <span style="color: var(--text-primary);" id="m6-wb-gh">Draft PRs & Cryptographic Action Receipts</span></div>
                     </div>
                 </div>
             </section>

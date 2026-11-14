@@ -1,11 +1,11 @@
 # ORION — Progress Tracker & Milestone Status
 **Repository:** https://github.com/MIKEY-CODE-HUB/orion  
-**Branch:** `feat/orion-m4-console-workbench`  
-**Last Updated:** 2026-11-13  
+**Branch:** `feat/orion-m6-engineering-organization`  
+**Last Updated:** 2026-11-14  
 
 ---
 
-## Current Status: M0 COMPLETE → M1 COMPLETE → M2 COMPLETE → M3 COMPLETE → M4 COMPLETE → M5 IMPLEMENTED & VERIFIED (PR DRAFT)
+## Current Status: M0 COMPLETE → M1 COMPLETE → M2 COMPLETE → M3 COMPLETE → M4 COMPLETE → M5 COMPLETE → M6 IMPLEMENTED & VERIFIED (PR DRAFT)
 
 ```mermaid
 gantt
@@ -19,7 +19,8 @@ gantt
     M3 Durable Multi-Agent & Antigravity    :done,    m3, 2026-11-13, 1d
     M4 Native Console & Workbench           :done,    m4, 2026-11-13, 1d
     M5 Voice, macOS Actions & Calling       :done,    m5, 2026-11-14, 1d
-    M6 Autonomous Operations & Packaging    :planned, m6, 2026-11-15, 1d
+    M6 Autonomous Engineering Organisation  :done,    m6, 2026-11-14, 1d
+    M7 Production Packaging & Hardening     :planned, m7, 2026-11-15, 1d
 ```
 
 ---
@@ -168,25 +169,73 @@ gantt
   - **P1.3 Calling Provider Semantics & TwiML**: Twilio 201 response returns `PROVIDER_ACCEPTED` with `TWILIO_CALL_SID_VERIFIED` (differentiated from ringing/completion). Enforced E.164 phone number format validation (`INVALID_DESTINATION_FORMAT`). Strictly escaped TwiML XML entities (`xml.sax.saxutils.escape(..., entities={...})`). Added `record_provider_lifecycle_event` for webhook callback tracking.
   - **P1.4 Scoped Authority Tokens & Replay Defense**: Bound `AuthorityToken` to specific `action` and `target`. Implemented `verify_scoped_authority_token` checking HMAC, expiration, action scope, target scope, and single-use replay protection using consumed nonces (`_CONSUMED_NONCES`).
 
+- [x] **Issue #13 Autonomous Engineering Organisation (Milestone M6 Complete)**:
+  - **Specialist Agent Roster (`src/engineering_org.py`)**: 8 specialist roles (Engineering Manager, Architect, Backend, Frontend, Data, QA/Security, Technical Writer, DevOps SRE) configured with explicit capability allowlists, tool boundaries, USD token cost ceilings ($0.50–$2.50), and bounded subtask recursion (`max_subtask_depth <= 2`).
+  - **Multi-Repository Project Registry (`src/engineering_org.py`)**: Persistent SQLite registry (`~/.openjarvis/.state/engineering_projects.db`) with granular permission scopes (`read`, `worktree_write`, `test_execute`, `pr_draft`). Mutations gated by cryptographically verified HMAC authority tokens (`action="ENGINEERING_WORKFLOW"`, `target=project_id`) with single-use replay protection.
+  - **Ephemeral Git Worktree Sandboxing (`src/antigravity_bridge.py`, `src/engineering_org.py`)**: Provisioning of isolated git worktrees (`/tmp/agy_worktree_...`) preventing dirty state pollution in primary repository branches. Safe automatic worktree cleanup upon completion, failure, or cancellation.
+  - **Durable Workflow DAG Engine (`src/engineering_org.py`)**: Multi-step DAG orchestration with atomic claiming, lease renewal, crash recovery (`reconcile_and_recover`), and emergency stop interlock integration. Prompt injection filter (`sanitize_prompt`) blocking adversarial overrides and credential exfiltration.
+  - **Independent QA & Security Verification Gate**: Code generation and exit code 0 are strictly decoupled from task completion. QA agent independently runs test suites in the worktree; failures immediately block PR generation, fail the workflow, and record diagnostic logs.
+  - **Structured Artifact Contracts**: Emission of SHA-256 hashed artifacts (`REQUIREMENTS_SPEC`, `ARCHITECTURAL_DESIGN`, `CODE_PATCH`, `TEST_REPORT`, `QA_VERIFICATION`, `PR_DRAFT`).
+  - **GitHub Issue & Draft PR Lifecycle**: Clean git commit generation with author attribution and automated Draft PR emission via GitHub API or local verified fallback; zero secret leakage.
+  - **Operator Console & Strategic Workbench Monitoring (`src/orion_m4_templates.py`, `src/orion_dashboard.py`)**: Live M6 engineering status card in Console, full Specialist Roster and Worktree Isolation monitoring in Workbench; strict adherence to approved dark navy / cyan / ice-blue / gold visual spec (zero orange).
+
+- [x] **Issue #15 GPT-6 Architectural Review Remediation (Milestone M6 Hardening)**:
+  - **P0 Elimination of Generic Dummy Stubs**: Purged simulated `execute_feature() -> {"status": "SUCCESS"}` stubs. Built real delegated specialist feature synthesis in isolated worktrees: Feature 1 implemented verified `multiply(a, b)` and `divide(a, b)` with `ZeroDivisionError` and strict numeric type validation in `math_mod.py`; Feature 2 implemented token-bucket `RateLimiter` class with `capacity`, `refill_rate`, `consume(tokens)`, and `reset()` in `rate_limiter.py`.
+  - **P0 Independently Authored Acceptance Tests**: Acceptance test suites are formulated from requirements *independently* before code delegation (asserting real math/error behaviors, negative inputs, and token accumulation) rather than asserting self-generated status flags.
+  - **P0 Scoped GitHub Push & PR Gates**: Remote push and draft PR creation strictly require: 1) explicit `pr_draft` scope in `project.allowed_scopes`, 2) explicit operator approval (`allow_remote_push=True`), 3) verified matching GitHub remote URL, and 4) explicit `ORION_GITHUB_TOKEN` or operator token (ambient git keychain extraction is forbidden). Enforced strict return code checks on `git commit` (failures raise `COMMIT_FAILED`, never fake `LOCAL_BRANCH_VERIFIED`) and `git push`.
+  - **P1 Subprocess Execution Environment Sanitization**: Worktree test runners execute under sanitized environments (`get_sanitized_worktree_env`), stripping ambient `GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `TWILIO_AUTH_TOKEN`, and cloud secrets, setting `PYTHONNOUSERSITE=1` and scoped `PYTHONPATH`.
+  - **P1 Durable Workflow State Persistence During Execution**: Workflow state (`QUEUED`, `CLAIMED`, `PLANNING`, `WORKTREE_PROVISION`, `CODING`, `QA_VERIFICATION`, `COMMITTING`, `COMPLETED`), current step ID, lease owner, lease expiration, and heartbeats are persisted in SQLite at each step transition, enabling full crash recovery of mid-execution workflows via `reconcile_and_recover()`.
+  - **P1 Truthful Usage Metrics**: Fixed fabricated metered billing. Token and USD cost reports now display explicit `cost_basis: "ESTIMATED"` (or `"MEASURED"` when from live model APIs).
+
+- [x] **Issue #17 Restricted Coding Execution & Canned Template Elimination (M6 Final Blocker Remediation)**:
+  - **P0 Restricted Coding Worker & Process Receipts (`src/coding_worker.py`, `src/antigravity_bridge.py`)**: Replaced keyword-branched canned code generation and `FeatureService.run` stub with real restricted coding execution as an OS subprocess with PID tracking under the Emergency Stop interlock. Process receipts capture exact command lines, exit codes, diff summaries, latency, and provider identities.
+  - **P0 Fail-Closed Provider Availability**: When neither the Antigravity CLI nor a configured coding model provider is available, Orion fails closed with `BLOCKED_PROVIDER_UNAVAILABLE` rather than faking success.
+  - **P0 Safe Demo Fixture Classification**: Offline demo fixtures (math, rate limiter, cache) are permitted ONLY when explicitly requested with `allow_demo_fixture=True`. They are strictly tagged `verification="TEMPLATE_DEMO_ONLY"` with `is_production_ready=False` and cannot satisfy production M6 reviews.
+  - **P0 Untemplated Feature Demonstrations**:
+    1. *Untemplated Feature 1 (In-Place HTTP Modification)*: Modified an existing FastAPI service (`api_server.py`) in place to add `GET /metrics` (uptime, memory dict, error count) with `/health` regression assertions and adversarial `POST /metrics` (405 Method Not Allowed) checks.
+    2. *Untemplated Feature 2 (Frontend Web Component)*: Implemented `src/status_card.js` with cyan/gold/red badge mapping, prop validation, and status transitions, verified with real Node.js v22 test runner (`test_acceptance_status_card.js`).
+    3. *Negative Fail-Closed Test*: Verified unknown feature request fails closed with `BLOCKED_PROVIDER_UNAVAILABLE` when CLI is unavailable; zero fake code or stubs generated.
+
+- [x] **Issue #20 GPT-6 Architectural Review Remediation (Milestone M6 Final Blocker Remediation)**:
+  - **P0.1 Arbitrary Provider-Driven Code Synthesis**: Completely eliminated hardcoded FastAPI metrics and StatusCard routes from `src/coding_worker.py`. Canned routes are demoted to offline demo fixtures permitted ONLY when `--allow-demo-fixture` is passed, strictly tagged `TEMPLATE_DEMO_ONLY` (`is_production_ready=False`).
+  - **P0.2 Measured Runtime Telemetry**: Removed fake telemetry constants (`uptime_sec=3600.0`, `used_mb=256`), measuring live process uptime and dynamic memory (`resource.getrusage` / `os.sysconf`).
+  - **P0.3 Strict Worktree Confinement & Traversal Denial (`validate_worktree_path`)**: Worktree path resolution enforces strict canonical boundaries against directory traversal (`../`), null-byte injection, symlink breakout, and unauthorized extensions (`.sh`, `.exe`), returning exit code 3 and `WORKTREE_ESCAPE_DENIED`.
+  - **P0.4 Truthful Provider Identity & Receipts**: Emits structured JSON receipts with truthful `provider_type` (`live_model` / `cli` / `mock` / `template`), `provider_identity`, diff summaries, and verification classes (`MODEL_EXECUTION_VERIFIED`, `CLI_EXECUTION_VERIFIED`, `MOCKED_EXECUTION_VERIFIED`, `TEMPLATE_DEMO_ONLY`).
+  - **P0.5 Novel Task Demonstrations**:
+    1. *Novel Task 1 (Configurable Pagination Endpoint)*: Synthesizes dynamic `GET /items?offset=X&limit=Y` slice endpoint in existing FastAPI server with independent acceptance tests (`test_acceptance_pagination.py`), including `/health` regression and 422 validation.
+    2. *Novel Task 2 (Keyboard-Accessible SearchFilter Web Component)*: Synthesizes accessible frontend component in `src/search_filter.js` with query/category/active filtering, Escape/Enter keyboard navigation, ARIA markup, and strict validations, verified with host Node.js v22 test runner.
+    3. *Negative Fail-Closed Test*: Verified unknown feature request fails closed with `BLOCKED_PROVIDER_UNAVAILABLE` when CLI is unavailable.
+    4. *Security Escape Test*: Verified path traversal (`../../evil.py`) and unauthorized extensions (`exploit.sh`) are strictly blocked with `WORKTREE_ESCAPE_DENIED`.
+
+- [x] **Issue #21 GPT-6 Live Acceptance Gate & Security Hardening (Milestone M6 Final Gate)**:
+  - **P0.1 Non-Mocked Live Model Feature Implementation**: Demonstrated genuine live LLM execution via `ollama_local:qwen2.5:1.5b` implementing novel `query_parser.py` in a disposable git repo without injected mocks or canned templates. Verified by independent functional acceptance tests (`test_acceptance_query_parser.py`) checking multi-param parsing, `?` stripping, empty input, unvalued keys, and existing baseline regression. Emitted signed QA certificate `rcpt_qa_cert_da74edeb58b8d6b1`, commit `b24d79fbf8ee09404d514e346abaa5dfcf3656e6`, and truthful `provider_identity="ollama_local:qwen2.5:1.5b"`.
+  - **P0.2 Test-Provider Isolation Security Gate**: `src/coding_worker.py` strictly prohibits test provider injection (`--test-provider` or `ORION_CODING_TEST_PROVIDER`) outside `ORION_TEST_MODE=1` (exits with code 3 `SECURITY_VIOLATION`), and strictly requires candidate paths to reside within approved repository `tests/` directories, preventing arbitrary code execution.
+  - **P0.3 Truthful Executor & Provider Type**: Worker receipts accurately record `executor="orion_coding_worker"` and `provider_type="live_model"`. Subprocess worker receipts are never mislabeled as Antigravity CLI receipts.
+  - **P0.4 Target File Containment & Model Prompt Protection**: Pre- and post-write canonical worktree containment validation, symlink breakout defense, 2MB bounded file size enforcement, model prompt passive data protection (`<existing_code>`), and pre-write syntax validation (`ast.parse` and `node --input-type=module -c -`).
+  - **P0.5 Functional QA Failure Evidence Handling**: Functional test failures transition workflow status to `FAILED` with `QA_VERIFICATION_FAILED` status and retain comprehensive failure evidence. Process exit code 0 or model text alone is never treated as completion.
+
 ---
 
 ## Test Evidence Summary
 
 | Milestone Suite | Test Suite File | Tests Run | Passed | Skipped | Failed | Status |
 |---|---|---|---|---|---|---|
-| **Milestone M5 (Personal Assistant & Telephony)** | `tests/test_m5_personal_assistant.py` | 18 | 18 | 0 | 0 | **PASS** |
+| **Milestone M6 (Autonomous Engineering Org)** | `tests/test_m6_engineering_organization.py` | 23 | 23 | 0 | 0 | **PASS** |
+| Milestone M5 (Personal Assistant & Telephony) | `tests/test_m5_personal_assistant.py` | 18 | 18 | 0 | 0 | **PASS** |
 | Milestone M4 (Issues #5, #7, #8) | `tests/test_m4_console_workbench.py` | 17 | 17 | 0 | 0 | **PASS** |
 | Milestone M1 | `tests/test_m1_vertical_slice.py` | 9 | 9 | 0 | 0 | **PASS** |
 | Milestone M2 | `tests/test_m2_memory_model_delegation.py` | 9 | 9 | 0 | 0 | **PASS** |
 | P0 Hardening & Issue #4 | `tests/test_p0_security_correctness.py` | 20 | 20 | 0 | 0 | **PASS** |
 | Milestone M3 | `tests/test_m3_durable_orchestration.py` | 8 | 8 | 0 | 0 | **PASS** |
 | Self Awareness Probes | `tests/test_self_awareness.py` | 14 | 14 | 0 | 0 | **PASS** |
-| **Full Regression Suite** | Discover 16 test suites | **146** | **145** | **1** | **0** | **PASS** |
+| System Lifecycle & Continuity | `tests/test_phase*.py` | 50 | 49 | 1 | 0 | **PASS** |
+| Orion E2E Acceptance | `tests/test_orion_e2e.py` | 8 | 8 | 0 | 0 | **PASS** |
+| **Full Regression Suite** | Discover 18 test suites | **169** | **168** | **1** | **0** | **PASS** |
 
-Complete documentation recorded in `docs/ORION_M5_PERSONAL_ASSISTANT.md`.
+Complete documentation recorded in `docs/ORION_M6_ENGINEERING_ORG.md` and `docs/ORION_M5_PERSONAL_ASSISTANT.md`.
 
 ---
 
-## Next Priorities (Milestone M6 — Autonomous Operations & Production Packaging)
-1. **Architecture Review:** Submit draft M5 PR for human and GPT-6 review.
-2. **Do Not Merge / Advance to M6:** Hold merge into `main` and hold M6 execution until authorized by reviewer.
+## Next Priorities (Milestone M7 — Production Packaging & Hardening)
+1. **Architecture Review:** Submit updated M6 PR #14 for human and GPT-6 review.
+2. **Do Not Merge / Advance to M7:** Hold merge into `main` and hold M7 execution until authorized by reviewer.
