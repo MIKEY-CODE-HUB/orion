@@ -1,0 +1,6 @@
+FocusPro Competitive Intelligence Benchmark 2026
+Source: Public Performance Analysis
+Strengths: High performance WebRTC focus rooms, enterprise security architecture.
+Weaknesses: Complex onboarding workflow, lacks native Linux tray client.
+Features: 14-day free trial, pricing is $29/mo, calendar_sync integration with Google and Outlook.
+Evidence: FocusPro leads productivity category in peer-reviewed reviews.

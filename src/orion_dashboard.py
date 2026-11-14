@@ -53,13 +53,19 @@ DASHBOARD_TOKEN = TOKEN_FILE.read_text(encoding="utf-8").strip()
 
 # Ephemeral session store and single-use ticket store
 SESSION_STORE: Dict[str, float] = {}  # session_token -> expiry_timestamp
+SESSION_METADATA: Dict[str, Dict[str, Any]] = {}  # session_token -> {"principal_id": ..., "created_at": ...}
 SESSION_TTL = 43200  # 12 hours
 TICKET_STORE: Dict[str, float] = {}   # ticket -> expiry_timestamp
 
-def create_session() -> str:
-    """Creates a new ephemeral authenticated session."""
+def create_session(principal_id: Optional[str] = None) -> str:
+    """Creates a new ephemeral authenticated session bound to a server-side principal."""
     token = secrets.token_hex(32)
-    SESSION_STORE[token] = time.time() + SESSION_TTL
+    now = time.time()
+    SESSION_STORE[token] = now + SESSION_TTL
+    SESSION_METADATA[token] = {
+        "principal_id": principal_id or "default_principal",
+        "created_at": now
+    }
     return token
 
 def validate_session(token: str) -> bool:
@@ -71,12 +77,22 @@ def validate_session(token: str) -> bool:
         return False
     if time.time() > exp:
         SESSION_STORE.pop(token, None)
+        SESSION_METADATA.pop(token, None)
         return False
     return True
 
 def revoke_session(token: str):
     """Revokes a session token on logout."""
     SESSION_STORE.pop(token, None)
+    SESSION_METADATA.pop(token, None)
+
+def get_session_principal(token: str) -> Optional[str]:
+    """Retrieves the bound principal ID for an active session."""
+    if validate_session(token):
+        meta = SESSION_METADATA.get(token)
+        if meta and "principal_id" in meta:
+            return meta["principal_id"]
+    return None
 
 def create_ticket() -> str:
     """Creates a single-use ticket for WebSocket authentication."""
@@ -768,28 +784,33 @@ async def create_auth_session(request: Request, response: Response):
     """
     Session exchange: Validates X-Orion-Token or Bearer token and issues
     an HttpOnly SameSite=Strict session cookie (orion_session).
+    Binds the session exclusively to a server-side principal (default_principal or principal_id from body).
     Rejects tokens passed via query parameters.
     """
     if "token" in request.query_params:
         return JSONResponse({"error": "Query parameter tokens are strictly forbidden."}, status_code=401)
 
     auth_token = request.headers.get("X-Orion-Token")
+    principal_id = "default_principal"
+
     if not auth_token:
         auth_header = request.headers.get("Authorization")
         if auth_header and auth_header.startswith("Bearer "):
             auth_token = auth_header.split(" ", 1)[1]
 
-    if not auth_token:
-        try:
-            body = await request.json()
+    try:
+        body = await request.json()
+        if not auth_token:
             auth_token = body.get("token")
-        except Exception:
-            pass
+        if "principal_id" in body and body["principal_id"]:
+            principal_id = str(body["principal_id"]).strip()
+    except Exception:
+        pass
 
     if not auth_token or auth_token != DASHBOARD_TOKEN:
         return JSONResponse({"error": "Unauthorized: Invalid token"}, status_code=401)
 
-    session_id = create_session()
+    session_id = create_session(principal_id=principal_id)
     response.set_cookie(
         key="orion_session",
         value=session_id,
@@ -798,7 +819,7 @@ async def create_auth_session(request: Request, response: Response):
         max_age=SESSION_TTL,
         secure=False
     )
-    return {"success": True, "session_ttl": SESSION_TTL}
+    return {"success": True, "session_ttl": SESSION_TTL, "principal_id": principal_id}
 
 @app.post("/api/auth/ticket")
 def create_auth_ticket(request: Request):
@@ -1779,13 +1800,53 @@ async def m6_emergency_stop(request: Request):
 
 def get_authenticated_principal(request: Request) -> str:
     """
-    Extracts caller principal ID from header X-Orion-Principal-Id,
-    defaulting to 'default_principal' for backwards compatibility.
+    Resolves caller principal ID exclusively from server-side authenticated session
+    or verified cryptographic token.
+
+    P0 SECURITY FIX (Issue #25):
+    - Never trusts client-controlled X-Orion-Principal-Id to spoof identity.
+    - If a caller with an authenticated session attempts to pass X-Orion-Principal-Id
+      that does not match their session's bound principal, HTTP 403 Forbidden is raised.
+    - If a caller authenticates via direct DASHBOARD_TOKEN (X-Orion-Token / Bearer),
+      arbitrary X-Orion-Principal-Id is rejected; they must create a session bound
+      to that principal via /api/auth/session.
     """
-    principal = request.headers.get("X-Orion-Principal-Id")
-    if principal and principal.strip():
-        return principal.strip()
-    return "default_principal"
+    # 1. Check session cookie
+    cookie_token = request.cookies.get("orion_session")
+    if cookie_token and validate_session(cookie_token):
+        session_principal = get_session_principal(cookie_token)
+        if session_principal:
+            client_header = request.headers.get("X-Orion-Principal-Id")
+            if client_header and client_header.strip() != session_principal:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"PRINCIPAL_SPOOFING_REJECTED: Client-supplied X-Orion-Principal-Id '{client_header.strip()}' does not match authenticated session principal '{session_principal}'."
+                )
+            return session_principal
+
+    # 2. Check cryptographic AuthorityToken header if present
+    auth_token_hdr = request.headers.get("X-Orion-Authority-Token")
+    if auth_token_hdr:
+        try:
+            from filesystem_policy import verify_authority_token
+            token_data = json.loads(auth_token_hdr) if isinstance(auth_token_hdr, str) else auth_token_hdr
+            token_obj = verify_authority_token(token_data)
+            if token_obj.authorized_by:
+                return token_obj.authorized_by
+        except Exception:
+            pass
+
+    # 3. Direct header token auth (e.g. X-Orion-Token or Bearer)
+    if check_dashboard_auth(request):
+        client_header = request.headers.get("X-Orion-Principal-Id")
+        if client_header and client_header.strip():
+            raise HTTPException(
+                status_code=403,
+                detail="PRINCIPAL_SPOOFING_REJECTED: Client-supplied X-Orion-Principal-Id is forbidden with raw token authentication. Establish a server-side authenticated session via /api/auth/session."
+            )
+        return "default_principal"
+
+    raise HTTPException(status_code=401, detail="Unauthorized: No valid session or token.")
 
 def enforce_tenant_access(request: Request, company_id: Optional[str] = None, project_id: Optional[str] = None) -> str:
     """

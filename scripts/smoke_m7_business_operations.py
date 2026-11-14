@@ -16,6 +16,7 @@ Performs:
 """
 import os
 import sys
+os.environ["ORION_TEST_MODE"] = "1"
 import time
 import socket
 import json
@@ -111,18 +112,17 @@ usr_05,2026-11-01,2026-11-01,1,0
     )
 
     # 5. Competitor Insight (with verified local source document)
-    local_doc = Path("/tmp/focus_benchmark_doc.txt")
-    local_doc.write_text("FocusFlow Pro Benchmark 2026: group_rooms up to 50 users, calendar_sync Google/Outlook, strong WebRTC latency.", encoding="utf-8")
+    fixture_doc = ORION_ROOT / "tests" / "fixtures" / "research" / "competitor_benchmark.txt"
     source_data = {
-        "source_urls": [f"file://{local_doc}"],
-        "strengths": ["Strong WebRTC latency", "Zero distraction mode"],
-        "weaknesses": ["Mobile app lacking feature parity"],
-        "features": {"group_rooms": "Up to 50 users", "calendar_sync": "Google/Outlook"},
+        "source_urls": [f"file://{fixture_doc}"],
+        "strengths": ["High performance WebRTC focus rooms", "Enterprise security architecture"],
+        "weaknesses": ["Complex onboarding workflow"],
+        "features": {"free_trial": "14 days", "pricing": "$29/mo", "calendar_sync": "Supported"},
         "confidence": 0.95
     }
     insight = sys_m7.research.analyze_competitor(
         project_id="proj_zenith_smoke",
-        competitor_name="FocusFlow Pro",
+        competitor_name="FocusPro",
         target_domain="deep-work",
         public_source_data=source_data
     )

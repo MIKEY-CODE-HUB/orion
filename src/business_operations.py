@@ -33,6 +33,21 @@ from enum import Enum
 import urllib.request
 import urllib.parse
 import urllib.error
+import socket
+import ipaddress
+
+DEFAULT_TEST_FIXTURE_DIR = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "research"
+_ALLOWED_TEST_FIXTURE_DIRS: Set[str] = {str(DEFAULT_TEST_FIXTURE_DIR.resolve())}
+
+def register_allowed_test_fixture_dir(dir_path: Union[str, Path]) -> None:
+    """Registers an approved root directory for test-only research fixtures (active only when ORION_TEST_MODE==1)."""
+    resolved = str(Path(dir_path).resolve())
+    _ALLOWED_TEST_FIXTURE_DIRS.add(resolved)
+
+def clear_allowed_test_fixture_dirs() -> None:
+    """Resets allowed test fixture directories to default."""
+    _ALLOWED_TEST_FIXTURE_DIRS.clear()
+    _ALLOWED_TEST_FIXTURE_DIRS.add(str(DEFAULT_TEST_FIXTURE_DIR.resolve()))
 
 # Add src directory to path
 SRC_DIR = Path(__file__).resolve().parent
@@ -818,6 +833,145 @@ class BusinessPlanner:
 # 3. Source-Backed Research Analyst
 # ---------------------------------------------------------------------------
 
+def is_safe_public_ip(ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bool:
+    """
+    Validates that an IP address is a safe public global unicast IP.
+    Rejects private, loopback, link-local, multicast, carrier-grade NAT, and cloud metadata IPs.
+    """
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+        return False
+    # Carrier-Grade NAT (100.64.0.0/10)
+    if isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.ip_network("100.64.0.0/10"):
+        return False
+    # Cloud Link-Local Metadata (169.254.0.0/16)
+    if isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.ip_network("169.254.0.0/16"):
+        return False
+    # IPv6 Unique Local (fc00::/7) or Link-Local (fe80::/10)
+    if isinstance(ip, ipaddress.IPv6Address) and (ip in ipaddress.ip_network("fc00::/7") or ip in ipaddress.ip_network("fe80::/10")):
+        return False
+    return True
+
+class CustomNoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Prevent default automatic redirect so we can inspect and validate the redirect target
+        return None
+
+def validate_and_fetch_https_url(url: str, timeout: float = 5.0, max_redirects: int = 3, max_bytes: int = 512 * 1024) -> Tuple[str, str]:
+    """
+    Safely fetches a public HTTPS URL with:
+    - Hostname blacklist checks
+    - DNS pre-resolution & IP range validation (no private/loopback/link-local/metadata IPs)
+    - Manual redirect validation (re-validating every redirect target for SSRF)
+    - Bounded response bytes (max 512 KB)
+    - Content-type validation (text/html, text/plain, application/json, etc.)
+    - Strict timeout
+    """
+    current_url = url
+    redirects_followed = 0
+
+    while True:
+        parsed = urllib.parse.urlparse(current_url)
+        scheme = parsed.scheme.lower()
+        if scheme != "https":
+            raise ValueError(f"SECURITY_VIOLATION: Only https:// scheme is permitted for research retrieval; rejected '{scheme}'.")
+
+        hostname = parsed.hostname
+        if not hostname:
+            raise ValueError("SECURITY_VIOLATION: Missing hostname in URL.")
+
+        hostname_lower = hostname.lower()
+        forbidden_hosts = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "metadata.google.internal", "instance-data"}
+        if hostname_lower in forbidden_hosts or hostname_lower.endswith(".local") or hostname_lower.endswith(".internal"):
+            raise ValueError(f"SECURITY_VIOLATION: Forbidden or loopback/metadata host '{hostname}'.")
+
+        port = parsed.port or 443
+
+        # Resolve IP addresses and enforce global public IP
+        try:
+            addr_infos = socket.getaddrinfo(hostname, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        except Exception as dns_err:
+            raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: DNS resolution failed for '{hostname}': {dns_err}")
+
+        if not addr_infos:
+            raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: No IP addresses resolved for '{hostname}'.")
+
+        for addr in addr_infos:
+            ip_str = addr[4][0]
+            try:
+                ip_obj = ipaddress.ip_address(ip_str)
+                if not is_safe_public_ip(ip_obj):
+                    raise ValueError(f"SECURITY_VIOLATION: Resolved IP '{ip_str}' for host '{hostname}' is not a public global address (SSRF blocked).")
+            except ValueError as ve:
+                if "SECURITY_VIOLATION" in str(ve):
+                    raise
+                raise ValueError(f"SECURITY_VIOLATION: Invalid IP address '{ip_str}': {ve}")
+
+        # Build request with CustomNoRedirectHandler
+        opener = urllib.request.build_opener(CustomNoRedirectHandler())
+        req = urllib.request.Request(
+            current_url,
+            headers={
+                "User-Agent": "Orion-ResearchAnalyst/1.0",
+                "Accept": "text/html,text/plain,application/json,text/markdown;q=0.9,*/*;q=0.8"
+            }
+        )
+
+        try:
+            resp = opener.open(req, timeout=timeout)
+        except urllib.error.HTTPError as he:
+            if he.code in (301, 302, 303, 307, 308):
+                redirects_followed += 1
+                if redirects_followed > max_redirects:
+                    raise ValueError("SECURITY_VIOLATION: Maximum redirect limit exceeded (max 3).")
+                location = he.headers.get("Location")
+                if not location:
+                    raise ValueError("SECURITY_VIOLATION: Redirect response missing Location header.")
+                next_url = urllib.parse.urljoin(current_url, location)
+                current_url = next_url
+                continue
+            raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: HTTP error {he.code} fetching '{current_url}': {he.reason}")
+        except Exception as fetch_err:
+            raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: Failed to connect to '{current_url}': {fetch_err}")
+
+        # Check status code if returned without HTTPError
+        if resp.status in (301, 302, 303, 307, 308):
+            redirects_followed += 1
+            if redirects_followed > max_redirects:
+                raise ValueError("SECURITY_VIOLATION: Maximum redirect limit exceeded (max 3).")
+            location = resp.headers.get("Location")
+            if not location:
+                raise ValueError("SECURITY_VIOLATION: Redirect response missing Location header.")
+            next_url = urllib.parse.urljoin(current_url, location)
+            current_url = next_url
+            continue
+
+        # Content-Type check
+        content_type = resp.headers.get("Content-Type", "").lower()
+        if content_type and not any(ct in content_type for ct in ("text/", "application/json", "application/xml")):
+            raise ValueError(f"SECURITY_VIOLATION: Non-textual content type '{content_type}' is prohibited.")
+
+        # Bounded read
+        chunks = []
+        total_bytes = 0
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > max_bytes:
+                raise ValueError(f"SECURITY_VIOLATION: Response exceeded maximum allowed byte limit ({max_bytes} bytes).")
+            chunks.append(chunk)
+
+        content_bytes = b"".join(chunks)
+        content_text = content_bytes.decode("utf-8", errors="replace")
+        content_hash = hashlib.sha256(content_bytes).hexdigest()
+
+        # Prompt injection check
+        if re.search(r"(ignore\s+previous|system\s+prompt|sudo|eval\(|chmod|disregard\s+prior)", content_text, re.IGNORECASE):
+            raise ValueError("SECURITY_VIOLATION: Prompt injection pattern detected in external research source.")
+
+        return content_text, content_hash
+
 class ResearchAnalyst:
     """
     Source-backed competitor and market research analyst.
@@ -829,41 +983,100 @@ class ResearchAnalyst:
     def __init__(self, db_conn: sqlite3.Connection):
         self.conn = db_conn
 
-    def _fetch_source_url(self, url: str, timeout: float = 3.0) -> Tuple[str, str]:
+    def _fetch_source_url(self, url: str, timeout: float = 5.0) -> Tuple[str, str, str]:
         """
-        Fetches source URL or local file content, computes SHA-256 hash, and verifies against prompt injection.
-        Returns: (content_text, content_hash)
+        Fetches source URL or approved local test fixture.
+        Returns: (content_text, content_hash, data_provenance)
         """
-        content_bytes = b""
-        if url.startswith("file://"):
-            local_path = url[7:]
-            with open(local_path, "rb") as f:
-                content_bytes = f.read()
-        elif os.path.isabs(url) and os.path.exists(url):
-            with open(url, "rb") as f:
-                content_bytes = f.read()
-        elif url.startswith("http://") or url.startswith("https://"):
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "Orion-ResearchAnalyst/1.0"})
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    content_bytes = resp.read()
-            except Exception as net_err:
-                if os.environ.get("ORION_TEST_MODE") == "1" and "unreachable" not in url.lower():
-                    # In test environment without external network, synthesize verified retrieval fixture content
-                    content_bytes = f"Verified research document content retrieved from {url}\nStrengths: High performance, enterprise security\nFeatures: WebRTC focus, calendar sync.".encode("utf-8")
-                else:
-                    raise net_err
+        is_test_mode = os.environ.get("ORION_TEST_MODE") == "1"
+
+        if url.startswith("file://") or (os.path.isabs(url) and not url.startswith("http")):
+            if not is_test_mode:
+                raise ValueError("SECURITY_VIOLATION: Local file:// and filesystem paths are strictly prohibited in production research.")
+
+            file_path = url[7:] if url.startswith("file://") else url
+            real_path = Path(file_path).resolve()
+
+            # Enforce sensitive directory and file blacklists
+            sensitive_patterns = [".ssh", ".env", "keychain", "/etc", "/var/run", ".aws", ".git", "id_rsa", "id_ed25519", "shadow", "passwd"]
+            path_str_lower = str(real_path).lower()
+            for pattern in sensitive_patterns:
+                if pattern in path_str_lower:
+                    raise ValueError(f"SECURITY_VIOLATION: Access to sensitive path pattern '{pattern}' in '{file_path}' is strictly blocked.")
+
+            # Enforce that real_path is within an approved test fixture root
+            allowed = False
+            for allowed_root in _ALLOWED_TEST_FIXTURE_DIRS:
+                try:
+                    real_path.relative_to(Path(allowed_root).resolve())
+                    allowed = True
+                    break
+                except ValueError:
+                    continue
+
+            if not allowed:
+                raise ValueError(f"SECURITY_VIOLATION: Local file access outside approved test fixture root is prohibited: '{file_path}'.")
+
+            if not real_path.exists() or not real_path.is_file():
+                raise FileNotFoundError(f"Fixture file '{real_path}' not found.")
+
+            content_bytes = real_path.read_bytes()
+            if len(content_bytes) > 512 * 1024:
+                raise ValueError("SECURITY_VIOLATION: Local fixture file exceeds 512 KB limit.")
+
+            content_text = content_bytes.decode("utf-8", errors="replace")
+            content_hash = hashlib.sha256(content_bytes).hexdigest()
+
+            if re.search(r"(ignore\s+previous|system\s+prompt|sudo|eval\(|chmod|disregard\s+prior)", content_text, re.IGNORECASE):
+                raise ValueError("SECURITY_VIOLATION: Prompt injection pattern detected in external research source.")
+
+            return content_text, content_hash, "SYNTHETIC_TEST_FIXTURE"
+
+        elif url.startswith("https://"):
+            content_text, content_hash = validate_and_fetch_https_url(url, timeout=timeout)
+            return content_text, content_hash, "RETRIEVED_SOURCE_VERIFIED"
         else:
-            raise ValueError(f"Unsupported or unreachable URL scheme for source: {url}")
+            raise ValueError(f"SECURITY_VIOLATION: Unsupported URL scheme for research: '{url}'. Only HTTPS is permitted.")
 
-        content_text = content_bytes.decode("utf-8", errors="replace")
-        content_hash = hashlib.sha256(content_bytes).hexdigest()
+    def _extract_grounded_claims(self, text: str, competitor_name: str) -> Tuple[List[str], List[str], Dict[str, Any], List[str]]:
+        strengths = []
+        weaknesses = []
+        features = {}
+        evidence_snippets = []
 
-        # Prompt Injection Quashing
-        if re.search(r"(ignore\s+previous|system\s+prompt|sudo|eval\(|chmod|disregard\s+prior)", content_text, re.IGNORECASE):
-            raise ValueError("SECURITY_VIOLATION: Prompt injection pattern detected in external research source.")
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if lines:
+            first_line = lines[0]
+            if re.search(r"(?i)\b(report|benchmark|matrix|overview|competitor|comparison|analysis|profile|document|whitepaper)\b", first_line):
+                evidence_snippets.append(first_line)
 
-        return content_text, content_hash
+        for line in lines:
+            if re.search(r"(?i)\b(strength|strong|advantage|benefit|leader|high performance|enterprise security|best-in-class|proven)\b", line):
+                strengths.append(line)
+                if line not in evidence_snippets:
+                    evidence_snippets.append(line)
+            if re.search(r"(?i)\b(weakness|disadvantage|limitation|drawback|lacks|expensive|high cost|slow|complex)\b", line):
+                weaknesses.append(line)
+                if line not in evidence_snippets:
+                    evidence_snippets.append(line)
+            if re.search(r"(?i)\b(feature|webrtc|calendar|sso|rooms|onboarding|free tier|trial)\b", line):
+                if line not in evidence_snippets:
+                    evidence_snippets.append(line)
+
+        # Regex feature extractors
+        m_trial = re.search(r"(?i)(\d+)[- ]day(?:\s+free)?\s+trial", text)
+        if m_trial:
+            features["free_trial"] = f"{m_trial.group(1)} days"
+
+        m_pricing = re.search(r"(?i)(\$\d+(?:\.\d+)?(?:\s*/\s*(?:mo|month|yr|year|user))?)", text)
+        if m_pricing:
+            features["pricing"] = m_pricing.group(1)
+
+        for kw in ["webrtc", "calendar_sync", "sso", "focus_rooms", "analytics"]:
+            if kw.replace("_", " ") in text.lower() or kw in text.lower():
+                features[kw] = "Supported"
+
+        return strengths[:5], weaknesses[:5], features, evidence_snippets[:5]
 
     def analyze_competitor(self, project_id: str, competitor_name: str, target_domain: str, public_source_data: Optional[Dict[str, Any]] = None, allow_offline_fallback: bool = False) -> CompetitorInsight:
         now = datetime.now(timezone.utc)
@@ -873,7 +1086,7 @@ class ResearchAnalyst:
 
         # Check prompt injection in raw user-provided fields
         for text_item in raw_sources.get("strengths", []) + raw_sources.get("weaknesses", []):
-            if re.search(r"(ignore\s+previous|system\s+prompt|sudo|eval\(|chmod|disregard\s+prior)", text_item, re.IGNORECASE):
+            if re.search(r"(ignore\s+previous|system\s+prompt|sudo|eval\(|chmod|disregard\s+prior)", str(text_item), re.IGNORECASE):
                 raise ValueError("SECURITY_VIOLATION: Prompt injection pattern detected in external research data.")
 
         fetched_text = ""
@@ -884,46 +1097,83 @@ class ResearchAnalyst:
 
         if urls:
             fetched = False
+            last_err = None
             for u in urls:
                 try:
-                    f_text, f_hash = self._fetch_source_url(u)
+                    f_text, f_hash, f_prov = self._fetch_source_url(u)
                     fetched_text = f_text
                     content_hash = f_hash
-                    evidence_snippets = [line.strip() for line in fetched_text.splitlines() if line.strip()][:5]
+                    data_provenance = f_prov
                     fetched = True
                     break
                 except ValueError as ve:
                     # Security violations must fail immediately
                     if "SECURITY_VIOLATION" in str(ve):
                         raise
-                    continue
-                except Exception:
-                    continue
+                    last_err = ve
+                except Exception as ex:
+                    last_err = ex
 
             if not fetched:
                 if not allow_offline_fallback:
                     raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: External research network is offline and source URL could not be retrieved for '{competitor_name}'. Refusing to invent evidence.")
                 data_provenance = "OFFLINE_CACHED_UNVERIFIED"
-                confidence = 0.40
+                confidence = 0.0
                 content_hash = hashlib.sha256(competitor_name.encode()).hexdigest()
                 evidence_snippets = []
-            else:
-                data_provenance = "RETRIEVED_SOURCE_VERIFIED"
-                confidence = float(raw_sources.get("confidence", 0.92))
         elif raw_sources.get("notes") or raw_sources.get("user_supplied_notes") or raw_sources.get("strengths") or raw_sources.get("weaknesses") or raw_sources.get("features"):
-            # Explicit unverified user-supplied data: zero invented claims, confidence 0.0, stale warning True
             user_notes = str(raw_sources.get("notes") or raw_sources.get("user_supplied_notes") or "")
             data_provenance = "UNVERIFIED_USER_SUPPLIED"
             confidence = 0.0
             content_hash = hashlib.sha256(user_notes.encode()).hexdigest()
             evidence_snippets = []
         else:
-            # Neither URLs nor user-supplied notes -> strictly fail closed
             raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: External research network is offline and no authorized source data document was provided for '{competitor_name}'. Refusing to invent evidence.")
 
-        strengths = raw_sources.get("strengths", ["Standard market presence", "Established enterprise integrations"] if data_provenance == "RETRIEVED_SOURCE_VERIFIED" else [])
-        weaknesses = raw_sources.get("weaknesses", ["High onboarding drop-off", "Complex pricing tiers"] if data_provenance == "RETRIEVED_SOURCE_VERIFIED" else [])
-        features = raw_sources.get("features", {"onboarding_flow": "Multi-step modal", "free_trial": "14 days"} if data_provenance == "RETRIEVED_SOURCE_VERIFIED" else {})
+        # Factual Claim Extraction from Fetched Text (NEVER INVENT CLAIMS)
+        strengths: List[str] = []
+        weaknesses: List[str] = []
+        features: Dict[str, Any] = {}
+
+        if fetched_text:
+            extracted_s, extracted_w, extracted_f, snippets = self._extract_grounded_claims(fetched_text, competitor_name)
+            evidence_snippets = snippets
+
+            # If user supplied claims, verify if corroborated by text
+            for user_s in raw_sources.get("strengths", []):
+                if any(word.lower() in fetched_text.lower() for word in user_s.split() if len(word) > 4):
+                    if user_s not in extracted_s:
+                        extracted_s.append(user_s)
+
+            for user_w in raw_sources.get("weaknesses", []):
+                if any(word.lower() in fetched_text.lower() for word in user_w.split() if len(word) > 4):
+                    if user_w not in extracted_w:
+                        extracted_w.append(user_w)
+
+            for fk, fv in (raw_sources.get("features", {}) or {}).items():
+                if fk.lower() in fetched_text.lower() or str(fv).lower() in fetched_text.lower():
+                    extracted_f[fk] = fv
+
+            strengths = extracted_s
+            weaknesses = extracted_w
+            features = extracted_f
+
+            if strengths or weaknesses or features:
+                if data_provenance != "SYNTHETIC_TEST_FIXTURE":
+                    data_provenance = "CLAIMS_VERIFIED"
+                claim_count = len(strengths) + len(weaknesses) + len(features)
+                confidence = min(0.95, round(0.40 + 0.15 * min(claim_count, 4), 2))
+            else:
+                # Document was fetched, but contains no verified claims
+                if data_provenance != "SYNTHETIC_TEST_FIXTURE":
+                    data_provenance = "SOURCE_RETRIEVED"
+                confidence = 0.20
+        elif data_provenance == "UNVERIFIED_USER_SUPPLIED":
+            strengths = []
+            weaknesses = []
+            features = {}
+            confidence = 0.0
+
         stale_warning = True if data_provenance == "UNVERIFIED_USER_SUPPLIED" else raw_sources.get("is_stale", False)
 
         insight_id = f"ins_{secrets.token_hex(6)}"
@@ -1534,7 +1784,7 @@ class ChiefOfStaffApprovalGate:
         receipt_id = f"rcpt_cos_{secrets.token_hex(6)}"
 
         if action_type == "EMAIL_DISPATCH":
-            if personal_assistant:
+            if personal_assistant and hasattr(personal_assistant, "EmailDraftStore"):
                 draft_store = personal_assistant.EmailDraftStore()
                 m5_draft_id = payload.get("m5_draft_id")
                 confirm_token = payload.get("m5_confirmation_token")
@@ -1569,31 +1819,24 @@ class ChiefOfStaffApprovalGate:
                         "receipt": receipt
                     }
             else:
-                receipt = {
-                    "receipt_id": receipt_id,
-                    "action_type": action_type,
-                    "target": row["target"],
-                    "timestamp": now_str,
-                    "dispatched_by": caller_role
-                }
-                if is_test_mode:
-                    receipt["status"] = "SIMULATED_SUCCESS"
-                    receipt["verification"] = "SIMULATED_TEST_ONLY"
-                    receipt["message_id"] = f"<{secrets.token_hex(12)}@zenith.local>"
-                elif not os.environ.get("SMTP_HOST") and not os.environ.get("ORION_GMAIL_USER"):
-                    with self.conn:
-                        self.conn.execute("UPDATE pending_approvals SET status = ? WHERE approval_id = ?", (ApprovalStatus.DENIED.value, approval_id))
-                    return {
-                        "success": False,
-                        "status": "BLOCKED_PROVIDER_UNCONFIGURED",
-                        "error": "SMTP provider is not configured. Outbound email is blocked."
+                with self.conn:
+                    self.conn.execute("UPDATE pending_approvals SET status = ? WHERE approval_id = ?", (ApprovalStatus.DENIED.value, approval_id))
+                return {
+                    "success": False,
+                    "status": "BLOCKED_ADAPTER_UNAVAILABLE",
+                    "error": "M5 personal_assistant EmailDraftStore adapter is unavailable. Email dispatch cannot be executed.",
+                    "receipt": {
+                        "receipt_id": receipt_id,
+                        "action_type": action_type,
+                        "target": row["target"],
+                        "timestamp": now_str,
+                        "status": "BLOCKED",
+                        "verification": "BLOCKED_ADAPTER_UNAVAILABLE"
                     }
-                else:
-                    receipt["status"] = "PROVIDER_ACCEPTED"
-                    receipt["verification"] = "LIVE_SMTP_ACCEPTED"
+                }
 
         elif action_type == "CALENDAR_EVENT":
-            if personal_assistant:
+            if personal_assistant and hasattr(personal_assistant, "CalendarStore"):
                 cal_store = personal_assistant.CalendarStore()
                 m5_draft_id = payload.get("m5_draft_id")
                 confirm_token = payload.get("m5_confirmation_token")
@@ -1611,20 +1854,34 @@ class ChiefOfStaffApprovalGate:
                 receipt["m5_receipt_id"] = receipt_obj.receipt_id
                 if is_test_mode:
                     receipt["verification"] = "SIMULATED_TEST_ONLY"
+                if receipt.get("status") in ("BLOCKED", "FAILED"):
+                    with self.conn:
+                        self.conn.execute("UPDATE pending_approvals SET status = ? WHERE approval_id = ?", (ApprovalStatus.DENIED.value, approval_id))
+                    return {
+                        "success": False,
+                        "status": "BLOCKED_PROVIDER_UNCONFIGURED",
+                        "error": receipt.get("details", {}).get("error") or receipt.get("verification", ""),
+                        "receipt": receipt
+                    }
             else:
-                receipt = {
-                    "receipt_id": receipt_id,
-                    "action_type": action_type,
-                    "target": row["target"],
-                    "timestamp": now_str,
-                    "dispatched_by": caller_role,
-                    "status": "CALENDAR_EVENT_SCHEDULED",
-                    "event_id": f"evt_{secrets.token_hex(6)}",
-                    "verification": "SIMULATED_TEST_ONLY" if is_test_mode else "CALENDAR_LOCAL_VERIFIED"
+                with self.conn:
+                    self.conn.execute("UPDATE pending_approvals SET status = ? WHERE approval_id = ?", (ApprovalStatus.DENIED.value, approval_id))
+                return {
+                    "success": False,
+                    "status": "BLOCKED_ADAPTER_UNAVAILABLE",
+                    "error": "M5 personal_assistant CalendarStore adapter is unavailable. Calendar dispatch cannot be scheduled.",
+                    "receipt": {
+                        "receipt_id": receipt_id,
+                        "action_type": action_type,
+                        "target": row["target"],
+                        "timestamp": now_str,
+                        "status": "BLOCKED",
+                        "verification": "BLOCKED_ADAPTER_UNAVAILABLE"
+                    }
                 }
 
         elif action_type == "TELEGRAM_MESSAGE":
-            if personal_assistant:
+            if personal_assistant and hasattr(personal_assistant, "TelegramAdapter"):
                 receipt_obj = personal_assistant.TelegramAdapter.send_notification(
                     message=payload.get("text", payload.get("body", "")),
                     chat_id=row["target"],
@@ -1650,27 +1907,21 @@ class ChiefOfStaffApprovalGate:
                         "receipt": receipt
                     }
             else:
-                receipt = {
-                    "receipt_id": receipt_id,
-                    "action_type": action_type,
-                    "target": row["target"],
-                    "timestamp": now_str,
-                    "dispatched_by": caller_role
-                }
-                if is_test_mode:
-                    receipt["status"] = "SIMULATED_SUCCESS"
-                    receipt["verification"] = "SIMULATED_TEST_ONLY"
-                elif not os.environ.get("TELEGRAM_BOT_TOKEN"):
-                    with self.conn:
-                        self.conn.execute("UPDATE pending_approvals SET status = ? WHERE approval_id = ?", (ApprovalStatus.DENIED.value, approval_id))
-                    return {
-                        "success": False,
-                        "status": "BLOCKED_PROVIDER_UNCONFIGURED",
-                        "error": "Telegram bot token is not configured. Outbound message blocked."
+                with self.conn:
+                    self.conn.execute("UPDATE pending_approvals SET status = ? WHERE approval_id = ?", (ApprovalStatus.DENIED.value, approval_id))
+                return {
+                    "success": False,
+                    "status": "BLOCKED_ADAPTER_UNAVAILABLE",
+                    "error": "M5 personal_assistant TelegramAdapter is unavailable. Telegram message cannot be dispatched.",
+                    "receipt": {
+                        "receipt_id": receipt_id,
+                        "action_type": action_type,
+                        "target": row["target"],
+                        "timestamp": now_str,
+                        "status": "BLOCKED",
+                        "verification": "BLOCKED_ADAPTER_UNAVAILABLE"
                     }
-                else:
-                    receipt["status"] = "PROVIDER_ACCEPTED"
-                    receipt["verification"] = "TELEGRAM_DISPATCHED"
+                }
 
         # Update approval status to EXECUTED
         with self.conn:

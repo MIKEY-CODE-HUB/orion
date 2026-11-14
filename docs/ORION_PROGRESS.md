@@ -215,14 +215,14 @@ gantt
   - **P0.4 Target File Containment & Model Prompt Protection**: Pre- and post-write canonical worktree containment validation, symlink breakout defense, 2MB bounded file size enforcement, model prompt passive data protection (`<existing_code>`), and pre-write syntax validation (`ast.parse` and `node --input-type=module -c -`).
   - **P0.5 Functional QA Failure Evidence Handling**: Functional test failures transition workflow status to `FAILED` with `QA_VERIFICATION_FAILED` status and retain comprehensive failure evidence. Process exit code 0 or model text alone is never treated as completion.
 
-- [x] **Milestone M7: Autonomous Business Operations & Chief-of-Staff (GitHub Issue #22)**:
-  - **P0.1 Multi-Project & Tenant Registry (`src/business_operations.py`)**: Persistent SQLite registry for companies, projects, owners, goals, KPIs, stakeholders, and budgets. Enforces strict tenant isolation: Project A cannot access Project B without authority (`TENANT_ACCESS_DENIED`).
+- [x] **Milestone M7: Autonomous Business Operations & Chief-of-Staff (GitHub Issues #22, #24, #25)**:
+  - **P0.1 Multi-Project & Tenant Registry (`src/business_operations.py`, `src/orion_dashboard.py`)**: Persistent SQLite registry for companies, projects, owners, goals, KPIs, stakeholders, and budgets. Enforces strict tenant isolation: Project A cannot access Project B without authority (`TENANT_ACCESS_DENIED`). Hardened in Issue #25 with server-side session principal binding (`SESSION_METADATA`) and spoofing rejection (`PRINCIPAL_SPOOFING_REJECTED` HTTP 403 on mismatched client `X-Orion-Principal-Id`).
   - **P0.2 Business Planning Engine**: Natural-language objective decomposition into structured goals and sequenced milestone DAGs with assigned specialist owners and deadlines.
-  - **P0.3 Source-Backed Research Analyst**: Competitor discovery requiring authentic citations, verified URLs, retrieval timestamps, and confidence scores. Quashes prompt injections in external web content; fails closed with `BLOCKED_PROVIDER_UNAVAILABLE` when network is offline.
+  - **P0.3 Source-Backed Research Analyst**: Competitor discovery requiring authentic citations, verified URLs, retrieval timestamps, and confidence scores. Quashes prompt injections in external web content. Hardened in Issue #25 with strict SSRF defense (hostname blacklisting, safe public IP validation, loopback/private/cloud metadata rejection, recursive manual redirect verification), local filesystem path prohibition in production, approved test fixture directory confinement, and grounded factual claim extraction (`_extract_grounded_claims`, zero invented strengths/pricing/trials). Fails closed with `BLOCKED_PROVIDER_UNAVAILABLE` when network is offline.
   - **P0.4 Exact Product Analytics Math & Synthetic Labeling**: Ingests CSV session telemetry (`sessions.csv`), validates schemas, flags corrupt rows, and calculates exact mathematical activation and Day-7 cohort retention rates from raw rows. Synthetic test fixtures are explicitly labeled `DATASET_TYPE: SYNTHETIC_TEST_FIXTURE` (`is_synthetic_fixture=True`) and never substituted into production telemetry.
   - **P0.5 Customer Operations & Triage**: Ticket classification (bug, billing, feature, account), sentiment scoring, grounded draft response formulation, and automatic escalation for billing chargebacks or security leaks. Unsolicited mass outreach strictly prohibited.
   - **P0.6 Business Writing & Decision Memos**: Synthesizes Weekly Business Reviews (WBR), strategic 1-page decision memos (options, risks, assumptions), and PRDs with prominent strategic advisory disclaimers.
-  - **P0.7 Chief-of-Staff Scoped Approval Gate**: Draft-first staging for outbound emails, telegram messages, and calendar actions. Dispatches require authentic single-use `AuthorityToken` verification with matching action (`BUSINESS_COMMUNICATION` / `CALENDAR_DISPATCH`) and target scope. Enforces double-send prevention (`DUPLICATE_SUBMISSION_PREVENTED`) and replay protection via consumed nonces.
+  - **P0.7 Chief-of-Staff Scoped Approval Gate**: Draft-first staging for outbound emails, telegram messages, and calendar actions. Dispatches require authentic single-use `AuthorityToken` verification with matching action (`BUSINESS_COMMUNICATION` / `CALENDAR_DISPATCH`) and target scope. Enforces double-send prevention (`DUPLICATE_SUBMISSION_PREVENTED`) and replay protection via consumed nonces. Hardened in Issue #25 with missing adapter fail-closed status (`BLOCKED_ADAPTER_UNAVAILABLE`), purging all fabricated fallback receipts.
   - **P0.8 Cross-Functional Delegation to M6**: Dispatches engineering tasks to M6 specialist engineering agents in isolated git worktrees; verifies independent QA acceptance tests and signed QA certificates.
   - **P0.9 Autonomous Cadence & Wake Recovery**: Durable SQLite operating cadences (Daily Standups, Weekly WBRs, Monthly Reviews) with restart recovery. Documents macOS clamshell sleep limitations.
   - **P0.10 Observability & Emergency Stop Interlock**: Real-time status reporting, central audit log in `business_audit.jsonl`, measured vs estimated cost accounting, and emergency stop circuit breaker immediately halting all operations with `EMERGENCY_STOP_ACTIVE`.
@@ -234,7 +234,7 @@ gantt
 
 | Milestone Suite | Test Suite File | Tests Run | Passed | Skipped | Failed | Status |
 |---|---|---|---|---|---|---|
-| **Milestone M7 (Autonomous Business Ops & Issue #24)** | `tests/test_m7_business_operations.py` | 17 | 17 | 0 | 0 | **PASS** |
+| **Milestone M7 (Autonomous Business Ops & Issues #24, #25)** | `tests/test_m7_business_operations.py` | 21 | 21 | 0 | 0 | **PASS** |
 | Milestone M6 (Autonomous Engineering Org) | `tests/test_m6_engineering_organization.py` | 23 | 23 | 0 | 0 | **PASS** |
 | Milestone M5 (Personal Assistant & Telephony) | `tests/test_m5_personal_assistant.py` | 18 | 18 | 0 | 0 | **PASS** |
 | Milestone M4 (Issues #5, #7, #8) | `tests/test_m4_console_workbench.py` | 17 | 17 | 0 | 0 | **PASS** |
@@ -245,7 +245,7 @@ gantt
 | Self Awareness Probes | `tests/test_self_awareness.py` | 14 | 14 | 0 | 0 | **PASS** |
 | System Lifecycle & Continuity | `tests/test_phase*.py` | 50 | 49 | 1 | 0 | **PASS** |
 | Orion E2E Acceptance | `tests/test_orion_e2e.py` | 8 | 8 | 0 | 0 | **PASS** |
-| **Full Regression Suite** | Discover 19 test suites | **186** | **185** | **1** | **0** | **PASS** |
+| **Full Regression Suite** | Discover 19 test suites | **190** | **189** | **1** | **0** | **PASS** |
 
 Complete documentation recorded in `docs/ORION_M7_BUSINESS_OPERATIONS.md`, `docs/ORION_BUSINESS_GUIDE.md`, and `docs/ORION_M6_ENGINEERING_ORG.md`.
 

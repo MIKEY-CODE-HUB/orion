@@ -214,11 +214,40 @@ All 4 acceptance criteria demos from Issue #22 are fully implemented and verifie
    - `consume_token_nonce(nonce)` transactionally records nonces in SQLite, surviving in-memory cache clears, process restarts, and daemon reboots.
    - Also added `consumed_approval_tokens` table in `business_operations.db` for Chief-of-Staff approval gate defense.
 
+### 4.2 Security & Correctness Remediations (Issue #25)
+
+1. **P0 — Tenant Principal Session Binding & Anti-Spoofing**:
+   - Client-provided `X-Orion-Principal-Id` header is strictly forbidden from dictating caller identity.
+   - Tenant principal identity is bound exclusively to server-authenticated sessions via `SESSION_METADATA[token]["principal_id"]`.
+   - `get_authenticated_principal(request)` extracts the server-bound principal from the `orion_session` cookie. If `X-Orion-Principal-Id` header is supplied and differs from the session principal, request is rejected with HTTP 403 `PRINCIPAL_SPOOFING_REJECTED`. Direct token callers supplying unauthenticated principal headers are also rejected with HTTP 403.
+   - Prevents unauthorized cross-tenant company or project creation, reads, and writes.
+
+2. **P0 — Research Retrieval SSRF & Local File Exfiltration Defense**:
+   - `_fetch_source_url` rejects `file://` and local filesystem paths in production (`SECURITY_VIOLATION`).
+   - In test mode (`ORION_TEST_MODE == "1"`), local fixtures are restricted strictly to approved directories (`tests/fixtures/research` or directories explicitly registered via `register_allowed_test_fixture_dir`). Paths containing sensitive patterns (`.ssh`, `.env`, `keychain`, `/etc`, `passwd`, `.aws`, `.git`, `/var/run`) are blocked with `SECURITY_VIOLATION`. Local fixtures are marked with `data_provenance = "SYNTHETIC_TEST_FIXTURE"`.
+   - HTTPS retrieval (`validate_and_fetch_https_url`):
+     - Validates scheme is strictly HTTPS.
+     - Enforces hostname blacklist (`localhost`, `127.0.0.1`, `::1`, `0.0.0.0`, `metadata.google.internal`, `instance-data`, `.local`, `.internal`).
+     - Pre-resolves DNS and checks all returned IPs with `is_safe_public_ip` (blocking loopback, private RFC-1918, carrier-grade NAT `100.64.0.0/10`, IPv6 unique local `fc00::/7`, link-local `fe80::/10`, and cloud metadata `169.254.0.0/16`).
+     - Follows redirects manually (max 3) with recursive SSRF re-validation on each target URL.
+     - Enforces bounded response payload (max 512 KB), content-type verification, prompt injection scanning, and strict timeouts.
+     - Offline or unreachable HTTPS fails closed with `BLOCKED_PROVIDER_UNAVAILABLE` without synthesizing mock data.
+
+3. **P1 — Grounded Factual Claim Extraction & Zero Hallucination**:
+   - `_extract_grounded_claims()` extracts strengths, weaknesses, and features strictly from retrieved text evidence spans matching factual keywords.
+   - Generic/irrelevant documents (e.g. recipes or unrelated articles) yield zero extracted strengths/weaknesses/features, setting `data_provenance = "SOURCE_RETRIEVED"` and baseline confidence `0.20`.
+   - Verified documents with factual claims set `data_provenance = "CLAIMS_VERIFIED"` with confidence scaled truthfully (0.55 - 0.95) according to corroborating evidence snippets.
+   - Unverified user notes strictly retain `data_provenance = "UNVERIFIED_USER_SUPPLIED"`, confidence `0.0`, and zero invented features.
+
+4. **P1 — Communications Missing Adapter Fallback Always BLOCKED**:
+   - In `ChiefOfStaffApprovalGate.execute_approval()`, removed all fallback logic that fabricated `LIVE_SMTP_ACCEPTED`, `TELEGRAM_DISPATCHED`, or synthetic calendar event IDs when `personal_assistant` adapters are missing.
+   - If `personal_assistant` or specific adapter (`EmailDraftStore`, `CalendarStore`, `TelegramAdapter`) is unavailable, returns `BLOCKED_ADAPTER_UNAVAILABLE` with status `BLOCKED`, updating pending approval to `DENIED`.
+
 ### Test Suite Execution
 ```
 ORION_TEST_MODE=1 /Users/mikey/.openjarvis/.venv/bin/python -m unittest tests.test_m7_business_operations
 ----------------------------------------------------------------------
-Ran 17 tests in 6.920s
+Ran 21 tests in 1.901s
 
 OK
 ```
@@ -227,12 +256,12 @@ OK
 ```
 ORION_TEST_MODE=1 /Users/mikey/.openjarvis/.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 ----------------------------------------------------------------------
-Ran 186 tests in 43.243s
+Ran 190 tests in 25.903s
 
 OK (skipped=1)
 ```
-- **Total Tests Run**: 186
-- **Passed**: 185
+- **Total Tests Run**: 190
+- **Passed**: 189
 - **Skipped**: 1 (Ollama socket in container)
 - **Failed**: 0
 - **Regression Rate**: 0.0%
