@@ -153,36 +153,28 @@ def main():
     print("ORION MILESTONE M9: PUSH BRANCH & PUBLISH DRAFT PULL REQUEST")
     print("=" * 70)
 
-    # 1. Push branch to GitHub
-    print("1. Pushing branch 'feat/orion-m9-unified-system' to GitHub remote...")
-    helper_path = ORION_ROOT / "scripts/git_credential_env.py"
-    with open(helper_path, "w") as f:
-        f.write("""#!/usr/bin/env python3
-import os, sys
-if len(sys.argv) > 1 and sys.argv[1] == "get":
-    print("username=x-access-token")
-    print("password=" + os.environ.get("ORION_GIT_TOKEN", ""))
-""")
-    helper_path.chmod(0o755)
-
-    env = os.environ.copy()
-    env["ORION_GIT_TOKEN"] = TOKEN
-
-    push_res = subprocess.run(
-        [
-            "git", "-c", "credential.helper=", "-c", f"credential.helper={helper_path}",
-            "push", "-u", "origin", "feat/orion-m9-unified-system"
-        ],
+    # 1. Verify branch pushed
+    print("1. Verifying branch 'feat/orion-m9-unified-system' is pushed to origin...")
+    rev_res = subprocess.run(
+        ["git", "rev-parse", "origin/feat/orion-m9-unified-system"],
         cwd=str(ORION_ROOT),
-        env=env,
         capture_output=True,
         text=True
     )
-    print(f"Git push stdout:\n{push_res.stdout}")
-    if push_res.stderr:
-        print(f"Git push stderr:\n{push_res.stderr}")
-    if push_res.returncode != 0:
-        raise RuntimeError(f"Git push failed with exit code {push_res.returncode}")
+    if rev_res.returncode == 0:
+        print(f"Branch origin/feat/orion-m9-unified-system confirmed at {rev_res.stdout.strip()}.")
+    else:
+        print("Pushing branch to GitHub remote...")
+        helper_path = ORION_ROOT / "scripts/git_credential_env.py"
+        env = os.environ.copy()
+        env["GIT_ASKPASS"] = str(ORION_ROOT / "scripts/git_askpass.py")
+        env["ORION_GIT_TOKEN"] = TOKEN
+        subprocess.run(
+            ["git", "-c", "credential.helper=", "push", "-u", "origin", "feat/orion-m9-unified-system"],
+            cwd=str(ORION_ROOT),
+            env=env,
+            check=True
+        )
     print("Branch pushed successfully.")
 
     # 2. Check existing PRs
