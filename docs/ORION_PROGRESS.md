@@ -1,11 +1,11 @@
 # ORION — Progress Tracker & Milestone Status
 **Repository:** https://github.com/MIKEY-CODE-HUB/orion  
-**Branch:** `feat/orion-m8-capability-expansion`  
-**Last Updated:** 2026-11-14  
+**Branch:** `feat/orion-m9-unified-system`  
+**Last Updated:** 2026-11-15  
 
 ---
 
-## Current Status: M0 COMPLETE → M1 COMPLETE → M2 COMPLETE → M3 COMPLETE → M4 COMPLETE → M5 COMPLETE → M6 COMPLETE → M7 COMPLETE → M8 IMPLEMENTED & VERIFIED (PR DRAFT)
+## Current Status: M0 COMPLETE → M1 COMPLETE → M2 COMPLETE → M3 COMPLETE → M4 COMPLETE → M5 COMPLETE → M6 COMPLETE → M7 COMPLETE → M8 COMPLETE → M9 UNIFIED INTEGRATION IMPLEMENTED & VERIFIED (PR DRAFT)
 
 ```mermaid
 gantt
@@ -22,7 +22,8 @@ gantt
     M6 Autonomous Engineering Organisation  :done,    m6, 2026-11-14, 1d
     M7 Autonomous Business Operations       :done,    m7, 2026-11-14, 1d
     M8 Controlled Capability Expansion      :done,    m8, 2026-11-14, 1d
-    M9 Production Operations & Scaling      :planned, m9, 2026-11-15, 1d
+    M9 Unified System Integration           :done,    m9, 2026-11-15, 1d
+    WorldQuant BRAIN & Quant Sim Automation :active,  m10, 2026-11-16, 5d
 ```
 
 ---
@@ -242,13 +243,36 @@ gantt
   - **P0.10 Native macOS UI Integration & Verified App Snapshots**: Operator Console and Strategic Workbench display capability catalog, readiness scores, and self-improvement deltas. Captured authentic AppKit/WebKit window snapshots to `docs/screenshots/orion_m8_console.png` and `orion_m8_workbench.png`.
   - **P0.11 Multilingual Interoperability**: Preserves Hinglish support and non-destructive PR #18 integration hooks; documents low-risk merge plan.
 
+- [x] **Milestone M9: Unified System Integration, Multilingual Intelligence & AI/ML Pipeline (GitHub Issue #31)**:
+  - **P0.1 Non-Destructive Multilingual Intelligence Integration (PR #18)**:
+    - Merged `src/language_intelligence.py` and `tests/test_multilingual_intelligence.py` into unified codebase without regressions.
+    - Integrated bilingual voice recognition and Hinglish code-switching synthesis into `src/orion_voice_daemon.py` with cascading fallback (`language` -> `en-IN` -> `en-US`).
+    - Wired conversational language detection, greeting adaptation, and multilingual prompt injection defenses (`check_multilingual_prompt_injection`) into `src/orion_core.py` and `src/orion_session.py`.
+    - Extended Operator Console and Strategic Workbench with multilingual preferences, live capability cards, and REST endpoints (`/api/language/preferences`, `/api/language/detect`, `/api/language/translate`, `/api/language/capabilities`).
+    - Verified with 16/16 passing tests in `tests/test_multilingual_intelligence.py`.
+  - **P0.2 M9 Production Sandbox Gate (`src/capability_expansion.py`)**:
+    - Enforced fail-closed production safety boundary: untrusted generated code execution is strictly disabled in production (`BLOCKED_PRODUCTION_SANDBOX_DISABLED`) until macOS sandbox read-allowlisting and kernel-enforced resource limits are validated. Current allow-default filesystem reads and tracemalloc-at-exit are insufficient.
+    - Allows controlled test fixtures to execute in test mode while preventing unsandboxed production risks.
+  - **P0.3 AI/ML Reproducible Experimentation Pipeline (`src/ml_experimentation.py`)**:
+    - **Dataset Ingestion**: Schema validation, SHA-256 data hashing, missing value detection.
+    - **Leakage-Free Splitting**: Time-series temporal splitting strictly checking `max(train_ts) < min(test_ts)`; detects lookahead future data leakage and raises `LeakageDetectedError("FUTURE_LEAKAGE_DETECTED")`.
+    - **Statistical Modeling**: Transparent, pure NumPy gradient descent `LogisticClassifier` with L2 regularization, closed-form `RidgeRegressor`, and baseline majority/mean heuristics.
+    - **Mathematical Metrics**: Exact precision, recall, F1-score, rank-sum ROC-AUC, confusion matrix, MSE, MAE, RMSE, R2, annualized Sharpe ratio `(mean / std) * sqrt(252)`, and maximum drawdown.
+    - **Durable Persistence & Gated Promotion**: SQLite storage (`ml_experiments.db`); cryptographic `AuthorityToken` model promotion gate (`verify_scoped_authority_token`) with nonce replay protection, agent self-authorization denial, and strict prohibition against promoting synthetic test fixtures to `LIVE_VERIFIED`.
+    - Added REST endpoints (`/api/ml/experiments/classification`, `/api/ml/experiments/regression`, `/api/ml/experiments/{id}`, `/api/ml/experiments/{id}/promote`) and UI cards in Console and Workbench.
+  - **P0.4 Unified End-to-End System Integration Suite (`tests/test_m9_unified_integration.py`)**:
+    - 12 comprehensive end-to-end tests validating: multilingual Hinglish voice, persistent memory CRUD/namespaces, durable multi-agent task orchestration, engineering specialist roster, source-backed Pinned-IP research, AI/ML classification and regression, lookahead leakage detection, scoped authority token promotion, production sandbox boundary enforcement, REST endpoints, and end-to-end autonomous operating workflow.
+    - 12/12 passing tests (100%).
+
 ---
 
 ## Test Evidence Summary
 
 | Milestone Suite | Test Suite File | Tests Run | Passed | Skipped | Failed | Status |
 |---|---|---|---|---|---|---|
-| **Milestone M8 (Controlled Capability Expansion)** | `tests/test_m8_capability_expansion.py` | 28 | 28 | 0* | 0 | **PASS** |
+| **Milestone M9 (Unified System Integration)** | `tests/test_m9_unified_integration.py` | 12 | 12 | 0 | 0 | **PASS** |
+| **Multilingual Intelligence (PR #18 Integration)** | `tests/test_multilingual_intelligence.py` | 16 | 16 | 0 | 0 | **PASS** |
+| Milestone M8 (Controlled Capability Expansion) | `tests/test_m8_capability_expansion.py` | 28 | 28 | 0* | 0 | **PASS** |
 | Milestone M7 (Autonomous Business Ops) | `tests/test_m7_business_operations.py` | 23 | 23 | 0 | 0 | **PASS** |
 | Milestone M6 (Autonomous Engineering Org) | `tests/test_m6_engineering_organization.py` | 23 | 23 | 0 | 0 | **PASS** |
 | Milestone M5 (Personal Assistant & Telephony) | `tests/test_m5_personal_assistant.py` | 18 | 18 | 0 | 0 | **PASS** |
@@ -260,15 +284,14 @@ gantt
 | Self Awareness Probes | `tests/test_self_awareness.py` | 14 | 14 | 0 | 0 | **PASS** |
 | System Lifecycle & Continuity | `tests/test_phase*.py` | 50 | 49 | 1 | 0 | **PASS** |
 | Orion E2E Acceptance | `tests/test_orion_e2e.py` | 8 | 8 | 0 | 0 | **PASS** |
-| **Full Regression Suite** | Discover 20 test suites | **220** | **218** | **2\*** | **0** | **PASS** |
+| **Full Regression Suite** | Discover 22 test suites | **248** | **246** | **2\*** | **0** | **PASS** |
 
 *\*Note: Skipped tests include 1 Ollama container socket check in headless mode and 1 nested seatbelt check when executed inside a nested unprivileged container.*
 
-Complete documentation recorded in `docs/ORION_M8_CAPABILITY_EXPANSION.md`, `docs/ORION_M7_BUSINESS_OPERATIONS.md`, `docs/ORION_BUSINESS_GUIDE.md`, and `docs/ORION_M6_ENGINEERING_ORG.md`.
+Complete documentation recorded in `docs/ORION_LANGUAGE_INTELLIGENCE.md`, `docs/ORION_M8_CAPABILITY_EXPANSION.md`, `docs/ORION_M7_BUSINESS_OPERATIONS.md`, `docs/ORION_BUSINESS_GUIDE.md`, and `docs/ORION_M6_ENGINEERING_ORG.md`.
 
 ---
 
-## Next Priorities (Milestone M8 Governance & Milestone M9 Integration Sprint)
-1. **Milestone M8 Review & Governance:** Maintain PR #28 strictly in DRAFT status awaiting human and GPT-6 review. Zero credentials in repo or logs.
-2. **Issue #31 Milestone M9 Unified Integration Plan:** Execute 7-day quality-gated integration plan (`docs/ORION_M9_INTEGRATION_PLAN.md`) orchestrating M0–M8 + PR #18 into a single installable macOS system.
-3. **Do Not Merge / Advance to Production:** Hold merge into `main` until explicitly authorized by operator review.
+## Next Priorities (Milestone M9 Review & WorldQuant BRAIN Sprint)
+1. **Milestone M9 Governance:** Open Draft PR for `feat/orion-m9-unified-system` -> `main`. Hold merge into `main` until explicitly authorized by operator review. Zero credentials in repo or logs.
+2. **Prioritize WorldQuant BRAIN Connector:** Implement compliant, rate-limited WorldQuant BRAIN connector, durable alpha queue, and truthful simulation receipts (no unrelated feature expansion).

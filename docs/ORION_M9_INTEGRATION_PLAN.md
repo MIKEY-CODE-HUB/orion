@@ -65,12 +65,14 @@ graph TD
   - Truthful provenance enforced: test mocks and templates never advance to `LIVE_VERIFIED`.
 
 ### Workstream 2: Core M9 Unified Integration & Multilingual Intelligence (Day 2 - 16 Nov)
+- **Status:** **COMPLETE** (PR #18 safely integrated into `feat/orion-m9-unified-system`).
 - **Scope:** Branch creation `feat/orion-m9-unified-system` from `feat/orion-m8-capability-expansion`. Controlled, non-destructive cherry-pick/merge of `src/language_intelligence.py` and `tests/test_multilingual_intelligence.py` from PR #18.
 - **Components Integrated:**
-  - `src/orion_voice_daemon.py`: Bilingual wake-word detection (*"Hey Orion"*, *"Namaste Orion"*), automatic language detection, and Hinglish speech synthesis.
-  - `src/orion_session.py`: Persistent conversation memory retaining cross-session context in SQLite.
+  - `src/orion_voice_daemon.py`: Bilingual wake-word detection (*"Hey Orion"*, *"Namaste Orion"*), automatic language detection, and Hinglish speech synthesis with cascading fallback.
+  - `src/orion_session.py`: Persistent conversation memory retaining cross-session context in SQLite with multilingual greetings and language detection.
+  - `src/capability_expansion.py`: Production sandbox safety gate (`BLOCKED_PRODUCTION_SANDBOX_DISABLED`) strictly disabling untrusted generated code in production until macOS sandbox read-allowlisting and kernel resource limits are validated.
   - Dual Native UI: Both Operator Console (8428) and Strategic Workbench (8429) active with real-time multilingual status and capability health indicators.
-- **Quality Gate:** Full test suite execution including bilingual voice and multi-tenant isolation tests. Zero regressions across M0–M8 (220+ passing tests).
+- **Quality Gate:** Full test suite execution including bilingual voice and multi-tenant isolation tests. Zero regressions across M0–M8 (248 tests passing, 0 failures).
 
 ### Workstream 3: Real Full-Stack Feature Lifecycle (Day 3 - 17 Nov)
 - **Scope:** Autonomous implementation of a genuine, end-to-end full-stack feature within an unfamiliar isolated repository fixture.
@@ -82,13 +84,15 @@ graph TD
 - **Quality Gate:** Real pull request opened with automated QA certificate, 100% passing tests, and scoped human approval required before staging deployment.
 
 ### Workstream 4: AI/ML Reproducible Experimentation Pipeline (Day 3/4 - 17-18 Nov)
+- **Status:** **COMPLETE** (Implemented in `src/ml_experimentation.py` and verified via `tests/test_m9_unified_integration.py`).
 - **Scope:** Verifiable machine learning experimentation engine.
 - **Workflow:**
-  1. Dataset Ingestion: Ingests raw structured tabular dataset (e.g. financial returns or customer churn).
-  2. Integrity & Leakage Auditing: Validates temporal ordering (no future leakage in cross-validation), feature distributions, and missingness.
-  3. Model Training & Evaluation: Evaluates baseline heuristic vs. ML models (e.g. LightGBM/Scikit-Learn).
-  4. Comparative Report: Emits structured evaluation report (`accuracy`, `precision`, `recall`, `F1`, `ROC-AUC`, Sharpe ratio) with truthful confidence metrics.
-- **Quality Gate:** Deterministic replay of training run yielding identical evaluation scores within floating-point epsilon; explicit synthetic data labeling.
+  1. Dataset Ingestion: Ingests raw structured tabular dataset with SHA-256 data hashing and schema validation.
+  2. Integrity & Leakage Auditing: Validates temporal ordering (`max(train_ts) < min(test_ts)`), strictly raising `LeakageDetectedError("FUTURE_LEAKAGE_DETECTED")` on lookahead violation.
+  3. Model Training & Evaluation: Evaluates baseline heuristics (MajorityClassifier, MeanRegressor) vs. statistical ML models (pure NumPy `LogisticClassifier` with L2 regularization, closed-form `RidgeRegressor`).
+  4. Comparative Report & Financial Metrics: Emits structured evaluation report (`accuracy`, `precision`, `recall`, `F1`, `ROC-AUC`, `MSE`, `RMSE`, `R2`, annualized Sharpe ratio `(mean / std) * sqrt(252)`, max drawdown).
+  5. Cryptographic Model Promotion Gate: Action and target bound `AuthorityToken` verification (`action="ML_MODEL_PROMOTION"`), consumed nonce replay defense, agent self-authorization denial, and prohibition against promoting `SYNTHETIC_TEST_FIXTURE` to `LIVE_VERIFIED`.
+- **Quality Gate:** Deterministic replay yielding identical scores; explicit synthetic data labeling; 100% passing tests in `tests/test_m9_unified_integration.py`.
 
 ### Workstream 5: WorldQuant BRAIN Simulation Automation (Day 4/5 - 18-19 Nov)
 - **Scope:** Autonomous, compliant alpha simulation management for WorldQuant BRAIN.

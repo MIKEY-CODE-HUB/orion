@@ -1034,11 +1034,24 @@ class OSSandboxDriver:
     3. Fail-closed: raises SandboxUnavailableError / reports BLOCKED_SANDBOX_UNAVAILABLE when no real OS sandbox is available.
     """
     _OVERRIDE_SEATBELT_USABLE: Optional[bool] = None
+    _READ_ALLOWLISTING_VALIDATED: bool = False
+    _KERNEL_RESOURCE_LIMITS_VALIDATED: bool = False
 
     @classmethod
     def set_seatbelt_override(cls, usable: Optional[bool]) -> None:
         """Allows tests to simulate sandbox availability or outage."""
         cls._OVERRIDE_SEATBELT_USABLE = usable
+
+    @classmethod
+    def is_production_sandbox_validated(cls) -> bool:
+        """Returns True only when both strict read-allowlisting and kernel-enforced resource limits are validated."""
+        return cls._READ_ALLOWLISTING_VALIDATED and cls._KERNEL_RESOURCE_LIMITS_VALIDATED
+
+    @classmethod
+    def set_production_validation_status(cls, read_allowlist: bool, kernel_limits: bool) -> None:
+        """Allows test harnesses to simulate validation status for read-allowlisting and kernel limits."""
+        cls._READ_ALLOWLISTING_VALIDATED = read_allowlist
+        cls._KERNEL_RESOURCE_LIMITS_VALIDATED = kernel_limits
 
     @classmethod
     def is_seatbelt_available(cls) -> bool:
@@ -1234,6 +1247,23 @@ atexit.register(_check_orion_mem_limit)
 
             env = self._get_sanitized_env(wt)
             sandbox_type, is_avail = self.sandbox_driver.detect_sandbox_type()
+
+            # Milestone M9 Security Gate: Untrusted generated-code execution is strictly disabled
+            # in production until macOS sandbox read allowlisting and kernel-enforced resource limits are validated.
+            is_test_mode = os.environ.get("ORION_TEST_MODE") == "1"
+            if trust_level == "UNTRUSTED" and (execution_mode == "PRODUCTION_CANDIDATE" or os.environ.get("ORION_ENV") == "production"):
+                if not is_test_mode and not self.sandbox_driver.is_production_sandbox_validated():
+                    return {
+                        "success": False,
+                        "exit_code": -4,
+                        "stdout": "",
+                        "stderr": "BLOCKED_PRODUCTION_SANDBOX_DISABLED: Untrusted generated-code execution is disabled in production until macOS sandbox read allowlisting and kernel-enforced resource limits are validated. Current allow-default filesystem reads and tracemalloc-at-exit are insufficient.",
+                        "latency_sec": 0.0,
+                        "receipt": None,
+                        "error": "BLOCKED_PRODUCTION_SANDBOX_DISABLED",
+                        "os_sandbox_enforced": False,
+                        "sandbox_type": SandboxType.NONE.value
+                    }
 
             # Fail closed for untrusted code if real OS sandbox is not available
             if trust_level == "UNTRUSTED" and execution_mode != "TEST_FIXTURE_ONLY":

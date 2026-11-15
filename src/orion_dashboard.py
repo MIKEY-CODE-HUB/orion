@@ -46,6 +46,8 @@ import personal_assistant
 import engineering_org
 import business_operations
 import capability_expansion
+import language_intelligence
+import ml_experimentation
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -2548,6 +2550,202 @@ async def m8_demo_e2e_json_normalizer(request: Request):
         return JSONResponse(res)
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=400)
+
+
+# ----------------------------------------------------------------------
+# Multilingual Language Intelligence Endpoints (Issue #16 / Issue #19)
+# ----------------------------------------------------------------------
+
+@app.get("/api/language/preferences")
+async def get_language_preferences(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    prefs = language_intelligence.language_policy.get_preferences()
+    return JSONResponse({"success": True, "preferences": prefs.to_dict()})
+
+@app.post("/api/language/preferences")
+async def update_language_preferences(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+
+    updated = language_intelligence.language_policy.update_preferences(
+        default_language=body.get("default_language"),
+        reply_mode=body.get("reply_mode"),
+        current_session_language=body.get("current_session_language"),
+        voice_language=body.get("voice_language"),
+        preferred_native_voice=body.get("preferred_native_voice"),
+        translation_mode=body.get("translation_mode")
+    )
+    await broadcast_m4_event({
+        "type": "language_preferences_updated",
+        "preferences": updated.to_dict()
+    })
+    return JSONResponse({"success": True, "preferences": updated.to_dict()})
+
+@app.post("/api/language/detect")
+async def detect_utterance_language(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    text = body.get("text", "")
+    res = language_intelligence.detect_language(text)
+    return JSONResponse({"success": True, "detection": res.to_dict()})
+
+@app.post("/api/language/translate")
+async def translate_endpoint(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    text = body.get("text", "").strip()
+    target_lang = body.get("target_language", "english").strip()
+    source_lang = body.get("source_language")
+
+    res = language_intelligence.translate_text(text, target_lang, source_lang)
+    if not res.get("success"):
+        return JSONResponse(res, status_code=400)
+    return JSONResponse(res)
+
+@app.get("/api/language/capabilities")
+async def get_language_capabilities(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    matrix = {
+        k: v.to_dict()
+        for k, v in language_intelligence.get_runtime_provider_matrix().items()
+    }
+    return JSONResponse({"success": True, "capabilities": matrix})
+
+
+# ----------------------------------------------------------------------
+# AI/ML Experimentation Pipeline Endpoints (Issue #31 Milestone M9)
+# ----------------------------------------------------------------------
+
+@app.post("/api/ml/experiments/classification")
+async def run_ml_classification(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+
+    csv_text = body.get("csv_data", "").strip()
+    target_column = body.get("target_column", "").strip()
+    name = body.get("name", "classification_experiment")
+    timestamp_column = body.get("timestamp_column")
+    test_ratio = float(body.get("test_ratio", 0.25))
+    hyperparameters = body.get("hyperparameters")
+    provenance = body.get("data_provenance", "LIVE_VERIFIED")
+
+    if not csv_text or not target_column:
+        raise HTTPException(status_code=400, detail="csv_data and target_column are required.")
+
+    try:
+        pipe = ml_experimentation.get_ml_pipeline()
+        record = pipe.run_classification_experiment(
+            csv_text=csv_text,
+            target_column=target_column,
+            name=name,
+            timestamp_column=timestamp_column,
+            test_ratio=test_ratio,
+            hyperparameters=hyperparameters,
+            provenance=provenance
+        )
+        return JSONResponse({"success": True, "experiment": record.to_dict()})
+    except ml_experimentation.LeakageDetectedError as e:
+        return JSONResponse({"success": False, "error": str(e), "code": "LEAKAGE_DETECTED"}, status_code=400)
+    except ml_experimentation.DatasetValidationError as e:
+        return JSONResponse({"success": False, "error": str(e), "code": "DATASET_VALIDATION_ERROR"}, status_code=400)
+    except Exception as e:
+        return JSONResponse({"success": False, "error": str(e)}, status_code=500)
+
+@app.post("/api/ml/experiments/regression")
+async def run_ml_regression(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+
+    csv_text = body.get("csv_data", "").strip()
+    target_column = body.get("target_column", "").strip()
+    name = body.get("name", "quant_regression_experiment")
+    timestamp_column = body.get("timestamp_column")
+    test_ratio = float(body.get("test_ratio", 0.25))
+    hyperparameters = body.get("hyperparameters")
+    provenance = body.get("data_provenance", "LIVE_VERIFIED")
+
+    if not csv_text or not target_column:
+        raise HTTPException(status_code=400, detail="csv_data and target_column are required.")
+
+    try:
+        pipe = ml_experimentation.get_ml_pipeline()
+        record = pipe.run_regression_experiment(
+            csv_text=csv_text,
+            target_column=target_column,
+            name=name,
+            timestamp_column=timestamp_column,
+            test_ratio=test_ratio,
+            hyperparameters=hyperparameters,
+            provenance=provenance
+        )
+        return JSONResponse({"success": True, "experiment": record.to_dict()})
+    except ml_experimentation.LeakageDetectedError as e:
+        return JSONResponse({"success": False, "error": str(e), "code": "LEAKAGE_DETECTED"}, status_code=400)
+    except ml_experimentation.DatasetValidationError as e:
+        return JSONResponse({"success": False, "error": str(e), "code": "DATASET_VALIDATION_ERROR"}, status_code=400)
+    except Exception as e:
+        return JSONResponse({"success": False, "error": str(e)}, status_code=500)
+
+@app.get("/api/ml/experiments/{experiment_id}")
+async def get_ml_experiment(request: Request, experiment_id: str):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    pipe = ml_experimentation.get_ml_pipeline()
+    record = pipe.get_experiment(experiment_id)
+    if not record:
+        raise HTTPException(status_code=404, detail=f"Experiment '{experiment_id}' not found.")
+    return JSONResponse({"success": True, "experiment": record.to_dict()})
+
+@app.post("/api/ml/experiments/{experiment_id}/promote")
+async def promote_ml_model(request: Request, experiment_id: str):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+
+    target_stage = body.get("target_stage", "CANDIDATE")
+    authority_token = body.get("authority_token")
+    if not authority_token:
+        raise HTTPException(status_code=400, detail="authority_token is required for model promotion.")
+
+    try:
+        pipe = ml_experimentation.get_ml_pipeline()
+        res = pipe.promote_model_to_production(
+            experiment_id=experiment_id,
+            target_stage=target_stage,
+            authority_token=authority_token
+        )
+        return JSONResponse(res)
+    except ml_experimentation.MLSecurityError as e:
+        return JSONResponse({"success": False, "error": str(e), "code": "SECURITY_VIOLATION"}, status_code=403)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        return JSONResponse({"success": False, "error": str(e)}, status_code=500)
 
 
 if __name__ == "__main__":
