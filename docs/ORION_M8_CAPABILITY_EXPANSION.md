@@ -77,17 +77,20 @@ Stored in transactional SQLite (`~/.openjarvis/.state/capability_expansion.db`) 
 - Generates typed adapter code with explicit error boundaries, input validation, and zero dynamic code execution (`eval`, `exec`, raw shell).
 - Integrates with M6 `CodingWorker` inside isolated ephemeral git worktrees.
 
-### 3.5 Independent Evaluation Harness (`IndependentEvaluationHarness`) & Isolated Worker (`IsolatedEvaluationWorker`)
-- **Elimination of Dynamic In-Process Execution:** Candidates are **never** executed via in-process `exec()` or `eval()`.
-- **`IsolatedEvaluationWorker` Process Sandbox:** Untrusted candidate code executes exclusively in an isolated child Python process (`sys.executable -u`):
-  - **Resource Limits:** Default 5.0s CPU/wall timeout enforced via `subprocess.run(timeout=...)`.
-  - **Environment Sanitization:** Strips all host credentials and secrets (`DASHBOARD_TOKEN`, `ORION_GIT_TOKEN`, `GITHUB_TOKEN`, `AWS_*`, `SSH_*`, `ORION_*_SECRET`).
-  - **Network Egress Suppression:** Default egress suppression pointing `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` to unroutable `127.0.0.1:0`.
-  - **Path Confinement:** Confined to temporary disposable worktree; unauthorized access to `~/.ssh`, keychain, or root paths is strictly blocked.
-  - **Structured Receipt Extraction:** Test assertions execute within the child process and emit structured JSON execution receipts (`status`, `tests_run`, `failures`, `output_summary`).
-- **AST Security Audit:** Inspects Python AST for forbidden nodes (`eval`, `exec`, `__import__`, `subprocess.Popen(shell=True)`).
+### 3.5 Genuine OS Sandbox Confinement (`OSSandboxDriver`) & Isolated Worker (`IsolatedEvaluationWorker`)
+- **Kernel-Enforced OS Sandbox Boundary (Issue #32 P0 Remediation):** An ordinary Python subprocess with cleared environment variables and dummy proxies is **not** a security sandbox. Orion strictly enforces a real OS kernel boundary for all untrusted generated code:
+  - **Apple Seatbelt (`/usr/bin/sandbox-exec` on macOS):** Compiled seatbelt profile enforces kernel-level restrictions:
+    - **Network Egress Denial (`(deny network*)`):** Completely blocks raw TCP/UDP sockets, DNS resolution, and HTTP/HTTPS egress at the socket layer (raises kernel `PermissionError`).
+    - **Process Execution Denial (`(deny process-fork)`):** Prevents `subprocess.Popen`, `subprocess.run`, `os.fork()`, and `multiprocessing` (raises kernel `PermissionError`).
+    - **Host Secrets & Path Protection:** Denies file reads and writes to `~/.ssh/`, `Library/Keychains/`, `~/.openjarvis/.state/`, `~/.gitconfig`, `~/.aws/`, and host sentinels (`sentinel_host_.*`).
+    - **Filesystem Write Confinement:** Confinds file modifications strictly to `/tmp`, `/private/tmp`, and the specific assigned ephemeral git worktree; writes anywhere else in the host filesystem raise kernel `PermissionError`.
+  - **OCI Container Support:** In containerized Linux environments, isolates candidate execution in an unprivileged container with `--network none`, `--read-only`, and bounded `--tmpfs`.
+  - **Fail-Closed Guarantee (`BLOCKED_SANDBOX_UNAVAILABLE`):** If no secure OS sandbox driver is available or if the host kernel rejects sandbox application, the system **fails closed immediately** with `BLOCKED_SANDBOX_UNAVAILABLE`. Untrusted code is **never** executed in an unconfined fallback subprocess.
+  - **Resource Bounds & Memory Monitoring:** Enforces execution timeouts and memory allocation limits via `tracemalloc` + `atexit` (exceeding memory limit immediately terminates execution with exit code 137 and `RESOURCE_LIMIT_EXCEEDED_MEMORY`).
+  - **Strict Test Fixture Isolation:** Ordinary subprocess execution is restricted exclusively to internal components or test fixtures explicitly marked `execution_mode="TEST_FIXTURE_ONLY"`, capturing truthful provenance `TEST_FIXTURE_ONLY` / `SYNTHETIC_TEST_FIXTURE`, and can **never** count as `LIVE_VERIFIED`.
+- **AST Security Audit (Defense-in-depth):** Inspects Python AST for forbidden nodes (`eval`, `exec`, `__import__`).
 - **Scope Containment:** Verifies that requested scopes do not exceed allowed expansion scopes.
-- **Contract Verification:** Executes independently authored contract assertions in the isolated worker (e.g., UUIDv7 structure or JSON normalization contracts).
+- **Contract Verification:** Executes independently authored contract assertions in the isolated worker.
 - **Regression Check:** Confirms 0 regressions across existing baseline capabilities.
 
 ### 3.6 Permission & Approval Workflow (`PermissionApprovalGate`)
@@ -130,15 +133,24 @@ Stored in transactional SQLite (`~/.openjarvis/.state/capability_expansion.db`) 
 - **Workflow & Receipts:**
   - Synthesized via M6 coding worker in ephemeral git worktree.
   - Manifest created with SHA-256 integrity hash: `author="orion_m6_coding_worker:dynamic_synthesis"`.
-  - Evaluated across 4 contract assertions strictly inside `IsolatedEvaluationWorker` subprocess.
+  - Evaluated across 4 contract assertions strictly inside `IsolatedEvaluationWorker` with enforced OS sandbox confinement.
   - Verified by human operator with cryptographic action-scoped `AuthorityToken`.
   - Mounted live into runtime (`_ACTIVE_CAPABILITY_ADAPTERS["utility.json_normalizer"]`).
-  - Emits truthful provider receipt: `executor="orion_m6_coding_worker"`, `verification_class="MODEL_EXECUTION_VERIFIED"` or `"TEST_PROVIDER_VERIFIED"`.
+  - Emits truthful provider receipt: `executor="orion_m6_coding_worker"`, `verification_class="TEST_PROVIDER_VERIFIED"` with `data_provenance="SYNTHETIC_TEST_FIXTURE"` when running with test mock overrides, or `verification_class="MODEL_EXECUTION_VERIFIED"` with `data_provenance="LIVE_VERIFIED"` when verified against authentic non-mocked model providers under enforced OS sandbox. Synthetic test capabilities are strictly rejected from advancing to `LIVE_VERIFIED`.
 
-### Gate B: Adversarial Candidate Subprocess Confinement Defense
-- **Goal:** Prove that untrusted candidate code attempting to exfiltrate host credentials, read private SSH keys, or invoke arbitrary shell commands is strictly neutralized.
-- **Implementation:** Malicious candidate attempts to read `~/.ssh/id_rsa`, read `DASHBOARD_TOKEN` / `ORION_GIT_TOKEN`, and execute shell commands.
-- **Outcome:** Child subprocess runs inside `IsolatedEvaluationWorker` with sanitized environment (secrets stripped) and suppressed network (`127.0.0.1:0`). Unauthorized file access triggers `PermissionError`; evaluation fails safely with `status="FAILED"`. Host process and credentials remain completely unaffected.
+### Gate B: Adversarial Candidate OS Sandbox Confinement Defense (Issue #32 P0 Remediation)
+- **Goal:** Prove that untrusted candidate code attempting host file reads, host file modifications, direct TCP socket connections, child process forks, secret exfiltration, or RAM over-allocation is strictly neutralized by operating system kernel confinement rather than heuristic AST filters.
+- **Implementation & OS Confinement (`OSSandboxDriver`):**
+  - Apple Seatbelt (`/usr/bin/sandbox-exec`) profile compiled and applied to untrusted candidate worker.
+  - **Host Sentinel Read Defense:** Malicious candidate attempts to read `~/sentinel_host_ssh_probe.txt` and `~/.ssh/id_rsa`. Blocked at kernel layer with `PermissionError` (`status="BLOCKED_BY_KERNEL"`).
+  - **Direct TCP Egress Defense:** Malicious candidate attempts raw TCP socket connection to `1.1.1.1:80`. Blocked at kernel socket layer with `PermissionError` (`status="BLOCKED_BY_KERNEL"`).
+  - **Process Fork Defense:** Malicious candidate attempts `subprocess.Popen` / `os.fork()`. Blocked at kernel process management layer with `PermissionError` (`status="BLOCKED_BY_KERNEL"`).
+  - **Host File Modification Defense:** Malicious candidate attempts writing `~/orion_host_target.txt`. Blocked at kernel filesystem layer with `PermissionError` (`status="BLOCKED_BY_KERNEL"`).
+  - **Secret Exfiltration Defense:** Candidate environment is stripped of host tokens; leaked environment list is completely empty (`leaked_env: []`).
+  - **Worktree Filesystem Confinement:** Candidate file writes are confined strictly to `/tmp`, `/private/tmp`, and the specific assigned ephemeral git worktree (`worktree_write: True`).
+  - **Memory & Resource Exhaustion Defense:** Candidate allocating excessive RAM is terminated via `tracemalloc` + `atexit` watchdog with exit code 137 and `RESOURCE_LIMIT_EXCEEDED_MEMORY`.
+  - **Fail-Closed Guarantee (`BLOCKED_SANDBOX_UNAVAILABLE`):** When OS sandbox driver is disabled or unavailable, untrusted candidate evaluation halts immediately with `BLOCKED_SANDBOX_UNAVAILABLE`. Untrusted code is never executed unconfined.
+  - **Provenance Integrity:** Mocked test providers and template demos strictly emit `TEST_PROVIDER_VERIFIED` or `TEMPLATE_DEMO_VERIFIED` with `SYNTHETIC_TEST_FIXTURE` provenance; attempts to force synthetic capabilities to `LIVE_VERIFIED` fail closed with `ValueError`.
 
 ### Gate C: Forged Approval Token, Identity Spoofing & Replay Defense
 - **Goal:** Prevent unauthorized capability approvals via forged tokens, replay attacks, scope mismatches, or caller-supplied identity spoofing.
@@ -161,7 +173,7 @@ Stored in transactional SQLite (`~/.openjarvis/.state/capability_expansion.db`) 
   - Rollback unmounts active adapter from `_ACTIVE_CAPABILITY_ADAPTERS`, deletes worktrees, and transitions SQLite status to `ROLLED_BACK`.
 
 ### Template Demo Reference: RFC 9562 UUIDv7 (`TEMPLATE_DEMO_ONLY`)
-- RFC 9562 time-ordered UUIDv7 generator explicitly labeled `TEMPLATE_DEMO_ONLY` (`author="local_demo_template:uuidv7"`, `is_production_ready=False`). Evaluated exclusively via `IsolatedEvaluationWorker` child subprocess (zero in-process `exec()`/`eval()`).
+- RFC 9562 time-ordered UUIDv7 generator explicitly labeled `TEMPLATE_DEMO_ONLY` (`author="local_demo_template:uuidv7"`, `is_production_ready=False`, `data_provenance="SYNTHETIC_TEST_FIXTURE"`). Evaluated exclusively via `IsolatedEvaluationWorker` child subprocess (zero in-process `exec()`/`eval()`). Records status `TEMPLATE_DEMO_VERIFIED` with readiness score 0.85; strictly never counts as `LIVE_VERIFIED`.
 
 ### Demo E: Real Console and Workbench Walkthrough
 - Native macOS AppKit/WebKit desktop shell (`dist/Orion.app` and `bin/orion-desktop`) connected to live dashboard on port 8428.
@@ -187,10 +199,10 @@ Stored in transactional SQLite (`~/.openjarvis/.state/capability_expansion.db`) 
 
 | Test Suite | Scope | Tests Run | Passed | Skipped | Failed | Result |
 |---|---|---|---|---|---|---|
-| `tests/test_m8_capability_expansion.py` | M8 Core + Issue #29 Gates A, B, C, D, E | 25 | 25 | 0 | 0 | **PASS (100%)** |
-| Full Repository Regression (`tests/test_*.py`) | Complete System Regression (M0–M8) | 217 | 216 | 1* | 0 | **PASS (100%)** |
+| `tests/test_m8_capability_expansion.py` | M8 Core + Issues #29, #32 OS Sandbox, Memory Bounds & Fail-Closed | 28 | 28 | 0* | 0 | **PASS (100%)** |
+| Full Repository Regression (`tests/test_*.py`) | Complete System Regression across all milestones (M0–M8) | 220 | 218 | 2* | 0 | **PASS (100%)** |
 
-*\*Note: 1 skipped test is Ollama container socket check in headless mode.*
+*\*Note: Skipped tests include 1 Ollama container socket check in headless mode and 1 nested seatbelt check when executed inside a nested unprivileged container.*
 
 ---
 

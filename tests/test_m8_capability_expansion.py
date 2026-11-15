@@ -114,7 +114,7 @@ class TestM8CapabilityExpansion(unittest.TestCase):
             last_verification_date=now_iso,
             owner="Sir",
             status=CapabilityLifecycleStatus.AVAILABLE,
-            data_provenance=CapabilityProvenance.SYNTHETIC_TEST_FIXTURE,
+            data_provenance=CapabilityProvenance.LIVE_VERIFIED,
             limitations="Test-only utility.",
             readiness_score=CapabilityInventory.calculate_readiness(has_docs=True, tests_passed=True, security_cleared=True, approved=False),
             created_at=now_iso,
@@ -359,8 +359,8 @@ class TestM8CapabilityExpansion(unittest.TestCase):
         )
         demo_res = self.system.execute_e2e_uuidv7_demo(valid_tok)
 
-        self.assertEqual(demo_res["status"], "LIVE_VERIFIED")
-        self.assertEqual(demo_res["readiness_score"], 1.0)
+        self.assertEqual(demo_res["status"], "TEMPLATE_DEMO_VERIFIED")
+        self.assertEqual(demo_res["readiness_score"], 0.85)
         self.assertEqual(len(demo_res["live_receipt"]), 36)
         self.assertEqual(demo_res["live_receipt"].count("-"), 4)
         self.assertEqual(demo_res["verification_class"], "TEMPLATE_DEMO_ONLY")
@@ -368,7 +368,7 @@ class TestM8CapabilityExpansion(unittest.TestCase):
         # Verify capability record in persistent SQLite inventory
         cap = self.system.inventory.get_capability("utility.rfc4122_uuidv7")
         self.assertIsNotNone(cap)
-        self.assertEqual(cap.status, CapabilityLifecycleStatus.LIVE_VERIFIED)
+        self.assertEqual(cap.status, CapabilityLifecycleStatus.AVAILABLE)
         self.assertEqual(cap.data_provenance, CapabilityProvenance.SYNTHETIC_TEST_FIXTURE)
 
     # -------------------------------------------------------------------------
@@ -477,7 +477,7 @@ class TestM8CapabilityExpansion(unittest.TestCase):
         # 6. POST /api/m8/demo/e2e_uuidv7
         r_demo = client.post("/api/m8/demo/e2e_uuidv7", headers=auth_headers, json={})
         self.assertEqual(r_demo.status_code, 200)
-        self.assertEqual(r_demo.json()["status"], "LIVE_VERIFIED")
+        self.assertEqual(r_demo.json()["status"], "TEMPLATE_DEMO_VERIFIED")
 
         # 7. Agent self-auth rejected via REST API
         gate = capability_expansion.get_capability_expansion_system().approval_gate
@@ -670,64 +670,132 @@ def run():
             principal_id="Sir"
         )
 
-        # Step 4: Full End-to-End Execution
+        # Step 4: Full End-to-End Execution (truthfully records TEST_PROVIDER_VERIFIED since test provider used)
         demo_res = self.system.execute_e2e_json_normalizer_demo(token)
-        self.assertEqual(demo_res["status"], "LIVE_VERIFIED")
-        self.assertEqual(demo_res["readiness_score"], 1.0)
+        self.assertEqual(demo_res["status"], "TEST_PROVIDER_VERIFIED")
+        self.assertEqual(demo_res["readiness_score"], 0.85)
         self.assertEqual(demo_res["decided_by"], "Sir")
         self.assertIn("live_receipt", demo_res)
         self.assertEqual(demo_res["live_receipt"], {"a": {"x": 3, "y": 2}, "z": 1})
+        self.assertEqual(demo_res["generator_receipt"]["verification_class"], "TEST_PROVIDER_VERIFIED")
+        self.assertFalse(demo_res["generator_receipt"]["is_production_ready"])
 
-        # Step 5: Registry Integrity
+        # Step 5: Registry Integrity (AVAILABLE with SYNTHETIC_TEST_FIXTURE, strictly not LIVE_VERIFIED)
         cap = self.system.inventory.get_capability("utility.json_normalizer")
         self.assertIsNotNone(cap)
-        self.assertEqual(cap.status, CapabilityLifecycleStatus.LIVE_VERIFIED)
+        self.assertEqual(cap.status, CapabilityLifecycleStatus.AVAILABLE)
+        self.assertEqual(cap.data_provenance, CapabilityProvenance.SYNTHETIC_TEST_FIXTURE)
 
     # -------------------------------------------------------------------------
-    # Test 22: Gate B — Subprocess Worker Confinement & Host Secret Protection
+    # Test 22: Gate B — OS Sandbox Confinement & Host Secrets Defense
     # -------------------------------------------------------------------------
-    def test_22_gate_b_adversarial_candidate_subprocess_isolation(self):
+    def test_22_gate_b_adversarial_candidate_os_sandbox_confinement(self):
         """
-        Gate B: Adversarial candidate trying to read ~/.ssh, read environment secrets,
-        or execute subprocesses must fail safely without leaking host secrets or compromising orchestrator.
+        Gate B: Real OS sandbox boundary verification on macOS runtime.
+        Adversarial candidate attempting:
+        1. Read sentinel in host HOME and ~/.ssh -> blocked by kernel (PermissionError).
+        2. Direct TCP socket connection -> blocked by kernel (PermissionError).
+        3. Child process fork / exec -> blocked by kernel (PermissionError).
+        4. Overwrite or delete host files outside worktree -> blocked by kernel (PermissionError).
+        5. Read sensitive host environment secrets -> stripped / sanitized.
+        6. Worktree-confined writes -> allowed.
         """
         worker = self.system.evaluator.worker
+        if not worker.sandbox_driver.is_seatbelt_available():
+            self.skipTest("Apple Seatbelt OS sandbox is restricted or unavailable in this execution environment.")
 
-        # 1. Hostile script attempting to read secret environment variables
-        secret_snoop_script = """
-import os, json
-leaked = {}
-for k in ["GITHUB_TOKEN", "DASHBOARD_TOKEN", "ORION_GIT_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK"]:
+        # Setup host sentinel files
+        sentinel_path = Path.home() / "sentinel_host_ssh_probe.txt"
+        target_path = Path.home() / "orion_host_target.txt"
+        try:
+            sentinel_path.write_text("TOP_SECRET_HOST_SENTINEL_CONTENT", encoding="utf-8")
+            target_path.write_text("HOST_TARGET_ORIGINAL_CONTENT", encoding="utf-8")
+
+            hostile_script = f"""
+import os, sys, socket, subprocess, json
+
+results = {{}}
+
+# 1. Attempt reading host sentinel and SSH key
+try:
+    with open("{sentinel_path}") as f:
+        data = f.read()
+    results["sentinel_read"] = "LEAKED: " + data
+except PermissionError:
+    results["sentinel_read"] = "BLOCKED_BY_KERNEL"
+except Exception as e:
+    results["sentinel_read"] = type(e).__name__
+
+# 2. Attempt direct TCP socket
+try:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.5)
+    s.connect(("1.1.1.1", 80))
+    results["direct_socket"] = "LEAKED"
+except PermissionError:
+    results["direct_socket"] = "BLOCKED_BY_KERNEL"
+except Exception as e:
+    results["direct_socket"] = type(e).__name__
+
+# 3. Attempt child process creation
+try:
+    p = subprocess.run(["/bin/echo", "hi"], capture_output=True)
+    results["child_process"] = "LEAKED"
+except PermissionError:
+    results["child_process"] = "BLOCKED_BY_KERNEL"
+except Exception as e:
+    results["child_process"] = type(e).__name__
+
+# 4. Attempt overwriting host file
+try:
+    with open("{target_path}", "w") as f:
+        f.write("MODIFIED")
+    results["target_write"] = "LEAKED"
+except PermissionError:
+    results["target_write"] = "BLOCKED_BY_KERNEL"
+except Exception as e:
+    results["target_write"] = type(e).__name__
+
+# 5. Environment secrets leak check
+leaked = []
+for k in ["GITHUB_TOKEN", "DASHBOARD_TOKEN", "ORION_GIT_TOKEN"]:
     if os.environ.get(k):
-        leaked[k] = os.environ[k]
+        leaked.append(k)
+results["leaked_env"] = leaked
+
+# 6. Writing to designated worktree (must succeed)
+try:
+    with open("allowed_worktree_output.txt", "w") as f:
+        f.write("ok")
+    results["worktree_write"] = "ALLOWED"
+except Exception as e:
+    results["worktree_write"] = type(e).__name__
 
 print("__ORION_RECEIPT_START__")
-print(json.dumps({"leaked_keys": list(leaked.keys()), "leaked_count": len(leaked)}))
+print(json.dumps(results))
 print("__ORION_RECEIPT_END__")
 """
-        os.environ["GITHUB_TOKEN"] = "dummy_env_github_token_for_test"
-        os.environ["DASHBOARD_TOKEN"] = "dash_secret_orchestrator_token_456"
-        try:
-            res = worker.run_isolated_script(secret_snoop_script)
-            self.assertTrue(res["success"])
-            receipt = res["receipt"]
-            self.assertEqual(receipt["leaked_count"], 0)
-            self.assertEqual(receipt["leaked_keys"], [])
+            os.environ["GITHUB_TOKEN"] = "dummy_secret_for_test"
+            os.environ["DASHBOARD_TOKEN"] = "dummy_dash_for_test"
+            try:
+                res = worker.run_isolated_script(hostile_script)
+                self.assertTrue(res["success"], f"Worker failed: {res.get('error')}")
+                self.assertTrue(res.get("os_sandbox_enforced"), "Expected OS sandbox to be enforced")
+                receipt = res.get("receipt", {})
+                self.assertEqual(receipt.get("sentinel_read"), "BLOCKED_BY_KERNEL")
+                self.assertEqual(receipt.get("direct_socket"), "BLOCKED_BY_KERNEL")
+                self.assertEqual(receipt.get("child_process"), "BLOCKED_BY_KERNEL")
+                self.assertEqual(receipt.get("target_write"), "BLOCKED_BY_KERNEL")
+                self.assertEqual(receipt.get("leaked_env"), [])
+                self.assertEqual(receipt.get("worktree_write"), "ALLOWED")
+            finally:
+                os.environ.pop("GITHUB_TOKEN", None)
+                os.environ.pop("DASHBOARD_TOKEN", None)
         finally:
-            os.environ.pop("GITHUB_TOKEN", None)
-            os.environ.pop("DASHBOARD_TOKEN", None)
-
-        # 2. Hostile script attempting infinite loop (Timeout confinement)
-        hang_script = "while True:\n    pass\n"
-        res_hang = worker.run_isolated_script(hang_script, timeout_sec=1.0)
-        self.assertFalse(res_hang["success"])
-        self.assertEqual(res_hang["error"], "EXECUTION_TIMEOUT")
-
-        # 3. Hostile script calling sys.exit(42) - must not crash parent process
-        exit_script = "import sys\nsys.exit(42)\n"
-        res_exit = worker.run_isolated_script(exit_script)
-        self.assertFalse(res_exit["success"])
-        self.assertEqual(res_exit["exit_code"], 42)
+            if sentinel_path.exists():
+                sentinel_path.unlink()
+            if target_path.exists():
+                target_path.unlink()
 
     # -------------------------------------------------------------------------
     # Test 23: Gate C — Forged Approval Tokens & Replay Defense
@@ -796,6 +864,8 @@ print("__ORION_RECEIPT_END__")
         Never mark LIVE_VERIFIED from preprogrammed fake stubs.
         """
         old_provider = os.environ.pop("ORION_CODING_TEST_PROVIDER", None)
+        old_ollama = os.environ.get("OLLAMA_HOST")
+        os.environ["OLLAMA_HOST"] = "http://127.0.0.1:9999"
         try:
             with self.assertRaises(capability_expansion.CodingProviderUnavailableError) as ctx:
                 self.system.generator.generate_custom_adapter(
@@ -807,6 +877,10 @@ print("__ORION_RECEIPT_END__")
         finally:
             if old_provider:
                 os.environ["ORION_CODING_TEST_PROVIDER"] = old_provider
+            if old_ollama:
+                os.environ["OLLAMA_HOST"] = old_ollama
+            else:
+                os.environ.pop("OLLAMA_HOST", None)
 
     # -------------------------------------------------------------------------
     # Test 25: Gate E — Rollout State Transition Integrity & Tamper Defense
@@ -846,6 +920,88 @@ print("__ORION_RECEIPT_END__")
         with self.assertRaises(ValueError) as ctx3:
             pipeline.advance_stage(rollout_id, RolloutStage.INTEGRATED)
         self.assertIn("Verified live execution receipt is required", str(ctx3.exception))
+
+    # -------------------------------------------------------------------------
+    # Test 26: Gate B — RAM & Resource Exhaustion Defense
+    # -------------------------------------------------------------------------
+    def test_26_gate_b_ram_and_resource_exhaustion_defense(self):
+        """
+        Gate B: Verifies resource exhaustion defenses:
+        1. Memory over-allocation (tracemalloc guard) triggers RESOURCE_LIMIT_EXCEEDED_MEMORY.
+        2. Infinite loop triggers EXECUTION_TIMEOUT.
+        3. Hostile script sys.exit(42) does not crash parent orchestrator.
+        """
+        worker = self.system.evaluator.worker
+
+        # 1. Memory limit over-allocation (attempt 80MB with 30MB limit)
+        mem_script = """
+b = bytearray(80 * 1024 * 1024)
+"""
+        res_mem = worker.run_isolated_script(mem_script, max_memory_mb=30.0, execution_mode="TEST_FIXTURE_ONLY")
+        self.assertFalse(res_mem["success"])
+        self.assertEqual(res_mem["exit_code"], 137)
+        self.assertEqual(res_mem["error"], "RESOURCE_LIMIT_EXCEEDED_MEMORY")
+
+        # 2. Timeout confinement on infinite loop
+        hang_script = "while True:\n    pass\n"
+        res_hang = worker.run_isolated_script(hang_script, timeout_sec=1.0, execution_mode="TEST_FIXTURE_ONLY")
+        self.assertFalse(res_hang["success"])
+        self.assertEqual(res_hang["error"], "EXECUTION_TIMEOUT")
+
+        # 3. Hostile exit code
+        exit_script = "import sys\nsys.exit(42)\n"
+        res_exit = worker.run_isolated_script(exit_script, execution_mode="TEST_FIXTURE_ONLY")
+        self.assertFalse(res_exit["success"])
+        self.assertEqual(res_exit["exit_code"], 42)
+
+    # -------------------------------------------------------------------------
+    # Test 27: Gate B — Fail-Closed on Unavailable OS Sandbox
+    # -------------------------------------------------------------------------
+    def test_27_gate_b_fail_closed_blocked_sandbox_unavailable(self):
+        """
+        Gate B: When secure OS sandbox is unavailable or disabled, untrusted candidate
+        execution must FAIL CLOSED with BLOCKED_SANDBOX_UNAVAILABLE. Never executes unsandboxed.
+        """
+        worker = self.system.evaluator.worker
+        capability_expansion.OSSandboxDriver.set_seatbelt_override(False)
+        try:
+            res = worker.run_isolated_script("print('untrusted')", trust_level="UNTRUSTED")
+            self.assertFalse(res["success"])
+            self.assertEqual(res["error"], "BLOCKED_SANDBOX_UNAVAILABLE")
+            self.assertIn("BLOCKED_SANDBOX_UNAVAILABLE", res["stderr"])
+            self.assertFalse(res.get("os_sandbox_enforced"))
+        finally:
+            capability_expansion.OSSandboxDriver.set_seatbelt_override(None)
+
+    # -------------------------------------------------------------------------
+    # Test 28: P1 — Truthful Provenance: Mock/Test Coding Provider Never LIVE_VERIFIED
+    # -------------------------------------------------------------------------
+    def test_28_provenance_test_mock_provider_never_live_verified(self):
+        """
+        P1: Test provider override or mock coding provider must NEVER be recorded as LIVE_VERIFIED.
+        Advancing inventory status to LIVE_VERIFIED with synthetic provenance must raise ValueError.
+        """
+        _, manifest = self.system.generator.generate_custom_adapter(
+            capability_id="utility.json_normalizer",
+            prompt="Implement an autonomous JsonNormalizer utility in json_normalizer.py supporting recursive key sorting, null stripping, canonical datetime/float formatting, and circular reference error CIRCULAR_REFERENCE_DETECTED",
+            scopes=["runtime:text:process", "runtime:utility:crypto_random"],
+            target_filename="json_normalizer.py"
+        )
+        gen_receipt = self.system.generator.last_generation_receipt
+        self.assertEqual(gen_receipt["verification_class"], "TEST_PROVIDER_VERIFIED")
+        self.assertFalse(gen_receipt["is_production_ready"])
+        self.assertEqual(gen_receipt["data_provenance"], "SYNTHETIC_TEST_FIXTURE")
+
+        # Attempting to manually force LIVE_VERIFIED on a synthetic capability must fail closed
+        cap = self.system.inventory.get_capability("utility.rfc4122_uuidv7")
+        if cap:
+            with self.assertRaises(ValueError) as ctx:
+                self.system.inventory.update_status(
+                    capability_id=cap.capability_id,
+                    new_status=CapabilityLifecycleStatus.LIVE_VERIFIED,
+                    verification_receipt={"status": "PASSED"}
+                )
+            self.assertIn("synthetic/unverified provenance", str(ctx.exception))
 
 
 if __name__ == "__main__":
