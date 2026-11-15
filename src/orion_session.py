@@ -51,27 +51,54 @@ HINGLISH_KEYWORDS = {
 }
 
 def detect_language(text):
-    """Detect whether text is English, Hinglish, or Devanagari Hindi."""
-    if not text:
+    """Detect language using central language intelligence subsystem."""
+    try:
+        import language_intelligence
+        res = language_intelligence.detect_language(text)
+        return res.language
+    except Exception:
+        if not text:
+            return "english"
+        if re.search(r"[\u0900-\u097F]", text):
+            return "hindi_devanagari"
+        words = set(re.findall(r"\b[a-zA-Z]+\b", text.lower()))
+        matches = words.intersection(HINGLISH_KEYWORDS)
+        if len(matches) >= 1 or any(w in text.lower() for w in ["kaise ho", "kya haal", "kaam pending", "karna hai", "kar do", "bata do"]):
+            return "hinglish"
         return "english"
-    
-    # Check for Devanagari characters
-    if re.search(r"[\u0900-\u097F]", text):
-        return "hindi_devanagari"
-    
-    # Check for Romanized Hindi keywords
-    words = set(re.findall(r"\b[a-zA-Z]+\b", text.lower()))
-    matches = words.intersection(HINGLISH_KEYWORDS)
-    if len(matches) >= 1 or any(w in text.lower() for w in ["kaise ho", "kya haal", "kaam pending", "karna hai", "kar do", "bata do"]):
-        return "hinglish"
-    
-    return "english"
 
-def get_time_based_greeting():
-    """Determine dynamic greeting based on actual local Mac time."""
+def get_time_based_greeting(language=None):
+    """Determine dynamic greeting based on actual local Mac time and active language preference."""
+    if language is None:
+        try:
+            import language_intelligence
+            prefs = language_intelligence.language_policy.get_preferences()
+            language = prefs.current_session_language or prefs.default_language
+        except Exception:
+            language = "hinglish"
+
     now = datetime.now()
     hour = now.hour
-    
+
+    if language == "hinglish":
+        if 5 <= hour < 12:
+            return "Good morning, Sir. ORION online hai. Ready to get started?"
+        elif 12 <= hour < 17:
+            return "Good afternoon, Sir. Kaise hain aap? Kaam shuru karein?"
+        elif 17 <= hour < 21:
+            return "Good evening, Sir. Aaj ka din kaisa raha?"
+        else:
+            return "Still up, Sir? ORION online hai. Kaise help kar sakta hoon?"
+    elif language == "spanish":
+        return "Hola Señor, todos los sistemas están en línea y operativos. ¿Cómo puedo ayudarle hoy?"
+    elif language == "french":
+        return "Bonjour Monsieur, tous les systèmes sont en ligne. Comment puis-je vous aider aujourd'hui ?"
+    elif language == "german":
+        return "Guten Tag, Herr Mikey. Alle Systeme laufen einwandfrei. Wie kann ich Ihnen helfen?"
+    elif language == "hindi_devanagari":
+        return "नमस्ते सर, ओरियन ऑनलाइन है। मैं आपकी क्या सहायता कर सकता हूँ?"
+
+    # Standard English
     if 5 <= hour < 12:
         return "Good morning, sir. ORION is online. Ready to get started?"
     elif 12 <= hour < 17:
@@ -110,13 +137,14 @@ def is_wake_phrase(text):
     orion_aliases = ["orion", "orian", "aryan", "arian", "oryon", "o rion", "ryan", "iron"]
 
     wake_phrases = [
-        "hello orion", "hey orion", "hi orion", "yo orion", "ok orion", "okay orion",
+        "hello orion", "hey orion", "hi orion", "yo orion", "yoo orion", "ok orion", "okay orion",
         "wake up orion", "wake up", "wake orion",
         "sign on orion", "sign on", "sign in orion", "sign in",
         "start listening", "listen to me", "activate orion", "activate",
-        "orion utho", "utho orion", "sun rahe ho orion", "sun rahe ho",
-        "hello aryan", "hey aryan", "yo aryan", "ok aryan", "wake up aryan",
-        "hello orian", "hey orian", "yo orian", "ok orian"
+        "orion utho", "utho orion", "sun rahe ho orion", "sun rahe ho", "suno orion", "sun orion",
+        "namaste orion", "kya haal hai orion",
+        "hello aryan", "hey aryan", "yo aryan", "yoo aryan", "ok aryan", "wake up aryan",
+        "hello orian", "hey orian", "yo orian", "yoo orian", "ok orian"
     ]
     for wp in wake_phrases:
         if wp in norm:
@@ -155,8 +183,12 @@ def is_standby_command(text):
 
     standby_patterns = [
         # Done variations
+        "we are done for today",
+        "we are done today",
+        "we are done for now",
         "we are done",
         "we done",
+        "i am done for today",
         "i am done",
         "done for now",
         "done for today",
