@@ -300,8 +300,14 @@ gantt
     - Added authenticated REST endpoints: `GET /api/quant/brain/status`, `POST /api/quant/brain/queue`, `GET /api/quant/brain/queue`, `GET /api/quant/brain/shortlisted`, `POST /api/quant/brain/cancel/{alpha_id}`, `POST /api/quant/brain/emergency_stop`, `POST /api/quant/brain/reset_emergency_stop`, `POST /api/quant/brain/submit/{alpha_id}`, `GET /api/quant/brain/throughput`, and `POST /api/quant/brain/probe`.
     - Added conversational Hinglish dispatch in `src/orion_core.py` ("BRAIN status check karo", "Alpha queue status kya hai").
   - **P0.9 M9-Q Verification Suite (`tests/test_m9q_brain_simulations.py`)**:
-    - 14 comprehensive tests verifying syntax, 50-alpha offline fixtures, deduplication, batch claims, crash recovery, circuit breaker, rate limiting, candidate evaluation, AuthorityToken submission, throughput modeling, unconfigured fail-closed probe, REST API DOM, Hinglish voice dispatch, and adversarial security.
-    - 14/14 passing tests (100%).
+    - 20 comprehensive unit, network-contract, and adversarial tests verifying syntax, 50-alpha offline fixtures, deduplication, batch claims, crash recovery, circuit breaker, rate limiting, candidate evaluation, AuthorityToken submission, throughput modeling, unconfigured fail-closed probe, REST API DOM, Hinglish voice dispatch, adversarial security, wire network contract, crash recovery without duplicate POST, ambiguous POST timeout handling, safe origin poll URL validation / cookie leakage defense, credential file security enforcements (mode 0600/0400 & symlink rejection), and live simulation probe fail-closed reporting.
+    - 20/20 passing tests (100%).
+  - **Issue #36 P0 / P1 Remediation (feat/orion-m9q-brain-simulations)**:
+    - **P0.1 Elimination of Fake Alpha Submission Receipts**: Removed hardcoded `alpha_wq_` token generation; separated `APPROVED_PENDING_PLATFORM_SUBMISSION` from platform acceptance; fails closed with `BLOCKED_PLATFORM_SUBMISSION_UNAVAILABLE` when official API submission endpoint or consultant terms are unconfirmed.
+    - **P0.2 Credential Provider Security Enforcements**: Prefers macOS Keychain (`orion_worldquant_brain` or `worldquant_brain`); strictly validates credential files: rejects symlinks, non-regular files, non-current UID, and file modes other than `0600`/`0400` (`BrainSecurityError`).
+    - **P0.3 Safe Polling Origin & Elimination of Fake Simulation IDs**: Removed `secrets.token_hex(8)` fallback generation; fails closed with `UNKNOWN_PROVIDER_RECEIPT` if platform response lacks a valid simulation ID. Restricts authenticated polling strictly to trusted origin (`api.worldquantbrain.com`); rejects foreign origins (`UNTRUSTED_POLL_ORIGIN`), foreign paths (`UNTRUSTED_POLL_PATH`), and implements `SafeBrainRedirectHandler` prohibiting foreign redirects (`UNTRUSTED_REDIRECT`).
+    - **P0.4 Durable Bounded Queue Worker (`BrainSimulationWorker`)**: Implemented atomic claims, worker leases (`lease_expires_at`), lease renewal heartbeats, mid-flight operator cancellation checks, emergency stop circuit breaker, and terminal metrics ingestion into SQLite. Implemented crash recovery without duplicate charged requests (resumes polling if `platform_simulation_id` already exists) and marks network timeouts as `AMBIGUOUS_RECONCILIATION_REQUIRED` without blind duplicate POSTs.
+    - **P1 Empirical Capacity Modeling**: When completed simulations sample size `< 3`, returns `status="INSUFFICIENT_LIVE_DATA"`, `target_feasible=None`, and `observed_avg_latency_sec=None`. Labels client-side concurrency ceiling (3) and rate limits (60/min) as internal client pacing safety caps rather than official platform quotas.
 
 ---
 
@@ -309,7 +315,7 @@ gantt
 
 | Milestone Suite | Test Suite File | Tests Run | Passed | Skipped | Failed | Status |
 |---|---|---|---|---|---|---|
-| **Milestone M9-Q (WorldQuant BRAIN Simulations)** | `tests/test_m9q_brain_simulations.py` | 14 | 14 | 0 | 0 | **PASS** |
+| **Milestone M9-Q (WorldQuant BRAIN Simulations)** | `tests/test_m9q_brain_simulations.py` | 20 | 20 | 0 | 0 | **PASS** |
 | **Milestone M9 (Unified System Integration)** | `tests/test_m9_unified_integration.py` | 12 | 12 | 0 | 0 | **PASS** |
 | **Multilingual Intelligence (PR #18 Integration)** | `tests/test_multilingual_intelligence.py` | 16 | 16 | 0 | 0 | **PASS** |
 | Milestone M8 (Controlled Capability Expansion) | `tests/test_m8_capability_expansion.py` | 28 | 28 | 0* | 0 | **PASS** |
@@ -324,7 +330,7 @@ gantt
 | Self Awareness Probes | `tests/test_self_awareness.py` | 14 | 14 | 0 | 0 | **PASS** |
 | System Lifecycle & Continuity | `tests/test_phase*.py` | 50 | 49 | 1 | 0 | **PASS** |
 | Orion E2E Acceptance | `tests/test_orion_e2e.py` | 8 | 8 | 0 | 0 | **PASS** |
-| **Full Regression Suite** | Discover 23 test suites | **264** | **262** | **2\*** | **0** | **PASS** |
+| **Full Regression Suite** | Discover 23 test suites | **268** | **266** | **2\*** | **0** | **PASS** |
 
 *\*Note: Skipped tests include 1 Ollama container socket check in headless mode and 1 nested seatbelt check when executed inside a nested unprivileged container.*
 
@@ -333,6 +339,6 @@ Complete documentation recorded in `docs/ORION_M9Q_BRAIN_SIMULATIONS.md`, `docs/
 ---
 
 ## Next Priorities (Milestone M9-Q Review & M10 Alpha Sizing Sprint)
-1. **Milestone M9-Q Governance:** Open Draft PR for `feat/orion-m9q-brain-simulations` -> `main`. Hold merge into `main` until explicitly authorized by operator review. Zero credentials in repo, URLs, or logs.
+1. **Milestone M9-Q Governance:** Keep Draft PR #35 for `feat/orion-m9q-brain-simulations` -> `main` updated. Hold merge into `main` until explicitly authorized by operator review. Zero credentials in repo, URLs, or logs.
 2. **Consultant Live Simulation:** When official BRAIN credentials are provided via macOS Keychain (`orion_worldquant_brain`) or `~/.openjarvis/.state/brain_credentials.json` (mode 0600), execute genuine live simulation test and capture verified non-sensitive platform receipt.
 3. **Advance to Milestone M10:** Autonomous Alpha Portfolio Sizing, Factor Correlation Clustering, and Out-of-Sample Robustness.

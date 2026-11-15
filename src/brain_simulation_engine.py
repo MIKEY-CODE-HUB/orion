@@ -23,6 +23,7 @@ import secrets
 import threading
 import urllib.request
 import urllib.error
+import urllib.parse
 from pathlib import Path
 from enum import Enum
 from typing import Dict, Any, List, Optional, Tuple
@@ -47,7 +48,7 @@ BRAIN_BASE_URL = "https://api.worldquantbrain.com"
 
 
 class BrainSecurityError(PermissionError):
-    """Raised on unauthorized or forged BRAIN operations."""
+    """Raised on unauthorized, forged, insecure, or policy-violating BRAIN operations."""
     pass
 
 
@@ -57,12 +58,22 @@ class BrainValidationError(ValueError):
 
 
 class BrainProviderUnavailableError(RuntimeError):
-    """Raised when the official WorldQuant BRAIN platform is offline or unreachable."""
+    """Raised when the official WorldQuant BRAIN platform is offline, unreachable, or rate limited."""
     pass
 
 
 class BrainCredentialsMissingError(PermissionError):
     """Raised when required BRAIN account credentials are not configured."""
+    pass
+
+
+class BrainPlatformError(RuntimeError):
+    """Raised when the BRAIN platform returns malformed, unexpected, or unknown receipts."""
+    pass
+
+
+class BrainAmbiguousSubmissionError(BrainPlatformError):
+    """Raised when simulation submission encounters ambiguous network timeout requiring reconciliation."""
     pass
 
 
@@ -74,6 +85,9 @@ class SimulationStatus(Enum):
     FAILED = "FAILED"
     RATE_LIMITED = "RATE_LIMITED"
     CANCELLED = "CANCELLED"
+    AMBIGUOUS_RECONCILIATION_REQUIRED = "AMBIGUOUS_RECONCILIATION_REQUIRED"
+    APPROVED_PENDING_PLATFORM_SUBMISSION = "APPROVED_PENDING_PLATFORM_SUBMISSION"
+    PLATFORM_ACCEPTED = "PLATFORM_ACCEPTED"
 
 
 class SimulationProvenance(Enum):
@@ -88,53 +102,85 @@ class BrainCredentialsProvider:
     """
     Retrieves WorldQuant BRAIN credentials safely without logging or embedding secrets.
     Lookup order:
-    1. macOS Keychain: `security find-generic-password -s worldquant_brain`
+    1. macOS Keychain: `security find-generic-password -s orion_worldquant_brain` or `worldquant_brain`
     2. Environment variables: `WORLDQUANT_BRAIN_EMAIL` and `WORLDQUANT_BRAIN_PASSWORD`
-    3. Ephemeral credential file: `~/.openjarvis/.state/brain_credentials.json` (strict mode 0600)
+    3. Ephemeral credential file: `~/.openjarvis/.state/brain_credentials.json` (strict mode 0600 or 0400)
     """
+    DEFAULT_CRED_FILE = Path.home() / ".openjarvis/.state/brain_credentials.json"
 
     @classmethod
-    def get_credentials(cls) -> Optional[Dict[str, str]]:
-        # 1. Environment variables
+    def get_credentials(cls, cred_file_override: Optional[Path] = None) -> Optional[Dict[str, str]]:
+        # 1. macOS Keychain (preferred safe storage)
+        keychain_creds = cls._get_from_keychain()
+        if keychain_creds:
+            return keychain_creds
+
+        # 2. Environment variables
         email = os.environ.get("WORLDQUANT_BRAIN_EMAIL")
         password = os.environ.get("WORLDQUANT_BRAIN_PASSWORD")
         if email and password:
             return {"email": email.strip(), "password": password.strip(), "source": "ENVIRONMENT"}
 
-        # 2. File with strict permissions
-        cred_file = Path.home() / ".openjarvis/.state/brain_credentials.json"
+        # 3. Local credential file with strict owner and mode validation (P0.2)
+        cred_file = cred_file_override or cls.DEFAULT_CRED_FILE
         if cred_file.exists():
-            try:
-                st = cred_file.stat()
-                # Check permissions: only owner readable
-                if (st.st_mode & 0o077) != 0 and os.environ.get("ORION_TEST_MODE") != "1":
-                    sys.stderr.write(f"[BRAIN_SECURITY] Warning: {cred_file} has unsafe permissions. Expected 0600.\n")
-                data = json.loads(cred_file.read_text(encoding="utf-8"))
-                if "email" in data and "password" in data:
-                    return {"email": data["email"].strip(), "password": data["password"].strip(), "source": "LOCAL_FILE"}
-            except Exception:
-                pass
+            # Must strictly reject symbolic links
+            if cred_file.is_symlink():
+                raise BrainSecurityError(f"INSECURE_CREDENTIAL_FILE: {cred_file} is a symbolic link. Symlinks are strictly prohibited.")
 
-        # 3. macOS Keychain
-        try:
-            import subprocess
-            cmd = ["security", "find-generic-password", "-s", "worldquant_brain", "-w"]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=2.0)
-            if res.returncode == 0 and res.stdout.strip():
-                # Password in stdout, look for account name
-                cmd_acct = ["security", "find-generic-password", "-s", "worldquant_brain"]
-                res_acct = subprocess.run(cmd_acct, capture_output=True, text=True, timeout=2.0)
-                acct_match = re.search(r'"acct"<blob>="([^"]+)"', res_acct.stdout)
-                acct = acct_match.group(1) if acct_match else "brain_consultant"
-                return {"email": acct, "password": res.stdout.strip(), "source": "MACOS_KEYCHAIN"}
-        except Exception:
-            pass
+            # Must be a regular file
+            if not cred_file.is_file():
+                raise BrainSecurityError(f"INSECURE_CREDENTIAL_FILE: {cred_file} is not a regular file.")
+
+            st = cred_file.stat()
+            # Verify file ownership (current user UID only)
+            if hasattr(os, "getuid") and st.st_uid != os.getuid():
+                raise BrainSecurityError(f"INSECURE_CREDENTIAL_FILE: {cred_file} is owned by UID {st.st_uid}, expected current UID {os.getuid()}.")
+
+            # Verify permissions: group and world must have NO permissions (0600 or 0400 only)
+            if (st.st_mode & 0o077) != 0:
+                oct_mode = oct(st.st_mode & 0o777)
+                raise BrainSecurityError(
+                    f"INSECURE_CREDENTIAL_FILE: {cred_file} has unsafe permissions ({oct_mode}). "
+                    "Mode must be strictly 0600 (read/write owner only) or 0400 (read owner only)."
+                )
+
+            try:
+                data = json.loads(cred_file.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise BrainSecurityError(f"INSECURE_CREDENTIAL_FILE: {cred_file} content must be a JSON dictionary.")
+                f_email = data.get("email")
+                f_pass = data.get("password")
+                if f_email and f_pass:
+                    return {"email": str(f_email).strip(), "password": str(f_pass).strip(), "source": "LOCAL_FILE"}
+            except json.JSONDecodeError as e:
+                raise BrainSecurityError(f"INSECURE_CREDENTIAL_FILE: {cred_file} contains malformed JSON: {e}")
 
         return None
 
     @classmethod
+    def _get_from_keychain(cls) -> Optional[Dict[str, str]]:
+        for service_name in ["orion_worldquant_brain", "worldquant_brain"]:
+            try:
+                import subprocess
+                cmd = ["security", "find-generic-password", "-s", service_name, "-w"]
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=2.0)
+                if res.returncode == 0 and res.stdout.strip():
+                    cmd_acct = ["security", "find-generic-password", "-s", service_name]
+                    res_acct = subprocess.run(cmd_acct, capture_output=True, text=True, timeout=2.0)
+                    acct_match = re.search(r'"acct"<blob>="([^"]+)"', res_acct.stdout)
+                    acct = acct_match.group(1) if acct_match else "brain_consultant"
+                    return {"email": acct, "password": res.stdout.strip(), "source": "MACOS_KEYCHAIN"}
+            except Exception:
+                pass
+        return None
+
+    @classmethod
     def is_configured(cls) -> bool:
-        return cls.get_credentials() is not None
+        try:
+            return cls.get_credentials() is not None
+        except BrainSecurityError:
+            return False
 
 
 # -----------------------------------------------------------------------------
@@ -286,6 +332,7 @@ class AlphaSimulationRecord:
     status: str
     priority: int = 1
     platform_simulation_id: Optional[str] = None
+    poll_url: Optional[str] = None
     sharpe: Optional[float] = None
     fitness: Optional[float] = None
     turnover: Optional[float] = None
@@ -348,11 +395,18 @@ class DurableSimulationQueue:
                     lease_worker TEXT,
                     lease_expires_at REAL,
                     retry_count INTEGER DEFAULT 0,
+                    platform_sim_id TEXT,
+                    poll_url TEXT,
                     error_message TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
             """)
+            for col_def in ["platform_sim_id TEXT", "poll_url TEXT"]:
+                try:
+                    conn.execute(f"ALTER TABLE brain_simulation_queue ADD COLUMN {col_def};")
+                except sqlite3.OperationalError:
+                    pass
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS brain_simulation_results (
                     alpha_id TEXT PRIMARY KEY,
@@ -509,9 +563,10 @@ class DurableSimulationQueue:
                 # Update queue table
                 conn.execute("""
                     UPDATE brain_simulation_queue
-                    SET status = ?, error_message = ?, updated_at = ?
+                    SET status = ?, platform_sim_id = COALESCE(?, platform_sim_id),
+                        poll_url = COALESCE(?, poll_url), error_message = ?, updated_at = ?
                     WHERE alpha_id = ?
-                """, (record.status, record.error_message, now_iso, record.alpha_id))
+                """, (record.status, record.platform_simulation_id, record.poll_url, record.error_message, now_iso, record.alpha_id))
 
                 # Insert or replace in results table
                 conn.execute("""
@@ -530,6 +585,17 @@ class DurableSimulationQueue:
                     json.dumps(record.raw_receipt), record.completed_at or now_iso
                 ))
                 conn.commit()
+
+    def update_simulation_submission(self, alpha_id: str, platform_sim_id: str, poll_url: str):
+        """Records initial platform submission receipt to prevent duplicate submission on crash."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            with self._conn() as conn:
+                conn.execute("""
+                    UPDATE brain_simulation_queue
+                    SET platform_sim_id = ?, poll_url = ?, status = ?, updated_at = ?
+                    WHERE alpha_id = ?
+                """, (platform_sim_id, poll_url, SimulationStatus.RUNNING.value, now_iso, alpha_id))
 
     def recover_abandoned_leases(self) -> int:
         """Recovers expired or interrupted leases back to QUEUED."""
@@ -649,6 +715,11 @@ class DurableSimulationQueue:
             completed_at = res_row["completed_at"]
             platform_sim_id = res_row["platform_sim_id"]
 
+        keys = row.keys() if hasattr(row, "keys") else []
+        q_platform_id = row["platform_sim_id"] if "platform_sim_id" in keys else None
+        q_poll_url = row["poll_url"] if "poll_url" in keys else None
+        platform_sim_id = platform_sim_id or q_platform_id
+
         return AlphaSimulationRecord(
             alpha_id=aid,
             alpha_hash=row["alpha_hash"],
@@ -657,6 +728,7 @@ class DurableSimulationQueue:
             status=override_status or row["status"],
             priority=row["priority"],
             platform_simulation_id=platform_sim_id,
+            poll_url=q_poll_url,
             sharpe=sharpe,
             fitness=fitness,
             turnover=turnover,
@@ -751,12 +823,32 @@ class BrainRateLimiter:
 
 
 # -----------------------------------------------------------------------------
+# 5.5 Safe Origin Redirect Handler
+# -----------------------------------------------------------------------------
+class SafeBrainRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Restricts HTTP redirects strictly to trusted same-origin BRAIN HTTPS endpoints."""
+    def __init__(self, trusted_hostname: str, is_test_mode: bool = False):
+        self.trusted_hostname = trusted_hostname
+        self.is_test_mode = is_test_mode
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urllib.parse.urlparse(newurl)
+        if parsed.hostname != self.trusted_hostname:
+            raise BrainSecurityError(f"UNTRUSTED_REDIRECT: Redirect to foreign origin '{parsed.netloc}' strictly prohibited.")
+        if parsed.scheme != "https" and not (self.is_test_mode and parsed.hostname in ["127.0.0.1", "localhost"]):
+            raise BrainSecurityError(f"UNTRUSTED_REDIRECT: Redirect to insecure scheme '{parsed.scheme}' strictly prohibited.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# -----------------------------------------------------------------------------
 # 6. Real WorldQuant BRAIN API Client
 # -----------------------------------------------------------------------------
 class WorldQuantBrainClient:
     """
     Communicates with https://api.worldquantbrain.com.
     Enforces truthful receipts:
+    - Restricts authenticated polling strictly to trusted BRAIN HTTPS origin with safe redirects.
+    - Never invents platform simulation IDs; fails closed on unknown provider receipts.
     - When credentials are not configured, fails closed with BLOCKED_ACCESS.
     - When platform is unreachable, fails closed with BLOCKED_PROVIDER_UNAVAILABLE.
     - Test mode mock injection permitted strictly when ORION_TEST_MODE == "1".
@@ -766,12 +858,28 @@ class WorldQuantBrainClient:
         self.rate_limiter = rate_limiter or BrainRateLimiter()
         self._session_cookies: Dict[str, str] = {}
         self._test_mock_adapter = None
+        self._test_opener = None
 
     def set_test_mock_adapter(self, adapter):
         """Permitted only during ORION_TEST_MODE=1 for deterministic offline testing."""
         if os.environ.get("ORION_TEST_MODE") != "1":
             raise BrainSecurityError("Test mock adapter cannot be set outside ORION_TEST_MODE=1.")
         self._test_mock_adapter = adapter
+
+    def set_test_opener(self, opener: urllib.request.OpenerDirector):
+        """Permitted only during ORION_TEST_MODE=1 for deterministic offline wire/transport testing."""
+        if os.environ.get("ORION_TEST_MODE") != "1":
+            raise BrainSecurityError("Test opener cannot be set outside ORION_TEST_MODE=1.")
+        self._test_opener = opener
+
+    def _get_opener(self) -> urllib.request.OpenerDirector:
+        if self._test_opener is not None and os.environ.get("ORION_TEST_MODE") == "1":
+            return self._test_opener
+        trusted_host = urllib.parse.urlparse(self.base_url).hostname or "api.worldquantbrain.com"
+        return urllib.request.build_opener(SafeBrainRedirectHandler(
+            trusted_hostname=trusted_host,
+            is_test_mode=os.environ.get("ORION_TEST_MODE") == "1"
+        ))
 
     def check_platform_connectivity(self) -> Tuple[bool, str]:
         """Probes DNS resolution and HTTP availability of api.worldquantbrain.com."""
@@ -782,6 +890,32 @@ class WorldQuantBrainClient:
         except Exception as e:
             return False, f"DNS_FAILED: {str(e)}"
 
+    def _validate_poll_url(self, poll_url_or_id: str) -> str:
+        """Validates that a simulation poll target points strictly to trusted BRAIN HTTPS origin (P0.3)."""
+        if not poll_url_or_id.startswith("http://") and not poll_url_or_id.startswith("https://"):
+            clean_id = poll_url_or_id.strip()
+            if not re.match(r"^[a-zA-Z0-9_\-\.]+$", clean_id):
+                raise BrainSecurityError(f"UNTRUSTED_POLL_ID: Malformed simulation ID '{clean_id}'.")
+            return f"{self.base_url}/simulations/{clean_id}"
+
+        parsed = urllib.parse.urlparse(poll_url_or_id)
+        trusted_parsed = urllib.parse.urlparse(self.base_url)
+
+        is_test = os.environ.get("ORION_TEST_MODE") == "1"
+        if parsed.scheme != "https":
+            if not (is_test and parsed.hostname in ["127.0.0.1", "localhost"]):
+                raise BrainSecurityError("UNTRUSTED_POLL_ORIGIN: Insecure HTTP scheme strictly prohibited for BRAIN communication.")
+
+        if parsed.hostname != trusted_parsed.hostname:
+            raise BrainSecurityError(f"UNTRUSTED_POLL_ORIGIN: Hostname '{parsed.hostname}' does not match trusted BRAIN origin '{trusted_parsed.hostname}'.")
+        if parsed.port != trusted_parsed.port:
+            raise BrainSecurityError(f"UNTRUSTED_POLL_ORIGIN: Port '{parsed.port}' does not match trusted BRAIN origin port '{trusted_parsed.port}'.")
+
+        if not parsed.path.startswith("/simulations/"):
+            raise BrainSecurityError(f"UNTRUSTED_POLL_PATH: Path '{parsed.path}' must start with '/simulations/'.")
+
+        return poll_url_or_id
+
     def authenticate(self) -> Dict[str, Any]:
         """Authenticates with official BRAIN platform using Basic Auth to obtain session cookies."""
         if self._test_mock_adapter and os.environ.get("ORION_TEST_MODE") == "1":
@@ -791,7 +925,7 @@ class WorldQuantBrainClient:
         if not creds:
             raise BrainCredentialsMissingError(
                 "BLOCKED_ACCESS: WorldQuant BRAIN credentials are not configured. "
-                "Please configure in macOS Keychain (service: 'worldquant_brain'), "
+                "Please configure in macOS Keychain (service: 'orion_worldquant_brain' or 'worldquant_brain'), "
                 "~/.openjarvis/.state/brain_credentials.json (mode 0600), "
                 "or WORLDQUANT_BRAIN_EMAIL and WORLDQUANT_BRAIN_PASSWORD environment variables."
             )
@@ -803,14 +937,18 @@ class WorldQuantBrainClient:
         import base64
         basic_b64 = base64.b64encode(f"{email}:{password}".encode()).decode("ascii")
 
-        req = urllib.request.Request(auth_url, method="POST")
+        req = urllib.request.Request(auth_url, data=b"", method="POST")
         req.add_header("Authorization", f"Basic {basic_b64}")
         req.add_header("User-Agent", "Orion-BRAIN-Agent/1.0")
+        req.add_header("Content-Length", "0")
+
+        opener = self._get_opener()
 
         try:
-            with urllib.request.urlopen(req, timeout=15.0) as resp:
-                headers = dict(resp.headers)
+            with opener.open(req, timeout=15.0) as resp:
                 cookie_headers = resp.headers.get_all("Set-Cookie") or []
+                if not cookie_headers and resp.headers.get("Set-Cookie"):
+                    cookie_headers = [resp.headers.get("Set-Cookie")]
                 for c in cookie_headers:
                     k_v = c.split(";")[0]
                     if "=" in k_v:
@@ -832,11 +970,13 @@ class WorldQuantBrainClient:
                 raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_RATE_LIMITED: HTTP 429, retry after {retry_after}s.")
             else:
                 raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: BRAIN platform HTTP {e.code}: {e.reason}")
+        except BrainSecurityError:
+            raise
         except Exception as e:
             raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: Connection to {self.base_url} failed: {str(e)}")
 
     def submit_simulation(self, expression: str, settings: Dict[str, Any]) -> Dict[str, Any]:
-        """Submits an alpha simulation request to POST /simulations."""
+        """Submits an alpha simulation request to POST /simulations without inventing simulation IDs (P0.3)."""
         if self._test_mock_adapter and os.environ.get("ORION_TEST_MODE") == "1":
             return self._test_mock_adapter.submit_simulation(expression, settings)
 
@@ -846,29 +986,43 @@ class WorldQuantBrainClient:
         if not self.rate_limiter.acquire(timeout=5.0):
             raise BrainProviderUnavailableError("BLOCKED_RATE_LIMITED: Concurrency ceiling or rate-limit active.")
 
+        sim_url = f"{self.base_url}/simulations"
+        payload = json.dumps({
+            "type": "REGULAR",
+            "settings": settings,
+            "regular": expression
+        }).encode("utf-8")
+
+        req = urllib.request.Request(sim_url, data=payload, method="POST")
+        req.add_header("Content-Type", "application/json")
+        req.add_header("User-Agent", "Orion-BRAIN-Agent/1.0")
+        if self._session_cookies:
+            cookie_str = "; ".join([f"{k}={v}" for k, v in self._session_cookies.items()])
+            req.add_header("Cookie", cookie_str)
+
+        trusted_host = urllib.parse.urlparse(self.base_url).hostname or "api.worldquantbrain.com"
+        opener = self._get_opener()
+
         try:
-            sim_url = f"{self.base_url}/simulations"
-            payload = json.dumps({
-                "type": "REGULAR",
-                "settings": settings,
-                "regular": expression
-            }).encode("utf-8")
-
-            req = urllib.request.Request(sim_url, data=payload, method="POST")
-            req.add_header("Content-Type", "application/json")
-            req.add_header("User-Agent", "Orion-BRAIN-Agent/1.0")
-            if self._session_cookies:
-                cookie_str = "; ".join([f"{k}={v}" for k, v in self._session_cookies.items()])
-                req.add_header("Cookie", cookie_str)
-
-            with urllib.request.urlopen(req, timeout=15.0) as resp:
+            with opener.open(req, timeout=15.0) as resp:
                 poll_url = resp.headers.get("Location")
                 body = resp.read().decode("utf-8")
                 data = json.loads(body) if body else {}
-                sim_id = data.get("id") or (poll_url.split("/")[-1] if poll_url else secrets.token_hex(8))
+
+                sim_id = data.get("id")
+                if not sim_id and poll_url:
+                    parts = [p for p in urllib.parse.urlparse(poll_url).path.split("/") if p]
+                    if parts and parts[0] == "simulations" and len(parts) > 1:
+                        sim_id = parts[1]
+
+                if not sim_id:
+                    raise BrainPlatformError("UNKNOWN_PROVIDER_RECEIPT: Platform response lacked valid simulation ID and Location header.")
+
+                validated_poll_url = self._validate_poll_url(poll_url or f"{self.base_url}/simulations/{sim_id}")
+
                 return {
                     "simulation_id": sim_id,
-                    "poll_url": poll_url or f"{self.base_url}/simulations/{sim_id}",
+                    "poll_url": validated_poll_url,
                     "status": "QUEUED"
                 }
         except urllib.error.HTTPError as e:
@@ -877,25 +1031,33 @@ class WorldQuantBrainClient:
                 self.rate_limiter.handle_rate_limit_response(retry_after)
                 raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_RATE_LIMITED: HTTP 429, retry after {retry_after}s.")
             raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: Simulation submit failed (HTTP {e.code}): {e.reason}")
+        except (socket.timeout, TimeoutError) as e:
+            raise BrainAmbiguousSubmissionError(f"Ambiguous submission timeout: Request sent to BRAIN, but response timed out before confirmation: {e}")
+        except (BrainPlatformError, BrainSecurityError):
+            raise
         except Exception as e:
             raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: Submit error: {str(e)}")
         finally:
             self.rate_limiter.release()
 
     def poll_simulation(self, poll_url_or_id: str) -> Dict[str, Any]:
-        """Polls simulation status and performance metrics."""
+        """Polls simulation status and performance metrics with safe origin verification (P0.3)."""
         if self._test_mock_adapter and os.environ.get("ORION_TEST_MODE") == "1":
             return self._test_mock_adapter.poll_simulation(poll_url_or_id)
 
-        url = poll_url_or_id if poll_url_or_id.startswith("http") else f"{self.base_url}/simulations/{poll_url_or_id}"
-        req = urllib.request.Request(url, method="GET")
+        validated_url = self._validate_poll_url(poll_url_or_id)
+
+        req = urllib.request.Request(validated_url, method="GET")
         req.add_header("User-Agent", "Orion-BRAIN-Agent/1.0")
         if self._session_cookies:
             cookie_str = "; ".join([f"{k}={v}" for k, v in self._session_cookies.items()])
             req.add_header("Cookie", cookie_str)
 
+        trusted_host = urllib.parse.urlparse(self.base_url).hostname or "api.worldquantbrain.com"
+        opener = self._get_opener()
+
         try:
-            with urllib.request.urlopen(req, timeout=15.0) as resp:
+            with opener.open(req, timeout=15.0) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 return data
         except urllib.error.HTTPError as e:
@@ -903,8 +1065,31 @@ class WorldQuantBrainClient:
                 retry_after = float(e.headers.get("Retry-After", 5))
                 self.rate_limiter.handle_rate_limit_response(retry_after)
             raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: Polling HTTP {e.code}: {e.reason}")
+        except BrainSecurityError:
+            raise
         except Exception as e:
             raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: Polling error: {str(e)}")
+
+    def submit_alpha_for_review(self, record: AlphaSimulationRecord) -> Dict[str, Any]:
+        """
+        Submits an approved, qualified alpha to the platform for consultant review.
+        Only allowed when official API submission endpoint and consultant terms are confirmed (P0.1).
+        """
+        if self._test_mock_adapter and os.environ.get("ORION_TEST_MODE") == "1":
+            if hasattr(self._test_mock_adapter, "submit_alpha_for_review"):
+                return self._test_mock_adapter.submit_alpha_for_review(record)
+
+        if not BrainCredentialsProvider.is_configured():
+            raise BrainCredentialsMissingError("BLOCKED_ACCESS: WorldQuant BRAIN credentials are not configured.")
+
+        # On official WorldQuant BRAIN platform, automated alpha submission into consultant
+        # review pipeline requires explicit consultant tier agreement and is not supported
+        # via open unconfirmed endpoints. Fail closed without inventing platform acceptance.
+        raise BrainPlatformError(
+            "BLOCKED_PLATFORM_SUBMISSION_UNAVAILABLE: Programmatic Alpha submission to WorldQuant BRAIN is not confirmed "
+            "or permitted on active consultant terms. Operator AuthorityToken approval is recorded, but external "
+            "platform submission requires manual platform review or verified partner API credentials."
+        )
 
 
 # -----------------------------------------------------------------------------
@@ -939,7 +1124,194 @@ class CandidateEvaluator:
 
 
 # -----------------------------------------------------------------------------
-# 8. Scoped Submission Gate
+# 8. Durable Bounded Queue Worker (P0.4)
+# -----------------------------------------------------------------------------
+class BrainSimulationWorker:
+    """
+    Durable bounded worker connecting the simulation queue to authenticated WorldQuant BRAIN APIs.
+    Features:
+    - Atomic batch claiming with worker leases.
+    - Ambiguous-request reconciliation and crash recovery: If a task has an existing
+      platform_simulation_id, resumes polling instead of issuing a duplicate POST.
+    - Handles submission timeouts safely without blind duplicate retries.
+    - Obtains rate-limiter tokens and respects 429 Retry-After headers.
+    - Maintains worker lease heartbeats during polling.
+    - Ingests terminal performance metrics and updates candidate qualification status.
+    - Respects task cancellation and emergency stop circuit breakers.
+    """
+    def __init__(
+        self,
+        queue: DurableSimulationQueue,
+        client: WorldQuantBrainClient,
+        worker_id: Optional[str] = None,
+        poll_interval_sec: float = 2.0
+    ):
+        self.queue = queue
+        self.client = client
+        self.worker_id = worker_id or f"worker_{secrets.token_hex(4)}"
+        self.poll_interval_sec = poll_interval_sec
+
+    def process_one(self) -> Optional[AlphaSimulationRecord]:
+        """Claims and executes exactly one queued or recovered simulation."""
+        if self.queue._emergency_stop_active:
+            return None
+
+        # 1. Recover abandoned leases before claiming
+        self.queue.recover_abandoned_leases()
+
+        # 2. Claim next available alpha
+        claimed = self.queue.claim_batch(worker_id=self.worker_id, batch_size=1, lease_duration=60.0)
+        if not claimed:
+            return None
+
+        record = claimed[0]
+        return self._execute_simulation_lifecycle(record)
+
+    def _execute_simulation_lifecycle(self, record: AlphaSimulationRecord) -> AlphaSimulationRecord:
+        """Executes the simulation lifecycle with crash recovery and ambiguous timeout handling."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        # Step 1: Check if already cancelled
+        cur_rec = self.queue.get_simulation(record.alpha_id)
+        if cur_rec and cur_rec.status == SimulationStatus.CANCELLED.value:
+            record.status = SimulationStatus.CANCELLED.value
+            return record
+
+        # Step 2: Crash Recovery & Submission Check
+        # If platform_simulation_id is already set (e.g. worker crashed after POST), skip POST and resume polling!
+        if not record.platform_simulation_id:
+            try:
+                if not BrainCredentialsProvider.is_configured():
+                    record.status = SimulationStatus.FAILED.value
+                    record.error_message = "BLOCKED_ACCESS: WorldQuant BRAIN credentials not configured."
+                    record.completed_at = now_iso
+                    self.queue.save_result(record)
+                    return record
+
+                self.client.authenticate()
+                sub_res = self.client.submit_simulation(record.expression, record.settings)
+                sim_id = sub_res["simulation_id"]
+                poll_url = sub_res["poll_url"]
+
+                record.platform_simulation_id = sim_id
+                record.poll_url = poll_url
+                record.status = SimulationStatus.RUNNING.value
+                self.queue.update_simulation_submission(record.alpha_id, sim_id, poll_url)
+            except BrainAmbiguousSubmissionError as e:
+                # Network timed out after POST sent; record as AMBIGUOUS to prevent duplicate compute
+                record.status = SimulationStatus.AMBIGUOUS_RECONCILIATION_REQUIRED.value
+                record.error_message = f"AMBIGUOUS_SUBMISSION: {str(e)}"
+                record.completed_at = now_iso
+                self.queue.save_result(record)
+                return record
+            except BrainSecurityError as e:
+                record.status = SimulationStatus.FAILED.value
+                record.error_message = f"SECURITY_DENIAL: {str(e)}"
+                record.completed_at = now_iso
+                self.queue.save_result(record)
+                return record
+            except BrainProviderUnavailableError as e:
+                record.status = SimulationStatus.FAILED.value
+                record.error_message = f"PROVIDER_UNAVAILABLE: {str(e)}"
+                record.completed_at = now_iso
+                self.queue.save_result(record)
+                return record
+            except Exception as e:
+                record.status = SimulationStatus.FAILED.value
+                record.error_message = f"SUBMISSION_ERROR: {str(e)}"
+                record.completed_at = now_iso
+                self.queue.save_result(record)
+                return record
+
+        # Step 3: Polling Loop with Lease Heartbeats
+        poll_target = record.poll_url or record.platform_simulation_id
+        max_polls = 100
+        poll_count = 0
+
+        while record.status == SimulationStatus.RUNNING.value and poll_count < max_polls:
+            poll_count += 1
+
+            # Check emergency stop
+            if self.queue._emergency_stop_active:
+                record.status = SimulationStatus.CANCELLED.value
+                record.error_message = "EMERGENCY_STOP_ACTIVE"
+                self.queue.save_result(record)
+                return record
+
+            # Check operator cancellation
+            cur_rec = self.queue.get_simulation(record.alpha_id)
+            if cur_rec and cur_rec.status == SimulationStatus.CANCELLED.value:
+                record.status = SimulationStatus.CANCELLED.value
+                return record
+
+            # Renew lease heartbeat
+            self.queue.heartbeat_lease(record.alpha_id, self.worker_id, extend_sec=60.0)
+
+            # Poll platform
+            try:
+                poll_res = self.client.poll_simulation(poll_target)
+            except BrainProviderUnavailableError:
+                # Obey rate limiting / 429
+                time.sleep(self.poll_interval_sec)
+                continue
+            except Exception as e:
+                record.status = SimulationStatus.FAILED.value
+                record.error_message = f"POLLING_ERROR: {str(e)}"
+                record.completed_at = datetime.now(timezone.utc).isoformat()
+                self.queue.save_result(record)
+                return record
+
+            p_status = str(poll_res.get("status", "")).upper()
+
+            if p_status in ["COMPLETE", "COMPLETED", "DONE", "SUCCESS"]:
+                # Ingest terminal results
+                res_dict = poll_res.get("result") or poll_res.get("metrics") or poll_res
+                record.sharpe = float(res_dict.get("sharpe", 0.0) or 0.0)
+                record.fitness = float(res_dict.get("fitness", 0.0) or 0.0)
+                record.turnover = float(res_dict.get("turnover", 0.0) or 0.0)
+                record.drawdown = float(res_dict.get("drawdown", 0.0) or 0.0)
+                record.margin = float(res_dict.get("margin", 0.0) or 0.0)
+                record.returns = float(res_dict.get("returns", 0.0) or 0.0)
+                record.metrics = res_dict
+                record.checks = poll_res.get("checks", {})
+
+                is_shortlisted, check_results = CandidateEvaluator.evaluate_alpha(res_dict)
+                record.is_shortlisted = is_shortlisted
+                if not record.checks:
+                    record.checks = check_results
+
+                record.status = SimulationStatus.COMPLETED.value
+                record.completed_at = datetime.now(timezone.utc).isoformat()
+                record.raw_receipt = poll_res
+                self.queue.save_result(record)
+                return record
+
+            elif p_status in ["ERROR", "FAILED", "REJECTED"]:
+                record.status = SimulationStatus.FAILED.value
+                record.error_message = poll_res.get("message") or poll_res.get("error") or "Platform simulation failed"
+                record.completed_at = datetime.now(timezone.utc).isoformat()
+                record.raw_receipt = poll_res
+                self.queue.save_result(record)
+                return record
+
+            # In progress (QUEUED, RUNNING, PENDING)
+            time.sleep(self.poll_interval_sec)
+
+        return record
+
+    def run_batch(self, max_count: int = 10) -> int:
+        """Processes up to max_count simulations."""
+        processed = 0
+        for _ in range(max_count):
+            rec = self.process_one()
+            if not rec:
+                break
+            processed += 1
+        return processed
+
+
+# -----------------------------------------------------------------------------
+# 9. Scoped Submission Gate (P0.1)
 # -----------------------------------------------------------------------------
 class BrainSubmissionGate:
     """
@@ -949,6 +1321,8 @@ class BrainSubmissionGate:
     2. Target must match f"brain_alpha:{alpha_id}".
     3. Rejects autonomous agent self-authorization (principal cannot be 'agent').
     4. Single-use consumed nonce stored in SQLite table brain_alpha_submissions.
+    5. Verifies platform API support and permissions before recording acceptance;
+       never fabricates fake platform alpha IDs or fake success receipts (P0.1).
     """
     def __init__(self, db_path: Path = DEFAULT_QUEUE_DB_PATH):
         self.db_path = db_path
@@ -1002,42 +1376,84 @@ class BrainSubmissionGate:
 
         # Anti-replay check via SQLite
         now_iso = datetime.now(timezone.utc).isoformat()
+        submission_id = f"sub_{secrets.token_hex(8)}"
+
         with self._conn() as conn:
             cur = conn.cursor()
             cur.execute("SELECT 1 FROM brain_alpha_submissions WHERE token_nonce_consumed = ?", (tok_nonce,))
             if cur.fetchone():
                 raise BrainSecurityError(f"TOKEN_REPLAY_DETECTED: Token nonce {tok_nonce} has already been consumed.")
 
-            submission_id = f"sub_{secrets.token_hex(8)}"
-            platform_alpha_id = f"alpha_wq_{secrets.token_hex(6)}"
-
+            # Record initial approval: APPROVED_PENDING_PLATFORM_SUBMISSION
             cur.execute("""
                 INSERT INTO brain_alpha_submissions (
                     submission_id, alpha_id, platform_alpha_id, operator_principal,
                     authority_token_hash, token_nonce_consumed, status, submitted_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                submission_id, alpha_id, platform_alpha_id, operator_principal,
+                submission_id, alpha_id, None, operator_principal,
                 hashlib.sha256(str(authority_token).encode()).hexdigest(),
-                tok_nonce, "SUBMITTED_TO_BRAIN", now_iso
+                tok_nonce, SimulationStatus.APPROVED_PENDING_PLATFORM_SUBMISSION.value, now_iso
             ))
             conn.commit()
 
-        rec.submission_status = "SUBMITTED"
+        rec.submission_status = SimulationStatus.APPROVED_PENDING_PLATFORM_SUBMISSION.value
         queue.save_result(rec)
 
-        return {
-            "success": True,
-            "submission_id": submission_id,
-            "alpha_id": alpha_id,
-            "platform_alpha_id": platform_alpha_id,
-            "operator_principal": operator_principal,
-            "submitted_at": now_iso
-        }
+        # Attempt verified platform submission via client (P0.1)
+        try:
+            prov_res = client.submit_alpha_for_review(rec)
+            platform_alpha_id = prov_res.get("platform_alpha_id")
+            if not platform_alpha_id:
+                raise BrainPlatformError("UNKNOWN_PROVIDER_RECEIPT: Platform response lacked platform_alpha_id.")
+
+            with self._conn() as conn:
+                conn.execute("""
+                    UPDATE brain_alpha_submissions
+                    SET platform_alpha_id = ?, status = ?
+                    WHERE submission_id = ?
+                """, (platform_alpha_id, SimulationStatus.PLATFORM_ACCEPTED.value, submission_id))
+
+            rec.submission_status = SimulationStatus.PLATFORM_ACCEPTED.value
+            queue.save_result(rec)
+
+            return {
+                "success": True,
+                "submission_id": submission_id,
+                "alpha_id": alpha_id,
+                "platform_alpha_id": platform_alpha_id,
+                "status": SimulationStatus.PLATFORM_ACCEPTED.value,
+                "operator_principal": operator_principal,
+                "submitted_at": now_iso
+            }
+        except (BrainPlatformError, BrainCredentialsMissingError) as e:
+            if isinstance(e, BrainAmbiguousSubmissionError):
+                with self._conn() as conn:
+                    conn.execute("""
+                        UPDATE brain_alpha_submissions
+                        SET status = ?
+                        WHERE submission_id = ?
+                    """, (SimulationStatus.AMBIGUOUS_RECONCILIATION_REQUIRED.value, submission_id))
+                rec.submission_status = SimulationStatus.AMBIGUOUS_RECONCILIATION_REQUIRED.value
+                queue.save_result(rec)
+                raise
+
+            # Programmatic submission unavailable on account or not supported
+            return {
+                "success": False,
+                "submission_id": submission_id,
+                "alpha_id": alpha_id,
+                "platform_alpha_id": None,
+                "status": "BLOCKED_PLATFORM_SUBMISSION_UNAVAILABLE",
+                "reason": str(e),
+                "approval_recorded": True,
+                "operator_principal": operator_principal,
+                "submitted_at": now_iso
+            }
 
 
 # -----------------------------------------------------------------------------
-# 9. Empirical Throughput & 1,500/week Capacity Benchmark Engine
+# 10. Empirical Throughput & 1,500/week Capacity Benchmark Engine (P1)
 # -----------------------------------------------------------------------------
 class BrainCapacityEngine:
     """
@@ -1045,8 +1461,9 @@ class BrainCapacityEngine:
     Mathematics:
     - 1,500 simulations / week = 214.28 simulations / day = 8.93 simulations / hour.
     - Required minimum completion rate: 1 simulation completed every ~6.71 minutes.
-    - Tracks empirical execution duration from completed runs to calculate actual capacity.
-    - Enforces truthful disclaimers: Never claims 1,500/week from arithmetic alone.
+    - Returns INSUFFICIENT_LIVE_DATA until at least 3 completed simulations exist (P1).
+    - Never hardcodes 45s or 500/day as official platform account limits.
+    - Clearly distinguishes MEASURED_LIVE from PROJECTED_THEORETICAL.
     """
     WEEKLY_TARGET = 1500
 
@@ -1055,7 +1472,7 @@ class BrainCapacityEngine:
         sims = queue.list_simulations(limit=200)
         completed = [s for s in sims if s.status == SimulationStatus.COMPLETED.value]
 
-        # Calculate empirical average latency
+        # Calculate empirical average latency from completed runs
         latencies = []
         for s in completed:
             if s.created_at and s.completed_at:
@@ -1067,10 +1484,35 @@ class BrainCapacityEngine:
                 except Exception:
                     pass
 
-        avg_latency_sec = (sum(latencies) / len(latencies)) if latencies else 45.0  # standard BRAIN simulation latency ~45s
         concurrency = rate_limiter.max_concurrency
 
-        # Theoretical and Empirical completions per hour: (3600 / avg_latency) * concurrency
+        # Fail closed with INSUFFICIENT_LIVE_DATA if not enough completed simulations (P1)
+        if len(latencies) < 3:
+            return {
+                "status": "INSUFFICIENT_LIVE_DATA",
+                "weekly_target": cls.WEEKLY_TARGET,
+                "daily_target": round(cls.WEEKLY_TARGET / 7.0, 2),
+                "hourly_target": round(cls.WEEKLY_TARGET / (7.0 * 24.0), 2),
+                "concurrency_limit": concurrency,
+                "completed_sample_size": len(latencies),
+                "observed_avg_latency_sec": None,
+                "projected_weekly_throughput": None,
+                "target_feasible": None,
+                "throughput_mode": "INSUFFICIENT_LIVE_DATA",
+                "message": (
+                    "Insufficient completed simulations to calculate empirical throughput. "
+                    "At least 3 verified completed simulations are required before throughput can be evaluated."
+                ),
+                "internal_client_pacing_caps": {
+                    "concurrency_cap": concurrency,
+                    "requests_per_minute_cap": rate_limiter.max_req_per_min
+                },
+                "compliance_disclaimer": (
+                    "Internal client-side pacing ceilings are defensive safety bounds and do not represent verified WorldQuant BRAIN account quotas or platform queue constraints."
+                )
+            }
+
+        avg_latency_sec = sum(latencies) / len(latencies)
         sims_per_hour = (3600.0 / avg_latency_sec) * concurrency
         sims_per_day = sims_per_hour * 24.0
         projected_weekly = sims_per_day * 7.0
@@ -1078,33 +1520,36 @@ class BrainCapacityEngine:
         target_ratio = projected_weekly / cls.WEEKLY_TARGET
         target_feasible = target_ratio >= 1.0
 
-        # Account tier quota bounding (typical BRAIN consultant quota: 500-1000/day)
-        account_daily_quota = 500
-        quota_bounded_weekly = min(projected_weekly, account_daily_quota * 7)
+        is_live = any(s.provenance == SimulationProvenance.LIVE_PLATFORM_VERIFIED.value for s in completed)
 
         return {
+            "status": "MEASURED_EMPIRICAL" if is_live else "SYNTHETIC_BENCHMARK_PROJECTION",
             "weekly_target": cls.WEEKLY_TARGET,
             "daily_target": round(cls.WEEKLY_TARGET / 7.0, 2),
             "hourly_target": round(cls.WEEKLY_TARGET / (7.0 * 24.0), 2),
-            "empirical_sample_size": len(latencies),
-            "observed_avg_latency_sec": round(avg_latency_sec, 2),
             "concurrency_limit": concurrency,
+            "completed_sample_size": len(latencies),
+            "observed_avg_latency_sec": round(avg_latency_sec, 2),
             "projected_simulations_per_hour": round(sims_per_hour, 1),
             "projected_simulations_per_day": round(sims_per_day, 1),
             "projected_weekly_throughput": round(projected_weekly, 0),
-            "quota_bounded_weekly_throughput": round(quota_bounded_weekly, 0),
             "target_feasible": target_feasible,
             "capacity_margin_ratio": round(target_ratio, 2),
-            "demonstration_class": "EMPIRICAL_BENCHMARK_PROJECTION",
+            "throughput_mode": "MEASURED_LIVE" if is_live else "PROJECTED_THEORETICAL",
+            "demonstration_class": "EMPIRICAL_LIVE_SAMPLE" if is_live else "SYNTHETIC_FIXTURE_PROJECTION",
+            "internal_client_pacing_caps": {
+                "concurrency_cap": concurrency,
+                "requests_per_minute_cap": rate_limiter.max_req_per_min
+            },
             "compliance_disclaimer": (
                 "Theoretical throughput projection is strictly bounded by active WorldQuant BRAIN account entitlements, "
-                "daily simulation quotas, and platform queue load. Never treat arithmetic estimates as guaranteed platform performance."
+                "daily simulation quotas, and platform queue load. Never treat client-side pacing caps or arithmetic estimates as official platform limits."
             )
         }
 
 
 # -----------------------------------------------------------------------------
-# 10. Coordinator Singleton Facade
+# 11. Coordinator Singleton Facade
 # -----------------------------------------------------------------------------
 class BrainSimulationSystem:
     """Central singleton coordinating the WorldQuant BRAIN Alpha simulation pipeline."""
@@ -1113,6 +1558,11 @@ class BrainSimulationSystem:
         self.rate_limiter = BrainRateLimiter()
         self.client = WorldQuantBrainClient(rate_limiter=self.rate_limiter)
         self.submission_gate = BrainSubmissionGate(db_path=db_path)
+        self.worker = BrainSimulationWorker(queue=self.queue, client=self.client)
+
+    def run_worker_step(self) -> Optional[AlphaSimulationRecord]:
+        """Runs one processing step through the durable worker."""
+        return self.worker.process_one()
 
     def get_system_status(self) -> Dict[str, Any]:
         creds_avail = BrainCredentialsProvider.is_configured()

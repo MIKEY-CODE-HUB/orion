@@ -19,14 +19,20 @@ Verifies:
 """
 import os
 import sys
+import io
+import email.message
 import time
 import json
 import sqlite3
 import tempfile
+import threading
 import unittest
+import urllib.request
+import urllib.response
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch, MagicMock
+from http.server import HTTPServer, BaseHTTPRequestHandler
 
 # Force test mode
 os.environ["ORION_TEST_MODE"] = "1"
@@ -44,15 +50,19 @@ from brain_simulation_engine import (
     BrainCredentialsProvider,
     BrainCredentialsMissingError,
     BrainProviderUnavailableError,
+    BrainPlatformError,
+    BrainAmbiguousSubmissionError,
     DurableSimulationQueue,
     SimulationStatus,
     SimulationProvenance,
     BrainRateLimiter,
     WorldQuantBrainClient,
     CandidateEvaluator,
+    BrainSimulationWorker,
     BrainSubmissionGate,
     BrainCapacityEngine,
-    BrainSimulationSystem
+    BrainSimulationSystem,
+    SafeBrainRedirectHandler
 )
 import filesystem_policy
 from filesystem_policy import AuthorityToken
@@ -378,7 +388,7 @@ class TestM9QBrainSimulations(unittest.TestCase):
         rec.is_shortlisted = True
         self.queue.save_result(rec)
 
-        # 1. Submission with valid AuthorityToken
+        # 1. Submission with valid AuthorityToken (fails closed without confirmed platform API, P0.1)
         tok = AuthorityToken.create(
             principal_id="Sir",
             role="OWNER",
@@ -392,7 +402,11 @@ class TestM9QBrainSimulations(unittest.TestCase):
             queue=self.queue,
             client=self.client
         )
-        self.assertTrue(sub_res["success"])
+        # Truthful receipt: Approval recorded, but external submission blocked without confirmed API
+        self.assertFalse(sub_res["success"])
+        self.assertEqual(sub_res["status"], "BLOCKED_PLATFORM_SUBMISSION_UNAVAILABLE")
+        self.assertIsNone(sub_res["platform_alpha_id"])
+        self.assertTrue(sub_res["approval_recorded"])
         self.assertEqual(sub_res["operator_principal"], "Sir")
 
         # 2. Token replay attempt must fail
@@ -427,12 +441,42 @@ class TestM9QBrainSimulations(unittest.TestCase):
             )
         self.assertIn("SELF_AUTHORIZATION_REJECTED", str(ctx2.exception))
 
+        # 4. Verified platform submission with authorized adapter returns PLATFORM_ACCEPTED
+        class MockPlatformSubmissionAdapter:
+            def submit_alpha_for_review(self, record):
+                return {"platform_alpha_id": "alpha_platform_receipt_777", "status": "ACCEPTED"}
+
+        self.client.set_test_mock_adapter(MockPlatformSubmissionAdapter())
+        tok_valid = AuthorityToken.create(
+            principal_id="Sir",
+            role="OWNER",
+            ttl_seconds=300,
+            action="BRAIN_ALPHA_SUBMISSION",
+            target=f"brain_alpha:{rec2.alpha_id}"
+        )
+        sub_res_ok = self.submission_gate.submit_alpha_to_platform(
+            alpha_id=rec2.alpha_id,
+            authority_token=tok_valid.to_dict(),
+            queue=self.queue,
+            client=self.client
+        )
+        self.assertTrue(sub_res_ok["success"])
+        self.assertEqual(sub_res_ok["status"], "PLATFORM_ACCEPTED")
+        self.assertEqual(sub_res_ok["platform_alpha_id"], "alpha_platform_receipt_777")
+
     # -------------------------------------------------------------------------
     # Test 10: Empirical Throughput & 1,500/week Benchmark
     # -------------------------------------------------------------------------
     def test_10_empirical_throughput_and_1500_per_week_benchmark(self):
-        """Verify empirical throughput calculations and 1,500 completed simulations / week feasibility modeling."""
-        # Seed several completed runs with measured durations
+        """Verify empirical throughput calculations and 1,500 completed simulations / week feasibility modeling (P1)."""
+        # 1. Without completed runs, must return INSUFFICIENT_LIVE_DATA
+        cap_empty = BrainCapacityEngine.benchmark_capacity(self.queue, self.rate_limiter)
+        self.assertEqual(cap_empty["status"], "INSUFFICIENT_LIVE_DATA")
+        self.assertIsNone(cap_empty["target_feasible"])
+        self.assertIsNone(cap_empty["observed_avg_latency_sec"])
+        self.assertIn("internal_client_pacing_caps", cap_empty)
+
+        # 2. Seed several completed runs with measured durations
         now = time.time()
         for i in range(10):
             rec, _ = self.queue.enqueue_alpha(f"ts_rank(close, {50 + i})")
@@ -448,11 +492,11 @@ class TestM9QBrainSimulations(unittest.TestCase):
         self.assertEqual(cap["weekly_target"], 1500)
         self.assertAlmostEqual(cap["daily_target"], 214.28, delta=0.1)
         self.assertAlmostEqual(cap["hourly_target"], 8.93, delta=0.1)
-        self.assertEqual(cap["concurrency_limit"], 3)
+        self.assertEqual(cap["internal_client_pacing_caps"]["concurrency_cap"], 3)
         self.assertGreater(cap["projected_weekly_throughput"], 1500)
         self.assertTrue(cap["target_feasible"])
         self.assertIn("compliance_disclaimer", cap)
-        self.assertEqual(cap["demonstration_class"], "EMPIRICAL_BENCHMARK_PROJECTION")
+        self.assertIn(cap["demonstration_class"], ["EMPIRICAL_LIVE_SAMPLE", "SYNTHETIC_BENCHMARK_PROJECTION", "SYNTHETIC_FIXTURE_PROJECTION"])
 
     # -------------------------------------------------------------------------
     # Test 11: Real BRAIN API Probe & Truthful Fail-Closed Reporting
@@ -638,6 +682,307 @@ class TestM9QBrainSimulations(unittest.TestCase):
                 queue=self.queue,
                 client=self.client
             )
+
+    # -------------------------------------------------------------------------
+    # Test 15: Network Contract Test with Wire Transport & Bounded Worker (P0.4)
+    # -------------------------------------------------------------------------
+    def test_15_network_contract_wire_simulation_worker(self):
+        """Verify full end-to-end network contract: auth -> POST -> poll Retry-After -> terminal status -> SQLite."""
+        class MockBrainWireTransport(urllib.request.BaseHandler):
+            def __init__(self, base_url="https://api.worldquantbrain.com"):
+                self.base_url = base_url
+                self.post_count = 0
+                self.poll_count = 0
+                self.received_auth_header = None
+                self.received_cookie = None
+
+            def default_open(self, req):
+                url = req.full_url
+                method = req.get_method()
+                m = email.message.Message()
+                m["Content-Type"] = "application/json"
+
+                if "/authentication" in url and method == "POST":
+                    self.post_count += 1
+                    self.received_auth_header = req.get_header("Authorization")
+                    m["Set-Cookie"] = "brain_session=sess_wire_123; Path=/; HttpOnly"
+                    body = b'{"authenticated": true}'
+                    m["Content-Length"] = str(len(body))
+                    resp = urllib.response.addinfourl(io.BytesIO(body), m, url, code=200)
+                    resp.msg = "OK"
+                    return resp
+
+                if "/simulations" in url and method == "POST":
+                    self.post_count += 1
+                    self.received_cookie = req.get_header("Cookie")
+                    m["Location"] = f"{self.base_url}/simulations/sim_wire_abc999"
+                    body = b'{"id": "sim_wire_abc999", "status": "QUEUED"}'
+                    m["Content-Length"] = str(len(body))
+                    resp = urllib.response.addinfourl(io.BytesIO(body), m, url, code=201)
+                    resp.msg = "Created"
+                    return resp
+
+                if "/simulations/" in url and method == "GET":
+                    self.poll_count += 1
+                    if self.poll_count == 1:
+                        body = b'{"id": "sim_wire_abc999", "status": "RUNNING"}'
+                        m["Retry-After"] = "0.01"
+                    else:
+                        body = json.dumps({
+                            "id": "sim_wire_abc999",
+                            "status": "COMPLETE",
+                            "result": {
+                                "sharpe": 1.62,
+                                "fitness": 1.35,
+                                "turnover": 0.12,
+                                "drawdown": 0.08,
+                                "margin": 0.04,
+                                "returns": 0.22
+                            }
+                        }).encode("utf-8")
+                    m["Content-Length"] = str(len(body))
+                    resp = urllib.response.addinfourl(io.BytesIO(body), m, url, code=200)
+                    resp.msg = "OK"
+                    return resp
+
+                resp = urllib.response.addinfourl(io.BytesIO(b"Not Found"), m, url, code=404)
+                resp.msg = "Not Found"
+                return resp
+
+        transport = MockBrainWireTransport()
+        opener = urllib.request.OpenerDirector()
+        opener.add_handler(transport)
+
+        wire_client = WorldQuantBrainClient(rate_limiter=self.rate_limiter)
+        wire_client.set_test_opener(opener)
+
+        # Configure test environment credentials
+        with patch.dict(os.environ, {"WORLDQUANT_BRAIN_EMAIL": "test_consultant@wqbrain.com", "WORLDQUANT_BRAIN_PASSWORD": "dummy"}):
+            rec, _ = self.queue.enqueue_alpha("rank(close) * ts_rank(volume, 20)")
+            worker = BrainSimulationWorker(queue=self.queue, client=wire_client, poll_interval_sec=0.01)
+
+            completed_rec = worker.process_one()
+            self.assertIsNotNone(completed_rec)
+            self.assertEqual(completed_rec.status, SimulationStatus.COMPLETED.value)
+            self.assertEqual(completed_rec.platform_simulation_id, "sim_wire_abc999")
+            self.assertEqual(completed_rec.sharpe, 1.62)
+            self.assertTrue(completed_rec.is_shortlisted)
+
+            # Verify persisted in SQLite
+            persisted = self.queue.get_simulation(rec.alpha_id)
+            self.assertEqual(persisted.status, SimulationStatus.COMPLETED.value)
+            self.assertEqual(persisted.sharpe, 1.62)
+
+            # Verify wire contract details
+            self.assertIsNotNone(transport.received_auth_header)
+            self.assertTrue(transport.received_auth_header.startswith("Basic "))
+            self.assertIn("brain_session=sess_wire_123", transport.received_cookie)
+            self.assertEqual(transport.post_count, 2)  # 1 auth POST + 1 sim POST
+            self.assertEqual(transport.poll_count, 2)  # 1 RUNNING + 1 COMPLETE
+
+    # -------------------------------------------------------------------------
+    # Test 16: Worker Crash Recovery Without Duplicate POST (P0.4)
+    # -------------------------------------------------------------------------
+    def test_16_worker_crash_recovery_without_duplicate_post(self):
+        """Verify crash recovery resumes polling without issuing a duplicate POST to platform."""
+        class MockCrashRecoveryWireTransport(urllib.request.BaseHandler):
+            def __init__(self, base_url="https://api.worldquantbrain.com"):
+                self.base_url = base_url
+                self.post_count = 0
+                self.poll_count = 0
+
+            def default_open(self, req):
+                url = req.full_url
+                method = req.get_method()
+                m = email.message.Message()
+                m["Content-Type"] = "application/json"
+
+                if "/authentication" in url and method == "POST":
+                    self.post_count += 1
+                    m["Set-Cookie"] = "brain_session=sess_crash_123; Path=/; HttpOnly"
+                    body = b'{"authenticated": true}'
+                    m["Content-Length"] = str(len(body))
+                    resp = urllib.response.addinfourl(io.BytesIO(body), m, url, code=200)
+                    resp.msg = "OK"
+                    return resp
+
+                if "/simulations" in url and method == "POST":
+                    self.post_count += 1
+                    m["Location"] = f"{self.base_url}/simulations/sim_crash_recovered_777"
+                    body = b'{"id": "sim_crash_recovered_777", "status": "QUEUED"}'
+                    m["Content-Length"] = str(len(body))
+                    resp = urllib.response.addinfourl(io.BytesIO(body), m, url, code=201)
+                    resp.msg = "Created"
+                    return resp
+
+                if "/simulations/" in url and method == "GET":
+                    self.poll_count += 1
+                    body = json.dumps({
+                        "id": "sim_crash_recovered_777",
+                        "status": "COMPLETE",
+                        "result": {"sharpe": 1.45, "fitness": 1.10, "turnover": 0.20, "drawdown": 0.12}
+                    }).encode("utf-8")
+                    m["Content-Length"] = str(len(body))
+                    resp = urllib.response.addinfourl(io.BytesIO(body), m, url, code=200)
+                    resp.msg = "OK"
+                    return resp
+
+                resp = urllib.response.addinfourl(io.BytesIO(b"Not Found"), m, url, code=404)
+                resp.msg = "Not Found"
+                return resp
+
+        transport = MockCrashRecoveryWireTransport()
+        opener = urllib.request.OpenerDirector()
+        opener.add_handler(transport)
+
+        wire_client = WorldQuantBrainClient(rate_limiter=self.rate_limiter)
+        wire_client.set_test_opener(opener)
+
+        with patch.dict(os.environ, {"WORLDQUANT_BRAIN_EMAIL": "test_consultant@wqbrain.com", "WORLDQUANT_BRAIN_PASSWORD": "dummy"}):
+            rec, _ = self.queue.enqueue_alpha("group_rank(close, industry)")
+
+            # Simulate that an earlier worker already successfully POSTed and recorded platform_sim_id,
+            # but crashed before polling finished!
+            poll_url = "https://api.worldquantbrain.com/simulations/sim_crash_recovered_777"
+            self.queue.update_simulation_submission(rec.alpha_id, "sim_crash_recovered_777", poll_url)
+
+            # Simulate expired lease
+            with self.queue._conn() as conn:
+                conn.execute("UPDATE brain_simulation_queue SET lease_expires_at = ? WHERE alpha_id = ?",
+                             (time.time() - 3600.0, rec.alpha_id))
+
+            # Reset POST counter
+            transport.post_count = 0
+
+            # Recover abandoned lease
+            recovered_count = self.queue.recover_abandoned_leases()
+            self.assertEqual(recovered_count, 1)
+
+            # Second worker claims the recovered alpha
+            worker2 = BrainSimulationWorker(queue=self.queue, client=wire_client, poll_interval_sec=0.01)
+            completed_rec = worker2.process_one()
+
+            self.assertIsNotNone(completed_rec)
+            self.assertEqual(completed_rec.status, SimulationStatus.COMPLETED.value)
+            self.assertEqual(completed_rec.platform_simulation_id, "sim_crash_recovered_777")
+
+            # CRITICAL VERIFICATION: No duplicate POST /simulations was sent!
+            self.assertEqual(transport.post_count, 0, "Recovered worker must NOT re-POST simulation to platform!")
+            self.assertEqual(transport.poll_count, 1)
+
+    # -------------------------------------------------------------------------
+    # Test 17: Ambiguous POST Timeout Handling & No Blind Duplicate Retries (P0.1, P0.3)
+    # -------------------------------------------------------------------------
+    def test_17_ambiguous_post_timeout_handling(self):
+        """Verify network timeout after POST is marked AMBIGUOUS_RECONCILIATION_REQUIRED and not blindly retried."""
+        class AmbiguousTimeoutClient(WorldQuantBrainClient):
+            def authenticate(self):
+                return {"authenticated": True, "account_principal": "consultant@wqbrain.com"}
+
+            def submit_simulation(self, expression, settings):
+                # Simulate timeout after request was sent over wire
+                raise BrainAmbiguousSubmissionError("Ambiguous submission timeout: Request sent to BRAIN, but response timed out before confirmation.")
+
+        ambig_client = AmbiguousTimeoutClient(rate_limiter=self.rate_limiter)
+        with patch.dict(os.environ, {"WORLDQUANT_BRAIN_EMAIL": "test_consultant@wqbrain.com", "WORLDQUANT_BRAIN_PASSWORD": "dummy"}):
+            rec, _ = self.queue.enqueue_alpha("ts_decay_linear(volume, 10)")
+            worker = BrainSimulationWorker(queue=self.queue, client=ambig_client, poll_interval_sec=0.01)
+
+            res_rec = worker.process_one()
+            self.assertIsNotNone(res_rec)
+            self.assertEqual(res_rec.status, SimulationStatus.AMBIGUOUS_RECONCILIATION_REQUIRED.value)
+            self.assertIn("AMBIGUOUS_SUBMISSION", res_rec.error_message)
+
+            # A subsequent worker claim must NOT blindly re-POST
+            next_claimed = self.queue.claim_batch(worker_id="worker_2", batch_size=1)
+            self.assertEqual(len(next_claimed), 0, "Ambiguous submission must not be re-claimed for duplicate POST without reconciliation.")
+
+    # -------------------------------------------------------------------------
+    # Test 18: Poll URL Security & Cookie Leakage Prevention (P0.3)
+    # -------------------------------------------------------------------------
+    def test_18_poll_url_security_and_cookie_leakage_defense(self):
+        """Verify polling URL is strictly restricted to trusted origin and safe redirects, preventing cookie leaks."""
+        client = WorldQuantBrainClient(base_url="https://api.worldquantbrain.com", rate_limiter=self.rate_limiter)
+        client._session_cookies = {"brain_session": "secret_session_token_123"}
+
+        # 1. Foreign origin hostname rejected
+        with self.assertRaises(BrainSecurityError) as ctx1:
+            client.poll_simulation("https://attacker-origin.com/simulations/evil123")
+        self.assertIn("UNTRUSTED_POLL_ORIGIN", str(ctx1.exception))
+
+        # 2. Insecure HTTP scheme rejected
+        with self.assertRaises(BrainSecurityError) as ctx2:
+            client.poll_simulation("http://api.worldquantbrain.com/simulations/sim123")
+        self.assertIn("UNTRUSTED_POLL_ORIGIN", str(ctx2.exception))
+
+        # 3. Foreign path rejected
+        with self.assertRaises(BrainSecurityError) as ctx3:
+            client.poll_simulation("https://api.worldquantbrain.com/not_simulations/123")
+        self.assertIn("UNTRUSTED_POLL_PATH", str(ctx3.exception))
+
+        # 4. Safe redirect handler rejects redirect to foreign host
+        handler = SafeBrainRedirectHandler(trusted_hostname="api.worldquantbrain.com", is_test_mode=False)
+        dummy_req = MagicMock()
+        with self.assertRaises(BrainSecurityError) as ctx4:
+            handler.redirect_request(dummy_req, None, 302, "Found", {}, "https://evil-redirect.com/steal")
+        self.assertIn("UNTRUSTED_REDIRECT", str(ctx4.exception))
+
+    # -------------------------------------------------------------------------
+    # Test 19: Credential File Security Enforcements (P0.2)
+    # -------------------------------------------------------------------------
+    def test_19_credential_file_security_enforcement(self):
+        """Verify strict mode 0600/0400 enforcement, symlink rejection, and UID ownership."""
+        # 1. Symlink rejected
+        real_file = Path(self.temp_dir) / "real_creds.json"
+        real_file.write_text(json.dumps({"email": "test@wqbrain.com", "password": "pass"}), encoding="utf-8")
+        real_file.chmod(0o600)
+
+        symlink_file = Path(self.temp_dir) / "symlink_creds.json"
+        try:
+            symlink_file.symlink_to(real_file)
+            with self.assertRaises(BrainSecurityError) as ctx_sym:
+                BrainCredentialsProvider.get_credentials(cred_file_override=symlink_file)
+            self.assertIn("symbolic link", str(ctx_sym.exception).lower())
+        except OSError:
+            pass  # Some environments restrict symlink creation
+
+        # 2. Unsafe permissions (mode 0644 / world-readable) rejected
+        unsafe_file = Path(self.temp_dir) / "unsafe_creds.json"
+        unsafe_file.write_text(json.dumps({"email": "test@wqbrain.com", "password": "pass"}), encoding="utf-8")
+        unsafe_file.chmod(0o644)
+
+        with self.assertRaises(BrainSecurityError) as ctx_mode:
+            BrainCredentialsProvider.get_credentials(cred_file_override=unsafe_file)
+        self.assertIn("unsafe permissions", str(ctx_mode.exception).lower())
+
+        # 3. Valid permissions (mode 0600) accepted
+        valid_file = Path(self.temp_dir) / "valid_creds.json"
+        valid_file.write_text(json.dumps({"email": "test@wqbrain.com", "password": "pass"}), encoding="utf-8")
+        valid_file.chmod(0o600)
+
+        with patch.dict(os.environ, {}, clear=True):
+            creds = BrainCredentialsProvider.get_credentials(cred_file_override=valid_file)
+            self.assertIsNotNone(creds)
+            self.assertEqual(creds["email"], "test@wqbrain.com")
+            self.assertEqual(creds["source"], "LOCAL_FILE")
+
+    # -------------------------------------------------------------------------
+    # Test 20: Live Simulation Probe Truthful Fail-Closed Reporting (Acceptance Criterion 1)
+    # -------------------------------------------------------------------------
+    def test_20_live_simulation_probe_truthful_fail_closed(self):
+        """Verify that without configured platform credentials, live simulation fails closed with BLOCKED_ACCESS."""
+        client = WorldQuantBrainClient(rate_limiter=self.rate_limiter)
+        # Clear mock adapter and environment
+        client.set_test_mock_adapter(None)
+
+        with patch.object(BrainCredentialsProvider, "get_credentials", return_value=None):
+            with self.assertRaises(BrainCredentialsMissingError) as ctx:
+                client.authenticate()
+            self.assertIn("BLOCKED_ACCESS", str(ctx.exception))
+
+            with self.assertRaises(BrainCredentialsMissingError) as ctx2:
+                client.submit_simulation("rank(close)", {"region": "USA"})
+            self.assertIn("BLOCKED_ACCESS", str(ctx2.exception))
 
 
 if __name__ == "__main__":

@@ -2868,10 +2868,23 @@ async def submit_brain_alpha(request: Request, alpha_id: str):
         return JSONResponse(res)
     except brain_simulation_engine.BrainSecurityError as e:
         return JSONResponse({"success": False, "error": str(e), "code": "SECURITY_VIOLATION"}, status_code=403)
+    except brain_simulation_engine.BrainPlatformError as e:
+        return JSONResponse({"success": False, "error": str(e), "code": "PLATFORM_SUBMISSION_UNAVAILABLE"}, status_code=503)
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         return JSONResponse({"success": False, "error": str(e)}, status_code=500)
+
+
+@app.post("/api/quant/brain/worker/process")
+async def process_brain_worker_step(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_brain = brain_simulation_engine.get_brain_system()
+    rec = sys_brain.run_worker_step()
+    if rec:
+        return JSONResponse({"success": True, "processed": True, "record": rec.to_dict()})
+    return JSONResponse({"success": True, "processed": False, "message": "No queued simulations or emergency stop active."})
 
 
 @app.get("/api/quant/brain/throughput")

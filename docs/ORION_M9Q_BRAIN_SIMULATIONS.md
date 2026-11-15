@@ -243,9 +243,45 @@ Styled with standard tokens: `--bg-base: #08111F`, `--cyan-core: #38C8DF`, `--ic
 
 ---
 
-## 10. Verification & Test Evidence
+## 10. Issue #36 P0 / P1 Remediation & Architecture Hardening
 
-All functionality is verified by `tests/test_m9q_brain_simulations.py` (14 comprehensive tests):
+Following independent P0 architectural audit under GitHub Issue #36, the M9-Q BRAIN subsystem was hardened with the following strict controls:
+
+### 1. Elimination of Fake Alpha Submission Receipts (P0.1)
+- Replaced synthetic random `alpha_wq_` ID generation in `BrainSubmissionGate`.
+- Decoupled approval recording from external platform acceptance: operator `AuthorityToken` approval is recorded in SQLite table `brain_alpha_submissions` as `APPROVED_PENDING_PLATFORM_SUBMISSION`.
+- External platform submission fails closed with `BLOCKED_PLATFORM_SUBMISSION_UNAVAILABLE` unless an authenticated platform adapter explicitly confirms platform acceptance and returns an authentic platform receipt.
+
+### 2. Multi-Tier Credential Provider Security Enforcements (P0.2)
+- Lookup priority strictly favors macOS Keychain (`orion_worldquant_brain` or `worldquant_brain`) over file storage.
+- File-based credentials (`~/.openjarvis/.state/brain_credentials.json`) enforce fail-closed security checks:
+  - Rejects symbolic links (`BrainSecurityError("...is a symbolic link...")`).
+  - Rejects non-regular files (FIFOs, device nodes, directories).
+  - Enforces current process UID ownership (`st.st_uid == os.getuid()`).
+  - Enforces strict file mode permissions: only `0600` or `0400` are permitted (`(st.st_mode & 0o077) != 0` raises `BrainSecurityError`).
+
+### 3. Safe Polling Origin & Elimination of Fake Simulation IDs (P0.3)
+- Purged all `secrets.token_hex(8)` fallback generation in `WorldQuantBrainClient.submit_simulation`. If platform responses lack a valid `id` or `Location` simulation identifier, the client raises `BrainPlatformError("UNKNOWN_PROVIDER_RECEIPT: ...")`.
+- Authenticated polling targets are validated via `_validate_poll_url`: must target exact HTTPS scheme, trusted hostname (`api.worldquantbrain.com`), and path beginning with `/simulations/`. Foreign hosts or schemes raise `BrainSecurityError("UNTRUSTED_POLL_ORIGIN")`.
+- Implemented `SafeBrainRedirectHandler` prohibiting HTTP redirects from switching to foreign domains or insecure schemes (`UNTRUSTED_REDIRECT`), preventing session cookie and authorization header leakage.
+
+### 4. Durable Bounded Queue Worker (`BrainSimulationWorker`) (P0.4)
+- Implemented a dedicated background worker linking durable SQLite queue records to authenticated BRAIN API calls.
+- Enforces atomic batch claims with worker leases (`lease_expires_at`) and continuous heartbeat renewal during polling (`heartbeat_lease`).
+- Respects mid-flight task cancellation and emergency stop circuit breaker tripping.
+- **Crash Recovery Without Duplicate POSTs:** When recovering an abandoned task that already has a recorded `platform_simulation_id`, the worker resumes GET polling directly without re-issuing a duplicate charged `POST /simulations`.
+- **Ambiguous Timeout Reconciliation:** Network timeouts occurring after request transmission raise `BrainAmbiguousSubmissionError`, transitioning the task to `AMBIGUOUS_RECONCILIATION_REQUIRED` to prevent duplicate billing against daily consultant quotas.
+
+### 5. Empirical Capacity Modeling & Client-Side Pacing Caps (P1)
+- `BrainCapacityEngine.benchmark_capacity()` returns `status="INSUFFICIENT_LIVE_DATA"`, `target_feasible=None`, and `observed_avg_latency_sec=None` whenever the sample size of completed simulations is `< 3`.
+- Distinguishes `EMPIRICAL_LIVE_SAMPLE` from `SYNTHETIC_BENCHMARK_PROJECTION`.
+- Clearly identifies concurrency limits (3) and rate limits (60/min) as internal client pacing caps rather than official platform limits.
+
+---
+
+## 11. Verification & Test Evidence
+
+All functionality is verified by `tests/test_m9q_brain_simulations.py` (20 comprehensive unit, network-contract, and adversarial tests):
 1. `test_01_fast_expr_validation_and_canonical_deduplication`: FastExpr syntax check, operator allowlist, canonical SHA-256 invariant.
 2. `test_02_50_diverse_alpha_expressions_offline_fixture`: Ingestion of 50 legitimate quantitative formulas without errors.
 3. `test_03_duplicate_submission_prevention`: Rejects duplicate expressions regardless of spacing or key order.
@@ -254,13 +290,19 @@ All functionality is verified by `tests/test_m9q_brain_simulations.py` (14 compr
 6. `test_06_cancellation_and_emergency_stop_circuit_breaker`: Granular alpha cancellation and global circuit breaker trip.
 7. `test_07_rate_limiter_concurrency_and_429_backoff`: Concurrency ceiling (3), token bucket pacing, 429 `Retry-After` sleep.
 8. `test_08_candidate_alpha_evaluation_and_shortlisting`: Evaluation against Sharpe, Fitness, Turnover, and Drawdown thresholds.
-9. `test_09_scoped_authority_token_submission_and_replay_defense`: Scoped authority token gate, single-use nonce consumption, agent self-authorization denial.
-10. `test_10_empirical_throughput_and_1500_per_week_benchmark`: Throughput modeling, latency calculation, and feasibility ratio.
+9. `test_09_scoped_authority_token_submission_and_replay_defense`: Scoped authority token gate, single-use nonce consumption, agent self-authorization denial, and fail-closed unconfirmed platform API.
+10. `test_10_empirical_throughput_and_1500_per_week_benchmark`: Empirical throughput modeling, `INSUFFICIENT_LIVE_DATA` return, latency calculation, and feasibility ratio.
 11. `test_11_real_platform_connectivity_and_fail_closed_blocked_access`: Truthful fail-closed `BLOCKED_ACCESS` reporting when unconfigured.
 12. `test_12_dashboard_rest_api_and_template_dom`: Verification of all 10 REST endpoints and HTML template cards.
 13. `test_13_conversational_hinglish_command_dispatch`: Natural Hinglish routing ("BRAIN status check karo", "Alpha queue status kya hai").
 14. `test_14_adversarial_security_and_injection_defense`: Adversarial prompt injection, token replay, forbidden syntax, cross-account access.
+15. `test_15_network_contract_wire_simulation_worker`: End-to-end network contract verification: Basic auth, POST /simulations with Location header, poll with Retry-After backoff, terminal result SQLite persistence.
+16. `test_16_worker_crash_recovery_without_duplicate_post`: Crash recovery resumes polling an existing `platform_simulation_id` without issuing duplicate POST requests.
+17. `test_17_ambiguous_post_timeout_handling`: Network timeouts after POST mark status `AMBIGUOUS_RECONCILIATION_REQUIRED` and block blind duplicate claims.
+18. `test_18_poll_url_security_and_cookie_leakage_defense`: Polling URL origin validation rejecting foreign hosts, insecure schemes, and foreign paths; `SafeBrainRedirectHandler` blocking foreign redirects.
+19. `test_19_credential_file_security_enforcement`: Rejection of symlinks, non-regular files, non-current UID, and mode violations (rejects 0644, accepts 0600).
+20. `test_20_live_simulation_probe_truthful_fail_closed`: Verifies that without configured credentials, live simulation fails closed with `BLOCKED_ACCESS`.
 
 **Suite Results:**
-- `tests/test_m9q_brain_simulations.py`: **14 / 14 passed (100%)** in 0.38s.
-- **Full Repository Regression Suite:** **262 / 262 passed (2 skipped for container isolation)** across 23 test suites in 26.46s. Zero failures. Zero errors.
+- `tests/test_m9q_brain_simulations.py`: **20 / 20 passed (100%)** in 0.76s.
+- **Full Repository Regression Suite:** **268 / 268 passed (2 skipped for container isolation)** across 23 test suites in 20.75s. Zero failures. Zero errors.
