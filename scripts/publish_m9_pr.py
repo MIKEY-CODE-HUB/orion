@@ -155,13 +155,24 @@ def main():
 
     # 1. Push branch to GitHub
     print("1. Pushing branch 'feat/orion-m9-unified-system' to GitHub remote...")
-    git_askpass = ORION_ROOT / "scripts/git_askpass.py"
+    helper_path = ORION_ROOT / "scripts/git_credential_env.py"
+    with open(helper_path, "w") as f:
+        f.write("""#!/usr/bin/env python3
+import os, sys
+if len(sys.argv) > 1 and sys.argv[1] == "get":
+    print("username=x-access-token")
+    print("password=" + os.environ.get("ORION_GIT_TOKEN", ""))
+""")
+    helper_path.chmod(0o755)
+
     env = os.environ.copy()
-    env["GIT_ASKPASS"] = str(git_askpass)
     env["ORION_GIT_TOKEN"] = TOKEN
 
     push_res = subprocess.run(
-        ["git", "push", "-u", "origin", "feat/orion-m9-unified-system"],
+        [
+            "git", "-c", "credential.helper=", "-c", f"credential.helper={helper_path}",
+            "push", "-u", "origin", "feat/orion-m9-unified-system"
+        ],
         cwd=str(ORION_ROOT),
         env=env,
         capture_output=True,
