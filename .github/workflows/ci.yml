@@ -1,0 +1,42 @@
+name: Orion Continuous Integration
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+  pull_request:
+    branches:
+      - main
+      - 'feat/**'
+
+jobs:
+  test:
+    name: Regression Test Suite
+    runs-on: macos-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Build Native macOS Desktop App
+        run: |
+          chmod +x scripts/build_orion_app.sh
+          ./scripts/build_orion_app.sh
+
+      - name: Run Orion Regression Suite
+        env:
+          ORION_TEST_MODE: "1"
+        run: |
+          python -m unittest discover -s tests -p 'test_*.py' -v

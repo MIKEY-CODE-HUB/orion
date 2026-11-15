@@ -279,6 +279,22 @@ class CapabilityRegistry:
                 expected_outputs=["Structured manifest and organized directories"],
                 verification_method="downloads_manifest_probe"
             ),
+            Capability(
+                id="inspect_project_folder",
+                name="Policy-Bound Folder Inspector",
+                description="Performs read-only inspection of approved folders, emitting typed execution receipts and verified observations.",
+                category=CapabilityCategory.FILESYSTEM,
+                status=CapabilityStatus.AVAILABLE,
+                security_level=SecurityLevel.ROUTINE,
+                tools_required=["os.scandir", "hashlib", "git"],
+                dependencies=["filesystem_policy", "folder_inspector"],
+                permissions_required=["workspace.read"],
+                reliability_score=1.0,
+                known_limitations="Operates strictly within policy-approved directory roots.",
+                supported_inputs=["Target folder path, max_depth, include_hidden flag"],
+                expected_outputs=["Typed FolderInspectionReceipt with verified on-disk entries and observation fingerprint"],
+                verification_method="disk_observation_probe"
+            ),
 
             # --- DEVELOPMENT ---
             Capability(
@@ -500,6 +516,103 @@ class CapabilityRegistry:
                 supported_inputs=[],
                 expected_outputs=["Privacy rejection"],
                 verification_method="disabled_guard"
+            ),
+            # --- M5 PERSONAL ASSISTANT CAPABILITIES ---
+            Capability(
+                id="macos_automation",
+                name="Secure macOS Application & Browser Automation",
+                description="Policy-bounded launch of allowlisted macOS applications and safe browser URLs.",
+                category=CapabilityCategory.MACOS_CONTROL,
+                status=CapabilityStatus.AVAILABLE,
+                security_level=SecurityLevel.ROUTINE,
+                tools_required=["/usr/bin/open", "AppLauncher"],
+                dependencies=["personal_assistant"],
+                permissions_required=[],
+                reliability_score=1.0,
+                known_limitations="Strict allowlist only; arbitrary binaries and shell metacharacters rejected.",
+                supported_inputs=["Application names (Safari, Notes, Code, etc.)", "http/https URLs"],
+                expected_outputs=["ActionReceipt with verification and reversion commands"],
+                verification_method="process_or_url_dispatch"
+            ),
+            Capability(
+                id="contacts_management",
+                name="Contact Directory & Query Adapter",
+                description="Local SQLite contact directory with search by name, email, phone, and role.",
+                category=CapabilityCategory.INTEGRATIONS,
+                status=CapabilityStatus.AVAILABLE,
+                security_level=SecurityLevel.ROUTINE,
+                tools_required=["sqlite3", "ContactsStore"],
+                dependencies=["personal_assistant"],
+                permissions_required=[],
+                reliability_score=1.0,
+                known_limitations="Stores contacts locally in ~/.openjarvis/.state/contacts.db.",
+                supported_inputs=["Contact search queries (name, role, email)"],
+                expected_outputs=["Matching contact records"],
+                verification_method="sqlite_query"
+            ),
+            Capability(
+                id="calendar_drafting",
+                name="Draft-First Calendar Scheduler",
+                description="Read calendar events and stage draft mutations requiring explicit cryptographic confirmation.",
+                category=CapabilityCategory.INTEGRATIONS,
+                status=CapabilityStatus.AVAILABLE,
+                security_level=SecurityLevel.SENSITIVE,
+                tools_required=["sqlite3", "CalendarStore"],
+                dependencies=["personal_assistant"],
+                permissions_required=["user_confirmation_token"],
+                reliability_score=1.0,
+                known_limitations="Zero silent creates; requires confirmation token to commit events.",
+                supported_inputs=["Event title, start time, end time, location"],
+                expected_outputs=["Event draft with confirmation token or committed receipt"],
+                verification_method="token_verification"
+            ),
+            Capability(
+                id="email_drafting",
+                name="Scoped Email Dispatcher",
+                description="Draft email messages and dispatch upon human confirmation; reports BLOCKED if unconfigured.",
+                category=CapabilityCategory.INTEGRATIONS,
+                status=CapabilityStatus.AVAILABLE,
+                security_level=SecurityLevel.SENSITIVE,
+                tools_required=["sqlite3", "EmailDraftStore"],
+                dependencies=["personal_assistant"],
+                permissions_required=["user_confirmation_token"],
+                reliability_score=0.95,
+                known_limitations="Requires SMTP or Google credentials for live dispatch; otherwise truthfully BLOCKED.",
+                supported_inputs=["Recipient, subject, body text"],
+                expected_outputs=["Email draft receipt with confirmation token"],
+                verification_method="token_verification"
+            ),
+            Capability(
+                id="calling_adapter",
+                name="Compliant VoIP Telephony Engine",
+                description="Autonomous phone caller with transparent AI self-identification, consent gating, and safe refusal.",
+                category=CapabilityCategory.REMOTE,
+                status=CapabilityStatus.CONFIGURATION_REQUIRED,
+                security_level=SecurityLevel.CRITICAL,
+                tools_required=["Twilio/SIP VoIP", "CallingAdapter"],
+                dependencies=["personal_assistant"],
+                permissions_required=["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"],
+                reliability_score=0.9,
+                known_limitations="macOS iPhone Continuity does not provide raw cellular audio streaming; VoIP credentials required.",
+                supported_inputs=["Target phone number, call purpose, recipient responses"],
+                expected_outputs=["Call lifecycle state machine: QUEUED -> RINGING -> AI_DISCLOSURE -> IN_PROGRESS -> COMPLETED/REFUSED"],
+                verification_method="voip_state_machine"
+            ),
+            Capability(
+                id="durable_reminders",
+                name="Idempotent Durable Reminders & Follow-ups",
+                description="Persistent SQLite scheduled reminders with idempotency keys and restart recovery.",
+                category=CapabilityCategory.AUTOMATION,
+                status=CapabilityStatus.AVAILABLE,
+                security_level=SecurityLevel.ROUTINE,
+                tools_required=["sqlite3", "DurableReminderEngine"],
+                dependencies=["personal_assistant"],
+                permissions_required=[],
+                reliability_score=1.0,
+                known_limitations="macOS halts user-space execution when asleep; reconciled on system wake/restart.",
+                supported_inputs=["Reminder title, scheduled epoch timestamp, idempotency key"],
+                expected_outputs=["Persisted reminder record and fired receipts"],
+                verification_method="idempotent_reconciliation"
             )
         ]
         for cap in caps:

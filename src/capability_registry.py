@@ -302,14 +302,127 @@ def live_web_search(query, max_results=5):
         "sources": results
     }
 
+# --- Capability 8: Policy-Bound Project Folder Inspection (M1) ---
+def inspect_project_folder(folder_path=None, max_depth=2, include_hidden=False):
+    """
+    Policy-enforced read-only folder inspection capability.
+    Emits typed receipt, validates boundaries, and performs independent verification.
+    """
+    import folder_inspector
+    from folder_inspector import InspectFolderInput, format_structure_summary, verify_folder_inspection_receipt
+
+    target = folder_path
+    if not target:
+        # Default to Orion project repo path
+        target = str(Path(__file__).resolve().parent.parent)
+
+    inp = InspectFolderInput(folder_path=str(target), max_depth=max_depth, include_hidden=include_hidden)
+    ok, receipt, msg = folder_inspector.folder_inspector.inspect_folder(inp)
+    if not ok:
+        return {
+            "success": False,
+            "receipt": None,
+            "verification_result": f"POLICY_OR_IO_ERROR: {msg}",
+            "message": f"Folder inspection denied or failed: {msg}"
+        }
+
+    # Verify receipt on disk
+    v_ok, v_msg = verify_folder_inspection_receipt(receipt)
+    if not v_ok:
+        return {
+            "success": False,
+            "receipt": receipt.to_dict(),
+            "verification_result": f"VERIFICATION_FAILED: {v_msg}",
+            "message": f"Folder inspection completed but failed verification: {v_msg}"
+        }
+
+    summary = format_structure_summary(receipt, v_msg)
+    return {
+        "success": True,
+        "receipt": receipt.to_dict(),
+        "verification_result": f"VERIFIED_SUCCESS: {v_msg}",
+        "message": summary
+    }
+
+# --- Capability 9: M5 Personal Assistant Adapters ---
+try:
+    import personal_assistant
+except ImportError:
+    personal_assistant = None
+
+def launch_mac_app(app_name):
+    if not personal_assistant:
+        return {"success": False, "message": "Personal assistant module not loaded."}
+    rcpt = personal_assistant.AppLauncher.launch_app(app_name)
+    return {"success": rcpt.status == "SUCCESS", "receipt": rcpt.to_dict(), "message": rcpt.details.get("error") or f"{app_name} launched successfully."}
+
+def navigate_browser_url(url):
+    if not personal_assistant:
+        return {"success": False, "message": "Personal assistant module not loaded."}
+    rcpt = personal_assistant.BrowserNavigator.open_url(url)
+    return {"success": rcpt.status == "SUCCESS", "receipt": rcpt.to_dict(), "message": rcpt.details.get("error") or f"Opened {url} in default browser."}
+
+def lookup_contacts(query):
+    if not personal_assistant:
+        return []
+    return personal_assistant.contacts_store.search_contacts(query)
+
+def draft_calendar_event(title, start_time, end_time, location="", notes=""):
+    if not personal_assistant:
+        return {"error": "Personal assistant module not loaded."}
+    return personal_assistant.calendar_store.create_event_draft(title, start_time, end_time, location=location, notes=notes)
+
+def confirm_calendar_event(draft_id, token):
+    if not personal_assistant:
+        return {"success": False, "message": "Personal assistant module not loaded."}
+    rcpt = personal_assistant.calendar_store.confirm_event_draft(draft_id, token)
+    return {"success": rcpt.status == "SUCCESS", "receipt": rcpt.to_dict(), "message": rcpt.details.get("error") or "Calendar event confirmed."}
+
+def draft_email_message(recipient, subject, body):
+    if not personal_assistant:
+        return {"error": "Personal assistant module not loaded."}
+    return personal_assistant.email_draft_store.create_draft(recipient, subject, body)
+
+def send_email_with_token(draft_id, token, allow_sandbox_mock=False):
+    if not personal_assistant:
+        return {"success": False, "message": "Personal assistant module not loaded."}
+    rcpt = personal_assistant.email_draft_store.send_with_confirmation(draft_id, token, allow_sandbox_mock=allow_sandbox_mock)
+    return {"success": rcpt.status == "SUCCESS", "receipt": rcpt.to_dict(), "message": rcpt.details.get("reason") or "Email dispatched."}
+
+def initiate_voice_call(target_number, purpose, recipient_response=None, allow_sandbox_mock=False, operator_approval_token=None):
+    if not personal_assistant:
+        return {"status": "BLOCKED", "error": "Personal assistant module not loaded."}
+    return personal_assistant.CallingAdapter.initiate_call(
+        target_number,
+        purpose,
+        recipient_response=recipient_response,
+        allow_sandbox_mock=allow_sandbox_mock,
+        operator_approval_token=operator_approval_token
+    )
+
+def schedule_durable_followup(title, epoch_time, notes="", idempotency_key=None, payload=None):
+    if not personal_assistant:
+        return {"error": "Personal assistant module not loaded."}
+    return personal_assistant.durable_reminder_engine.schedule_reminder(title, epoch_time, notes=notes, idempotency_key=idempotency_key, payload=payload)
+
 # Registry Mapping
 CAPABILITIES = {
     "research_report": research_and_save_report,
     "manage_app": manage_application,
     "inspect_project": inspect_project,
     "inspect_zenith": inspect_project_zenith,
+    "inspect_project_folder": inspect_project_folder,
     "organize_downloads": audit_and_clean_downloads,
     "lock_system": lock_system,
     "antigravity_delegate": delegate_antigravity,
-    "web_search": live_web_search
+    "web_search": live_web_search,
+    "launch_mac_app": launch_mac_app,
+    "navigate_browser_url": navigate_browser_url,
+    "lookup_contacts": lookup_contacts,
+    "draft_calendar_event": draft_calendar_event,
+    "confirm_calendar_event": confirm_calendar_event,
+    "draft_email_message": draft_email_message,
+    "send_email_with_token": send_email_with_token,
+    "initiate_voice_call": initiate_voice_call,
+    "schedule_durable_followup": schedule_durable_followup,
 }
