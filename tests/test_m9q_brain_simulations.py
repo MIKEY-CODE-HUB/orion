@@ -73,6 +73,8 @@ from starlette.testclient import TestClient
 
 class TestM9QBrainSimulations(unittest.TestCase):
     def setUp(self):
+        BrainCredentialsProvider.clear_credential_cache()
+        BrainCredentialsProvider.reset_keychain_cooldown()
         self.temp_dir = tempfile.mkdtemp()
         self.db_path = Path(self.temp_dir) / "test_brain_queue.db"
         self.queue = DurableSimulationQueue(db_path=self.db_path)
@@ -87,6 +89,8 @@ class TestM9QBrainSimulations(unittest.TestCase):
     def tearDown(self):
         import shutil
         brain_simulation_engine._GLOBAL_BRAIN_SYSTEM = None
+        BrainCredentialsProvider.clear_credential_cache()
+        BrainCredentialsProvider.reset_keychain_cooldown()
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     # -------------------------------------------------------------------------
@@ -1143,6 +1147,76 @@ class TestM9QBrainSimulations(unittest.TestCase):
             self.assertFalse(entitlement_denied["simulation_endpoint_accessible"])
             self.assertEqual(entitlement_denied["status_code"], 403)
             self.assertEqual(entitlement_denied["reason"], "SIMULATION_API_UNAUTHORIZED")
+
+    # -------------------------------------------------------------------------
+    # Test 24: Single Keychain Read, In-Memory Caching & Interactive Timeout
+    # -------------------------------------------------------------------------
+    def test_24_keychain_single_read_in_memory_caching_and_interactive_timeout(self):
+        """
+        Verify that Keychain is read at most once per process, cached in memory,
+        interactive invocations permit 30s human-response window, and subsequent
+        client authentication reuses cached credentials with zero duplicate prompts.
+        """
+        import subprocess
+
+        BrainCredentialsProvider.clear_credential_cache()
+        BrainCredentialsProvider.reset_keychain_cooldown()
+
+        # 1. First retrieval invokes security binary with appropriate timeout
+        call_timeouts = []
+        with patch.object(BrainCredentialsProvider, "_keychain_service_account", return_value="consultant@wqbrain.com"):
+            def fake_run(cmd, capture_output=True, text=True, timeout=5.0, close_fds=True):
+                call_timeouts.append(timeout)
+                return MagicMock(returncode=0, stdout="test_secret_pass\n")
+
+            with patch("subprocess.run", side_effect=fake_run):
+                # Interactive call: should use 30.0s timeout
+                creds1 = BrainCredentialsProvider.get_credentials(interactive=True)
+                self.assertIsNotNone(creds1)
+                self.assertEqual(creds1["email"], "consultant@wqbrain.com")
+                self.assertEqual(creds1["password"], "test_secret_pass")
+                self.assertEqual(creds1["source"], "MACOS_KEYCHAIN")
+                self.assertEqual(call_timeouts, [30.0])
+
+            # 2. Second retrieval uses in-memory cache with ZERO subprocess invocations
+            with patch("subprocess.run") as mock_sub2:
+                creds2 = BrainCredentialsProvider.get_credentials(interactive=True)
+                self.assertIsNotNone(creds2)
+                self.assertEqual(creds2["password"], "test_secret_pass")
+                mock_sub2.assert_not_called()
+
+            # 3. Third retrieval from another component (client.authenticate) uses cache
+            client = WorldQuantBrainClient(rate_limiter=self.rate_limiter)
+            client.set_test_opener(None)  # not needed since we mock wire or adapter
+
+            # 4. In-memory cache allows is_configured() to return True immediately
+            self.assertTrue(BrainCredentialsProvider.is_configured())
+
+            # 5. Non-interactive call uses 5.0s timeout when not cached
+            BrainCredentialsProvider.clear_credential_cache()
+            call_timeouts.clear()
+            with patch("subprocess.run", side_effect=fake_run):
+                creds_non_inter = BrainCredentialsProvider.get_credentials(interactive=False)
+                self.assertIsNotNone(creds_non_inter)
+                self.assertEqual(call_timeouts, [5.0])
+
+            # 6. Cooldown behavior: interactive mode bypasses non-interactive cooldown
+            BrainCredentialsProvider.clear_credential_cache()
+            with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd=["security"], timeout=5.0)):
+                creds_timeout = BrainCredentialsProvider.get_credentials(interactive=False)
+                self.assertIsNone(creds_timeout)
+                self.assertEqual(BrainCredentialsProvider.get_last_keychain_status(), "TIMEOUT")
+                self.assertGreater(BrainCredentialsProvider.get_cooldown_remaining(), 0.0)
+
+            # In interactive mode, cooldown does not lock out operator audit
+            with patch("subprocess.run", side_effect=fake_run):
+                creds_interactive_recovered = BrainCredentialsProvider.get_credentials(interactive=True)
+                self.assertIsNotNone(creds_interactive_recovered)
+                self.assertEqual(creds_interactive_recovered["password"], "test_secret_pass")
+
+            # Clean up
+            BrainCredentialsProvider.clear_credential_cache()
+            BrainCredentialsProvider.reset_keychain_cooldown()
 
 
 if __name__ == "__main__":

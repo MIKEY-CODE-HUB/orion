@@ -102,20 +102,23 @@ class BrainCredentialsProvider:
     """
     Retrieves WorldQuant BRAIN credentials safely without logging or embedding secrets.
     Lookup order:
-    1. Environment variables (if explicitly set): WORLDQUANT_BRAIN_EMAIL and WORLDQUANT_BRAIN_PASSWORD
-    2. macOS Keychain: `security find-generic-password -s worldquant_brain` or `orion_worldquant_brain`
+    1. In-memory cached credentials from prior authorized retrieval in current process.
+    2. Environment variables (if explicitly set): WORLDQUANT_BRAIN_EMAIL and WORLDQUANT_BRAIN_PASSWORD
     3. Ephemeral credential file: ~/.openjarvis/.state/brain_credentials.json (strict mode 0600 or 0400)
+    4. macOS Keychain: `security find-generic-password -s worldquant_brain` or `orion_worldquant_brain`
 
     Safety Guarantees:
     - Metadata-only existence checks (zero password prompts for is_configured()).
     - Process-level mutex to avoid concurrent credential reads.
     - Controlled single query per authentication attempt with backoff cooldown on timeout/denial.
+    - In-memory credential caching: reads Keychain at most ONCE per process life cycle.
     - Zero retry storms, zero prompt loops, and zero credential leaks in logs.
     """
     DEFAULT_CRED_FILE = Path.home() / ".openjarvis/.state/brain_credentials.json"
     _lock = threading.Lock()
     _keychain_cooldown_until: float = 0.0
     _last_keychain_status: Optional[str] = None
+    _cached_creds: Optional[Dict[str, str]] = None
 
     @classmethod
     def get_cooldown_remaining(cls) -> float:
@@ -131,12 +134,28 @@ class BrainCredentialsProvider:
             cls._last_keychain_status = None
 
     @classmethod
+    def clear_credential_cache(cls):
+        """Clears in-memory cached credentials."""
+        with cls._lock:
+            cls._cached_creds = None
+
+    @classmethod
     def get_last_keychain_status(cls) -> Optional[str]:
         with cls._lock:
             return cls._last_keychain_status
 
     @classmethod
-    def get_credentials(cls, cred_file_override: Optional[Path] = None) -> Optional[Dict[str, str]]:
+    def get_credentials(
+        cls,
+        cred_file_override: Optional[Path] = None,
+        interactive: bool = False,
+        timeout: Optional[float] = None
+    ) -> Optional[Dict[str, str]]:
+        # Fast path: in-memory cached credentials (single read per process)
+        with cls._lock:
+            if cls._cached_creds:
+                return dict(cls._cached_creds)
+
         # 1. Environment variables (immediate, zero prompt risk)
         email = os.environ.get("WORLDQUANT_BRAIN_EMAIL")
         password = os.environ.get("WORLDQUANT_BRAIN_PASSWORD")
@@ -178,9 +197,9 @@ class BrainCredentialsProvider:
             except json.JSONDecodeError as e:
                 raise BrainSecurityError(f"INSECURE_CREDENTIAL_FILE: {cred_file} contains malformed JSON: {e}")
 
-        # 3. macOS Keychain (controlled, serialized single lookup with cooldown)
+        # 3. macOS Keychain (controlled, serialized single lookup with cooldown & in-memory caching)
         if cred_file_override is None:
-            keychain_creds = cls._get_from_keychain()
+            keychain_creds = cls._get_from_keychain(interactive=interactive, timeout=timeout)
             if keychain_creds:
                 return keychain_creds
 
@@ -193,9 +212,11 @@ class BrainCredentialsProvider:
         NEVER requests password blob (-w), so it NEVER triggers an authorization prompt.
         """
         try:
+            import shutil
             import subprocess
-            cmd = ["security", "find-generic-password", "-s", service_name]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=2.0)
+            security_bin = shutil.which("security") or "/usr/bin/security"
+            cmd = [security_bin, "find-generic-password", "-s", service_name]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=5.0, close_fds=True)
             if res.returncode == 0:
                 acct_match = re.search(r'"acct"<blob>="([^"]+)"', res.stdout)
                 return acct_match.group(1) if acct_match else "brain_consultant"
@@ -204,15 +225,20 @@ class BrainCredentialsProvider:
         return None
 
     @classmethod
-    def _get_from_keychain(cls) -> Optional[Dict[str, str]]:
+    def _get_from_keychain(cls, interactive: bool = False, timeout: Optional[float] = None) -> Optional[Dict[str, str]]:
         """
         Controlled, serialized single Keychain lookup.
         Prevents concurrent lookups, prompt storms, and repeated loops.
+        Caches retrieved credentials in memory so Keychain is read at most once per process.
         """
+        import shutil
         with cls._lock:
+            if cls._cached_creds:
+                return dict(cls._cached_creds)
+
             now = time.time()
-            if now < cls._keychain_cooldown_until:
-                # Active cooldown: do not invoke security -w
+            # Cooldown check: prevents prompt storms during automatic / non-interactive lookups
+            if not interactive and now < cls._keychain_cooldown_until:
                 return None
 
             # First verify metadata to identify the exact service without prompting
@@ -228,19 +254,30 @@ class BrainCredentialsProvider:
             if not target_service:
                 return None
 
-            # Single controlled query with 5.0s window
+            # Determine timeout: 30.0s for explicit interactive audits, 5.0s for standard/background
+            if timeout is not None:
+                sub_timeout = float(timeout)
+            elif interactive:
+                sub_timeout = 30.0
+            else:
+                sub_timeout = 5.0
+
+            # Single controlled query with explicit security binary
+            security_bin = shutil.which("security") or "/usr/bin/security"
             try:
                 import subprocess
-                cmd = ["security", "find-generic-password", "-s", target_service, "-w"]
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=5.0)
+                cmd = [security_bin, "find-generic-password", "-s", target_service, "-w"]
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=sub_timeout, close_fds=True)
                 if res.returncode == 0 and res.stdout.strip():
                     cls._last_keychain_status = "AUTHORIZED"
                     cls._keychain_cooldown_until = 0.0
-                    return {
+                    creds = {
                         "email": account_name or "brain_consultant",
                         "password": res.stdout.strip(),
                         "source": "MACOS_KEYCHAIN"
                     }
+                    cls._cached_creds = dict(creds)
+                    return creds
                 else:
                     # Explicit denial or error: pause lookups for 30 seconds
                     cls._last_keychain_status = "DENIED"
@@ -259,9 +296,12 @@ class BrainCredentialsProvider:
     @classmethod
     def is_configured(cls) -> bool:
         """
-        Checks whether credentials exist via environment, file, or Keychain metadata.
+        Checks whether credentials exist via in-memory cache, environment, file, or Keychain metadata.
         Guaranteed to NEVER invoke security -w, thus NEVER triggering an authorization prompt.
         """
+        if cls._cached_creds:
+            return True
+
         # 1. Environment
         if os.environ.get("WORLDQUANT_BRAIN_EMAIL") and os.environ.get("WORLDQUANT_BRAIN_PASSWORD"):
             return True
@@ -1052,7 +1092,7 @@ class WorldQuantBrainClient:
 
         return poll_url_or_id
 
-    def authenticate(self, force_reauth: bool = False) -> Dict[str, Any]:
+    def authenticate(self, force_reauth: bool = False, credentials: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         """
         Authenticates with official BRAIN platform using Basic Auth to obtain session cookies.
         Caches only the authenticated session in memory for its valid lifetime (default 2 hours).
@@ -1070,7 +1110,7 @@ class WorldQuantBrainClient:
                     "account_principal": self._session_account
                 }
 
-            creds = BrainCredentialsProvider.get_credentials()
+            creds = credentials or BrainCredentialsProvider.get_credentials()
             if not creds:
                 cooldown = BrainCredentialsProvider.get_cooldown_remaining()
                 if cooldown > 0:

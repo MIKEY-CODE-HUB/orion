@@ -59,8 +59,10 @@ def check_keychain_metadata() -> dict:
         "raw_status": None
     }
     try:
-        cmd = ["/usr/bin/security", "find-generic-password", "-s", "worldquant_brain"]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5.0)
+        import shutil
+        security_bin = shutil.which("security") or "/usr/bin/security"
+        cmd = [security_bin, "find-generic-password", "-s", "worldquant_brain"]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5.0, close_fds=True)
         if proc.returncode == 0:
             result["exists"] = True
             result["raw_status"] = "PRESENT"
@@ -127,7 +129,8 @@ def main():
 
     creds = None
     try:
-        creds = BrainCredentialsProvider.get_credentials()
+        # Permit interactive user-initiated audit with sufficient 30s timeout and single read
+        creds = BrainCredentialsProvider.get_credentials(interactive=True)
     except Exception as e:
         print(f"  [-] Credential lookup failed: {str(e)}")
 
@@ -152,7 +155,8 @@ def main():
     auth_err = None
 
     try:
-        auth_result = client.authenticate(force_reauth=True)
+        # Pass acquired credentials directly to reuse in memory without redundant Keychain lookups
+        auth_result = client.authenticate(force_reauth=True, credentials=creds)
         auth_success = auth_result.get("authenticated", False)
         auth_status_code = auth_result.get("status_code")
         print(f"  [+] HTTP Status: {auth_status_code}")
