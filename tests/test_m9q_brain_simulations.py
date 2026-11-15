@@ -1081,6 +1081,69 @@ class TestM9QBrainSimulations(unittest.TestCase):
             self.assertEqual(mock_creds.call_count, 2)
             self.assertEqual(transport.auth_count, 2)
 
+    # -------------------------------------------------------------------------
+    # Test 23: Simulation API Entitlement Verification Probe
+    # -------------------------------------------------------------------------
+    def test_23_simulation_api_entitlement_probe(self):
+        """Verify entitlement probe uses OPTIONS /simulations without queuing, mutating state, or leaking secrets."""
+        import io
+        from email.message import Message
+
+        class MockEntitlementTransport(urllib.request.BaseHandler):
+            def __init__(self, allow_simulations=True):
+                self.allow_simulations = allow_simulations
+                self.requests = []
+
+            def default_open(self, req):
+                self.requests.append((req.get_method(), req.full_url))
+                m = email.message.Message()
+                url = req.full_url
+                if "/authentication" in url:
+                    m["Set-Cookie"] = "wqa_session=fake_cookie; Path=/"
+                    resp = urllib.response.addinfourl(io.BytesIO(b"{}"), m, url, code=201)
+                    resp.msg = "Created"
+                    return resp
+                elif "/simulations" in url and req.get_method() == "OPTIONS":
+                    if self.allow_simulations:
+                        m["Allow"] = "POST, OPTIONS"
+                        resp = urllib.response.addinfourl(io.BytesIO(b""), m, url, code=200)
+                        resp.msg = "OK"
+                        return resp
+                    else:
+                        raise urllib.error.HTTPError(url, 403, "Forbidden", m, io.BytesIO(b'{"detail":"Forbidden"}'))
+                raise urllib.error.HTTPError(url, 404, "Not Found", m, io.BytesIO(b""))
+
+        # Case 1: Permitted simulation access
+        transport_ok = MockEntitlementTransport(allow_simulations=True)
+        opener_ok = urllib.request.OpenerDirector()
+        opener_ok.add_handler(transport_ok)
+
+        client_ok = WorldQuantBrainClient(rate_limiter=self.rate_limiter)
+        client_ok.set_test_opener(opener_ok)
+
+        with patch.object(BrainCredentialsProvider, "get_credentials", return_value={"email": "operator@wqbrain.com", "password": "pass", "source": "MACOS_KEYCHAIN"}):
+            entitlement = client_ok.check_simulation_api_entitlement()
+            self.assertTrue(entitlement["simulation_endpoint_accessible"])
+            self.assertEqual(entitlement["status_code"], 200)
+            self.assertIn("POST", entitlement["allowed_methods"])
+            # Verify only OPTIONS was sent to /simulations (never POST)
+            sim_methods = [method for method, url in transport_ok.requests if "/simulations" in url]
+            self.assertEqual(sim_methods, ["OPTIONS"])
+
+        # Case 2: Forbidden simulation access
+        transport_forbidden = MockEntitlementTransport(allow_simulations=False)
+        opener_forbidden = urllib.request.OpenerDirector()
+        opener_forbidden.add_handler(transport_forbidden)
+
+        client_forbidden = WorldQuantBrainClient(rate_limiter=self.rate_limiter)
+        client_forbidden.set_test_opener(opener_forbidden)
+
+        with patch.object(BrainCredentialsProvider, "get_credentials", return_value={"email": "operator@wqbrain.com", "password": "pass", "source": "MACOS_KEYCHAIN"}):
+            entitlement_denied = client_forbidden.check_simulation_api_entitlement()
+            self.assertFalse(entitlement_denied["simulation_endpoint_accessible"])
+            self.assertEqual(entitlement_denied["status_code"], 403)
+            self.assertEqual(entitlement_denied["reason"], "SIMULATION_API_UNAUTHORIZED")
+
 
 if __name__ == "__main__":
     unittest.main()

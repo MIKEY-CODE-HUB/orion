@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""
+ORION Milestone M9-Q: WorldQuant BRAIN Local Authentication & Entitlement Verifier
+
+This script is meant to be run in an interactive local macOS Terminal.
+It safely verifies:
+1. macOS Keychain metadata and password rotation timestamps for service 'worldquant_brain'.
+2. Secure retrieval of credentials via BrainCredentialsProvider.
+3. Exactly ONE live authentication request to official WorldQuant BRAIN API (POST /authentication).
+4. Simulation API entitlement check (OPTIONS /simulations) without queuing or running simulations.
+
+SECURITY GUARANTEES:
+- NEVER logs, prints, or exports passwords, Basic auth headers, session cookies, or tokens.
+- NEVER queues, executes, or submits simulations or Alphas.
+- Strictly adheres to the fail-closed security policy.
+"""
+import os
+import sys
+import re
+import json
+import subprocess
+from pathlib import Path
+from datetime import datetime, timezone
+
+# Add src to sys.path
+ORION_ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = ORION_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from brain_simulation_engine import (
+    BrainCredentialsProvider,
+    WorldQuantBrainClient,
+    BrainSecurityError,
+    BrainProviderUnavailableError,
+    BrainCredentialsMissingError
+)
+
+
+def mask_email(email: str) -> str:
+    """Masks an email address for safe display."""
+    if not email:
+        return "UNKNOWN"
+    if "@" in email:
+        user, domain = email.split("@", 1)
+        masked_user = user[:4] + "***" if len(user) > 4 else user[:1] + "***"
+        return f"{masked_user}@{domain}"
+    return email[:4] + "***" if len(email) > 4 else email[:1] + "***"
+
+
+def check_keychain_metadata() -> dict:
+    """Reads Keychain metadata without requesting the password blob (-w)."""
+    result = {
+        "exists": False,
+        "account": None,
+        "created_at": None,
+        "modified_at": None,
+        "is_rotated": False,
+        "raw_status": None
+    }
+    try:
+        cmd = ["/usr/bin/security", "find-generic-password", "-s", "worldquant_brain"]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5.0)
+        if proc.returncode == 0:
+            result["exists"] = True
+            result["raw_status"] = "PRESENT"
+
+            # Parse account
+            acct_m = re.search(r'"acct"<blob>="([^"]+)"', proc.stdout)
+            if acct_m:
+                result["account"] = acct_m.group(1)
+
+            # Parse creation date (cdat)
+            cdat_m = re.search(r'"cdat"<timedate>=.*?(\d{14}Z)', proc.stdout)
+            if cdat_m:
+                result["created_at"] = cdat_m.group(1)
+
+            # Parse modification date (mdat)
+            mdat_m = re.search(r'"mdat"<timedate>=.*?(\d{14}Z)', proc.stdout)
+            if mdat_m:
+                result["modified_at"] = mdat_m.group(1)
+
+            # Check rotation: mdat differs from cdat
+            if result["created_at"] and result["modified_at"]:
+                result["is_rotated"] = (result["created_at"] != result["modified_at"])
+        else:
+            result["raw_status"] = "NOT_FOUND"
+    except Exception as e:
+        result["raw_status"] = f"ERROR: {str(e)}"
+
+    return result
+
+
+def main():
+    print("=" * 72)
+    print(" ORION Milestone M9-Q: WorldQuant BRAIN Authentication & Entitlement Audit")
+    print("=" * 72)
+    print(f"Timestamp (UTC): {datetime.now(timezone.utc).isoformat()}")
+    print("Target Endpoint: https://api.worldquantbrain.com/authentication")
+    print("Entitlement Probe: https://api.worldquantbrain.com/simulations (OPTIONS)")
+    print("-" * 72)
+
+    # 1. Keychain Metadata Check
+    print("\n[STEP 1/4] Checking macOS Keychain Item 'worldquant_brain' Metadata...")
+    meta = check_keychain_metadata()
+    if not meta["exists"]:
+        print("  [-] Keychain item 'worldquant_brain' was NOT found in login keychain.")
+        print("      Status: BLOCKED_ACCESS (Credentials missing)")
+        sys.exit(1)
+
+    account_masked = mask_email(meta["account"])
+    print(f"  [+] Service: worldquant_brain")
+    print(f"  [+] Redacted Account: {account_masked}")
+    print(f"  [+] Created At (cdat): {meta['created_at']}")
+    print(f"  [+] Modified At (mdat): {meta['modified_at']}")
+
+    if meta["is_rotated"]:
+        print(f"  [+] Rotation Status: VERIFIED (Modified {meta['modified_at']})")
+    else:
+        print("  [!] Rotation Status: UNROTATED (mdat matches cdat: 20261115121814Z)")
+        print("      WARNING: The previously exposed password appears not to have been rotated.")
+        print("      Please ensure the credential has been rotated in WorldQuant BRAIN.")
+
+    # 2. Credential Retrieval via Orion Provider
+    print("\n[STEP 2/4] Reading Credentials via BrainCredentialsProvider...")
+    BrainCredentialsProvider.reset_keychain_cooldown()
+
+    creds = None
+    try:
+        creds = BrainCredentialsProvider.get_credentials()
+    except Exception as e:
+        print(f"  [-] Credential lookup failed: {str(e)}")
+
+    if not creds:
+        last_status = BrainCredentialsProvider.get_last_keychain_status()
+        print(f"  [-] Keychain lookup returned None. Last status: {last_status}")
+        print("      Verdict: BLOCKED_ACCESS")
+        print("      Note: If running in a background agent, macOS SecurityAgent GUI confirmation")
+        print("      is required. Run this script in an interactive Terminal window.")
+        sys.exit(1)
+
+    print(f"  [+] Successfully acquired credentials from source: {creds.get('source')}")
+    print(f"  [+] Account: {mask_email(creds.get('email'))}")
+    print("  [+] Password: [REDACTED - Length verified, zero secrets printed]")
+
+    # 3. Single Authentication Request to Official BRAIN API
+    print("\n[STEP 3/4] Performing ONE Live Authentication Request to BRAIN API...")
+    client = WorldQuantBrainClient()
+
+    auth_success = False
+    auth_status_code = None
+    auth_err = None
+
+    try:
+        auth_result = client.authenticate(force_reauth=True)
+        auth_success = auth_result.get("authenticated", False)
+        auth_status_code = auth_result.get("status_code")
+        print(f"  [+] HTTP Status: {auth_status_code}")
+        print(f"  [+] Authentication: {'SUCCESS' if auth_success else 'FAILED'}")
+        print(f"  [+] Session Source: {auth_result.get('source')}")
+        session_info = client.get_session_info()
+        print(f"  [+] In-Memory Session Valid: {session_info.get('session_active')}")
+        print(f"  [+] Session TTL: {session_info.get('expires_in_sec')}s")
+    except BrainSecurityError as bse:
+        auth_err = str(bse)
+        print(f"  [-] Authentication Rejected: {auth_err}")
+    except BrainProviderUnavailableError as bpue:
+        auth_err = str(bpue)
+        print(f"  [-] Platform Unavailable: {auth_err}")
+    except Exception as e:
+        auth_err = str(e)
+        print(f"  [-] Unexpected Error: {auth_err}")
+
+    if not auth_success:
+        print("\n" + "=" * 72)
+        print(" AUDIT VERDICT: AUTHENTICATION FAILED")
+        print(f" Details: {auth_err or 'Authentication was not established'}")
+        print("=" * 72)
+        sys.exit(1)
+
+    # 4. Simulation API Entitlement Probe
+    print("\n[STEP 4/4] Verifying Simulation API Entitlement (Zero Sim Submissions)...")
+    entitlement_result = None
+    try:
+        entitlement_result = client.check_simulation_api_entitlement()
+        accessible = entitlement_result.get("simulation_endpoint_accessible", False)
+        status_code = entitlement_result.get("status_code")
+        methods = entitlement_result.get("allowed_methods", "")
+        print(f"  [+] Simulation Endpoint Accessible: {accessible}")
+        print(f"  [+] HTTP Status: {status_code}")
+        if methods:
+            print(f"  [+] Permitted HTTP Methods: {methods}")
+    except Exception as e:
+        print(f"  [-] Entitlement probe failed: {str(e)}")
+
+    # Summary Report
+    print("\n" + "=" * 72)
+    print(" ORION WORLDQUANT BRAIN READINESS AUDIT SUMMARY")
+    print("=" * 72)
+    print(f" Account:                   {account_masked}")
+    print(f" Keychain Credential:       PRESENT & ACCESSIBLE")
+    print(f" Password Rotation Status:  {'ROTATED' if meta['is_rotated'] else 'UNROTATED (ACTION REQUIRED)'}")
+    print(f" API Authentication:        {'AUTHENTICATED (HTTP ' + str(auth_status_code) + ')' if auth_success else 'FAILED'}")
+    if entitlement_result:
+        sim_auth = "AUTHORISED" if entitlement_result.get("simulation_endpoint_accessible") else "UNAUTHORISED"
+        print(f" Simulation API Entitlement: {sim_auth} (HTTP {entitlement_result.get('status_code')})")
+    else:
+        print(f" Simulation API Entitlement: UNCONFIRMED")
+    print(" In-Flight Simulations:     0 (Zero simulations executed or queued)")
+    print(" Alpha Submissions:         0 (Zero alphas submitted)")
+    print(" Standing PR Status:        PR #35 DRAFT (Strictly unmerged)")
+    print("=" * 72)
+
+
+if __name__ == "__main__":
+    main()

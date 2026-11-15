@@ -1135,6 +1135,45 @@ class WorldQuantBrainClient:
             except Exception as e:
                 raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: Connection to {self.base_url} failed: {str(e)}")
 
+    def check_simulation_api_entitlement(self) -> Dict[str, Any]:
+        """
+        Probes official BRAIN simulation endpoint with session cookies to check entitlement
+        without submitting any simulation or mutating platform state.
+        Uses OPTIONS /simulations.
+        """
+        if self._test_mock_adapter and os.environ.get("ORION_TEST_MODE") == "1":
+            return {"simulation_endpoint_accessible": True, "status_code": 200, "allowed_methods": "POST, OPTIONS"}
+
+        if not self.is_session_valid():
+            self.authenticate()
+
+        sim_url = f"{self.base_url}/simulations"
+        req = urllib.request.Request(sim_url, method="OPTIONS")
+        req.add_header("User-Agent", "Orion-BRAIN-Agent/1.0")
+        if self._session_cookies:
+            cookie_str = "; ".join([f"{k}={v}" for k, v in self._session_cookies.items()])
+            req.add_header("Cookie", cookie_str)
+
+        opener = self._get_opener()
+        try:
+            with opener.open(req, timeout=10.0) as resp:
+                allow_header = resp.headers.get("Allow", "")
+                return {
+                    "simulation_endpoint_accessible": resp.status in [200, 204],
+                    "status_code": resp.status,
+                    "allowed_methods": allow_header
+                }
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                return {
+                    "simulation_endpoint_accessible": False,
+                    "status_code": e.code,
+                    "reason": "SIMULATION_API_UNAUTHORIZED"
+                }
+            raise BrainProviderUnavailableError(f"Entitlement probe failed (HTTP {e.code}): {e.reason}")
+        except Exception as e:
+            raise BrainProviderUnavailableError(f"Entitlement probe failed: {str(e)}")
+
     def submit_simulation(self, expression: str, settings: Dict[str, Any]) -> Dict[str, Any]:
         """Submits an alpha simulation request to POST /simulations without inventing simulation IDs (P0.3)."""
         if self._test_mock_adapter and os.environ.get("ORION_TEST_MODE") == "1":
