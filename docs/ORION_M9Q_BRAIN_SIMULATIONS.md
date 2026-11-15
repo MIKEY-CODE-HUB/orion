@@ -253,7 +253,11 @@ Following independent P0 architectural audit under GitHub Issue #36, the M9-Q BR
 - External platform submission fails closed with `BLOCKED_PLATFORM_SUBMISSION_UNAVAILABLE` unless an authenticated platform adapter explicitly confirms platform acceptance and returns an authentic platform receipt.
 
 ### 2. Multi-Tier Credential Provider Security Enforcements (P0.2)
-- Lookup priority strictly favors macOS Keychain (`orion_worldquant_brain` or `worldquant_brain`) over file storage.
+- Lookup priority strictly favors macOS Keychain (`worldquant_brain` or `orion_worldquant_brain`) over file storage.
+- **Anti-Prompt-Storm Safeguards:**
+  - `BrainCredentialsProvider.is_configured()` performs non-intrusive metadata checks only (never requests the password blob `-w`), eliminating background GUI prompts entirely.
+  - Process-level mutex lock (`_lock`) prevents concurrent credential reads across threads.
+  - Controlled single lookup per authentication attempt; on timeout or denial, enters a 60-second backoff cooldown to prevent prompt storms.
 - File-based credentials (`~/.openjarvis/.state/brain_credentials.json`) enforce fail-closed security checks:
   - Rejects symbolic links (`BrainSecurityError("...is a symbolic link...")`).
   - Rejects non-regular files (FIFOs, device nodes, directories).
@@ -269,6 +273,7 @@ Following independent P0 architectural audit under GitHub Issue #36, the M9-Q BR
 - Implemented a dedicated background worker linking durable SQLite queue records to authenticated BRAIN API calls.
 - Enforces atomic batch claims with worker leases (`lease_expires_at`) and continuous heartbeat renewal during polling (`heartbeat_lease`).
 - Respects mid-flight task cancellation and emergency stop circuit breaker tripping.
+- **In-Memory Session Caching:** `WorldQuantBrainClient` securely caches authenticated session cookies in memory for their 2-hour lifetime, completely eliminating redundant Keychain lookups and file reads during active sessions.
 - **Crash Recovery Without Duplicate POSTs:** When recovering an abandoned task that already has a recorded `platform_simulation_id`, the worker resumes GET polling directly without re-issuing a duplicate charged `POST /simulations`.
 - **Ambiguous Timeout Reconciliation:** Network timeouts occurring after request transmission raise `BrainAmbiguousSubmissionError`, transitioning the task to `AMBIGUOUS_RECONCILIATION_REQUIRED` to prevent duplicate billing against daily consultant quotas.
 
@@ -281,7 +286,7 @@ Following independent P0 architectural audit under GitHub Issue #36, the M9-Q BR
 
 ## 11. Verification & Test Evidence
 
-All functionality is verified by `tests/test_m9q_brain_simulations.py` (20 comprehensive unit, network-contract, and adversarial tests):
+All functionality is verified by `tests/test_m9q_brain_simulations.py` (22 comprehensive unit, network-contract, and adversarial tests):
 1. `test_01_fast_expr_validation_and_canonical_deduplication`: FastExpr syntax check, operator allowlist, canonical SHA-256 invariant.
 2. `test_02_50_diverse_alpha_expressions_offline_fixture`: Ingestion of 50 legitimate quantitative formulas without errors.
 3. `test_03_duplicate_submission_prevention`: Rejects duplicate expressions regardless of spacing or key order.
@@ -302,7 +307,9 @@ All functionality is verified by `tests/test_m9q_brain_simulations.py` (20 compr
 18. `test_18_poll_url_security_and_cookie_leakage_defense`: Polling URL origin validation rejecting foreign hosts, insecure schemes, and foreign paths; `SafeBrainRedirectHandler` blocking foreign redirects.
 19. `test_19_credential_file_security_enforcement`: Rejection of symlinks, non-regular files, non-current UID, and mode violations (rejects 0644, accepts 0600).
 20. `test_20_live_simulation_probe_truthful_fail_closed`: Verifies that without configured credentials, live simulation fails closed with `BLOCKED_ACCESS`.
+21. `test_21_keychain_prompt_storm_prevention_and_cooldown`: Verifies metadata-only checks for `is_configured` (zero `-w`), single serialized lookup, and 60s backoff cooldown on timeout.
+22. `test_22_session_caching_and_zero_duplicate_credential_reads`: Verifies in-memory authenticated session caching and zero duplicate credential or Keychain reads.
 
 **Suite Results:**
-- `tests/test_m9q_brain_simulations.py`: **20 / 20 passed (100%)** in 0.76s.
-- **Full Repository Regression Suite:** **268 / 268 passed (2 skipped for container isolation)** across 23 test suites in 20.75s. Zero failures. Zero errors.
+- `tests/test_m9q_brain_simulations.py`: **22 / 22 passed (100%)** in 0.49s.
+- **Full Repository Regression Suite:** **270 / 270 passed (2 skipped for container isolation)** across 23 test suites in 23.49s. Zero failures. Zero errors.

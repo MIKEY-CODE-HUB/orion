@@ -984,6 +984,103 @@ class TestM9QBrainSimulations(unittest.TestCase):
                 client.submit_simulation("rank(close)", {"region": "USA"})
             self.assertIn("BLOCKED_ACCESS", str(ctx2.exception))
 
+    # -------------------------------------------------------------------------
+    # Test 21: Keychain Prompt Storm Prevention & Cooldown Backoff
+    # -------------------------------------------------------------------------
+    def test_21_keychain_prompt_storm_prevention_and_cooldown(self):
+        """Verify Keychain queries use metadata checks first, serialize lookups, and enter cooldown on timeout/denial."""
+        import subprocess
+
+        BrainCredentialsProvider.reset_keychain_cooldown()
+
+        # 1. is_configured() checks metadata without requesting password blob (-w)
+        with patch("subprocess.run") as mock_sub:
+            mock_sub.return_value = MagicMock(returncode=0, stdout='"acct"<blob>="consultant@wqbrain.com"')
+            is_cfg = BrainCredentialsProvider.is_configured()
+            self.assertTrue(is_cfg)
+            # Verify command did NOT contain "-w"
+            for call_args in mock_sub.call_args_list:
+                cmd = call_args[0][0]
+                self.assertNotIn("-w", cmd, "is_configured() must NEVER request password blob (-w)!")
+
+        # 2. Timeout triggers cooldown and prevents repeated prompt storms
+        with patch.object(BrainCredentialsProvider, "_keychain_service_account", return_value="consultant@wqbrain.com"):
+            with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd=["security"], timeout=5.0)):
+                creds = BrainCredentialsProvider._get_from_keychain()
+                self.assertIsNone(creds)
+                self.assertGreater(BrainCredentialsProvider.get_cooldown_remaining(), 0.0)
+                self.assertEqual(BrainCredentialsProvider.get_last_keychain_status(), "TIMEOUT")
+
+            # 3. Subsequent call during cooldown immediately skips without invoking subprocess
+            with patch("subprocess.run") as mock_sub2:
+                creds2 = BrainCredentialsProvider._get_from_keychain()
+                self.assertIsNone(creds2)
+                mock_sub2.assert_not_called()
+
+        # 4. Manual cooldown reset re-enables lookups
+        BrainCredentialsProvider.reset_keychain_cooldown()
+        self.assertEqual(BrainCredentialsProvider.get_cooldown_remaining(), 0.0)
+
+    # -------------------------------------------------------------------------
+    # Test 22: In-Memory Session Caching & Zero Duplicate Credential Reads
+    # -------------------------------------------------------------------------
+    def test_22_session_caching_and_zero_duplicate_credential_reads(self):
+        """Verify authenticated session is cached in memory for its lifetime and reused without reading Keychain."""
+        class MockWireTransport(urllib.request.BaseHandler):
+            def __init__(self):
+                self.auth_count = 0
+
+            def default_open(self, req):
+                url = req.full_url
+                m = email.message.Message()
+                m["Content-Type"] = "application/json"
+                if "/authentication" in url:
+                    self.auth_count += 1
+                    m["Set-Cookie"] = "brain_session=sess_mem_cache_999; Path=/; HttpOnly"
+                    body = b'{"authenticated": true}'
+                    m["Content-Length"] = str(len(body))
+                    resp = urllib.response.addinfourl(io.BytesIO(body), m, url, code=200)
+                    resp.msg = "OK"
+                    return resp
+                resp = urllib.response.addinfourl(io.BytesIO(b"{}"), m, url, code=200)
+                resp.msg = "OK"
+                return resp
+
+        transport = MockWireTransport()
+        opener = urllib.request.OpenerDirector()
+        opener.add_handler(transport)
+
+        client = WorldQuantBrainClient(rate_limiter=self.rate_limiter)
+        client.set_test_opener(opener)
+
+        with patch.object(BrainCredentialsProvider, "get_credentials", return_value={"email": "cached@wqbrain.com", "password": "pass", "source": "MACOS_KEYCHAIN"}) as mock_creds:
+            # 1. First authenticate call reads credentials and establishes session
+            res1 = client.authenticate()
+            self.assertTrue(res1["authenticated"])
+            self.assertEqual(mock_creds.call_count, 1)
+            self.assertEqual(transport.auth_count, 1)
+            self.assertTrue(client.is_session_valid())
+
+            # 2. Second authenticate call reuses memory session without touching credentials or network
+            res2 = client.authenticate()
+            self.assertTrue(res2["authenticated"])
+            self.assertEqual(res2["source"], "IN_MEMORY_SESSION_CACHE")
+            self.assertEqual(mock_creds.call_count, 1)  # NOT called again!
+            self.assertEqual(transport.auth_count, 1)   # Network NOT called again!
+
+            # 3. get_session_info returns redacted metadata
+            info = client.get_session_info()
+            self.assertTrue(info["session_active"])
+            self.assertEqual(info["account_principal"], "ca***@wqbrain.com")
+            self.assertGreater(info["expires_in_sec"], 0.0)
+
+            # 4. Invalidation clears cache and forces re-authentication
+            client.invalidate_session()
+            self.assertFalse(client.is_session_valid())
+            res3 = client.authenticate()
+            self.assertEqual(mock_creds.call_count, 2)
+            self.assertEqual(transport.auth_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

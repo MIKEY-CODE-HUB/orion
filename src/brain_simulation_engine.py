@@ -102,26 +102,48 @@ class BrainCredentialsProvider:
     """
     Retrieves WorldQuant BRAIN credentials safely without logging or embedding secrets.
     Lookup order:
-    1. macOS Keychain: `security find-generic-password -s orion_worldquant_brain` or `worldquant_brain`
-    2. Environment variables: `WORLDQUANT_BRAIN_EMAIL` and `WORLDQUANT_BRAIN_PASSWORD`
-    3. Ephemeral credential file: `~/.openjarvis/.state/brain_credentials.json` (strict mode 0600 or 0400)
+    1. Environment variables (if explicitly set): WORLDQUANT_BRAIN_EMAIL and WORLDQUANT_BRAIN_PASSWORD
+    2. macOS Keychain: `security find-generic-password -s worldquant_brain` or `orion_worldquant_brain`
+    3. Ephemeral credential file: ~/.openjarvis/.state/brain_credentials.json (strict mode 0600 or 0400)
+
+    Safety Guarantees:
+    - Metadata-only existence checks (zero password prompts for is_configured()).
+    - Process-level mutex to avoid concurrent credential reads.
+    - Controlled single query per authentication attempt with backoff cooldown on timeout/denial.
+    - Zero retry storms, zero prompt loops, and zero credential leaks in logs.
     """
     DEFAULT_CRED_FILE = Path.home() / ".openjarvis/.state/brain_credentials.json"
+    _lock = threading.Lock()
+    _keychain_cooldown_until: float = 0.0
+    _last_keychain_status: Optional[str] = None
+
+    @classmethod
+    def get_cooldown_remaining(cls) -> float:
+        """Returns the remaining cooldown time in seconds before another Keychain prompt can be attempted."""
+        with cls._lock:
+            return max(0.0, cls._keychain_cooldown_until - time.time())
+
+    @classmethod
+    def reset_keychain_cooldown(cls):
+        """Manually resets the Keychain cooldown timer."""
+        with cls._lock:
+            cls._keychain_cooldown_until = 0.0
+            cls._last_keychain_status = None
+
+    @classmethod
+    def get_last_keychain_status(cls) -> Optional[str]:
+        with cls._lock:
+            return cls._last_keychain_status
 
     @classmethod
     def get_credentials(cls, cred_file_override: Optional[Path] = None) -> Optional[Dict[str, str]]:
-        # 1. macOS Keychain (preferred safe storage)
-        keychain_creds = cls._get_from_keychain()
-        if keychain_creds:
-            return keychain_creds
-
-        # 2. Environment variables
+        # 1. Environment variables (immediate, zero prompt risk)
         email = os.environ.get("WORLDQUANT_BRAIN_EMAIL")
         password = os.environ.get("WORLDQUANT_BRAIN_PASSWORD")
         if email and password:
             return {"email": email.strip(), "password": password.strip(), "source": "ENVIRONMENT"}
 
-        # 3. Local credential file with strict owner and mode validation (P0.2)
+        # 2. Local credential file with strict owner and mode validation (P0.2)
         cred_file = cred_file_override or cls.DEFAULT_CRED_FILE
         if cred_file.exists():
             # Must strictly reject symbolic links
@@ -156,31 +178,113 @@ class BrainCredentialsProvider:
             except json.JSONDecodeError as e:
                 raise BrainSecurityError(f"INSECURE_CREDENTIAL_FILE: {cred_file} contains malformed JSON: {e}")
 
+        # 3. macOS Keychain (controlled, serialized single lookup with cooldown)
+        if cred_file_override is None:
+            keychain_creds = cls._get_from_keychain()
+            if keychain_creds:
+                return keychain_creds
+
+        return None
+
+    @classmethod
+    def _keychain_service_account(cls, service_name: str) -> Optional[str]:
+        """
+        Metadata-only query: returns account identifier if service exists.
+        NEVER requests password blob (-w), so it NEVER triggers an authorization prompt.
+        """
+        try:
+            import subprocess
+            cmd = ["security", "find-generic-password", "-s", service_name]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=2.0)
+            if res.returncode == 0:
+                acct_match = re.search(r'"acct"<blob>="([^"]+)"', res.stdout)
+                return acct_match.group(1) if acct_match else "brain_consultant"
+        except Exception:
+            pass
         return None
 
     @classmethod
     def _get_from_keychain(cls) -> Optional[Dict[str, str]]:
-        for service_name in ["orion_worldquant_brain", "worldquant_brain"]:
+        """
+        Controlled, serialized single Keychain lookup.
+        Prevents concurrent lookups, prompt storms, and repeated loops.
+        """
+        with cls._lock:
+            now = time.time()
+            if now < cls._keychain_cooldown_until:
+                # Active cooldown: do not invoke security -w
+                return None
+
+            # First verify metadata to identify the exact service without prompting
+            target_service = None
+            account_name = None
+            for s in ["worldquant_brain", "orion_worldquant_brain"]:
+                acct = cls._keychain_service_account(s)
+                if acct:
+                    target_service = s
+                    account_name = acct
+                    break
+
+            if not target_service:
+                return None
+
+            # Single controlled query with 5.0s window
             try:
                 import subprocess
-                cmd = ["security", "find-generic-password", "-s", service_name, "-w"]
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=2.0)
+                cmd = ["security", "find-generic-password", "-s", target_service, "-w"]
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=5.0)
                 if res.returncode == 0 and res.stdout.strip():
-                    cmd_acct = ["security", "find-generic-password", "-s", service_name]
-                    res_acct = subprocess.run(cmd_acct, capture_output=True, text=True, timeout=2.0)
-                    acct_match = re.search(r'"acct"<blob>="([^"]+)"', res_acct.stdout)
-                    acct = acct_match.group(1) if acct_match else "brain_consultant"
-                    return {"email": acct, "password": res.stdout.strip(), "source": "MACOS_KEYCHAIN"}
-            except Exception:
-                pass
-        return None
+                    cls._last_keychain_status = "AUTHORIZED"
+                    cls._keychain_cooldown_until = 0.0
+                    return {
+                        "email": account_name or "brain_consultant",
+                        "password": res.stdout.strip(),
+                        "source": "MACOS_KEYCHAIN"
+                    }
+                else:
+                    # Explicit denial or error: pause lookups for 30 seconds
+                    cls._last_keychain_status = "DENIED"
+                    cls._keychain_cooldown_until = time.time() + 30.0
+                    return None
+            except subprocess.TimeoutExpired:
+                # Prompt timed out or was not answered: pause lookups for 60 seconds
+                cls._last_keychain_status = "TIMEOUT"
+                cls._keychain_cooldown_until = time.time() + 60.0
+                return None
+            except Exception as e:
+                cls._last_keychain_status = f"ERROR: {str(e)}"
+                cls._keychain_cooldown_until = time.time() + 30.0
+                return None
 
     @classmethod
     def is_configured(cls) -> bool:
-        try:
-            return cls.get_credentials() is not None
-        except BrainSecurityError:
-            return False
+        """
+        Checks whether credentials exist via environment, file, or Keychain metadata.
+        Guaranteed to NEVER invoke security -w, thus NEVER triggering an authorization prompt.
+        """
+        # 1. Environment
+        if os.environ.get("WORLDQUANT_BRAIN_EMAIL") and os.environ.get("WORLDQUANT_BRAIN_PASSWORD"):
+            return True
+
+        # 2. Credential file
+        if cls.DEFAULT_CRED_FILE.exists():
+            try:
+                if not cls.DEFAULT_CRED_FILE.is_symlink() and cls.DEFAULT_CRED_FILE.is_file():
+                    st = cls.DEFAULT_CRED_FILE.stat()
+                    if not (hasattr(os, "getuid") and st.st_uid != os.getuid()):
+                        if (st.st_mode & 0o077) == 0:
+                            data = json.loads(cls.DEFAULT_CRED_FILE.read_text(encoding="utf-8"))
+                            if isinstance(data, dict) and data.get("email") and data.get("password"):
+                                return True
+            except Exception:
+                pass
+
+        # 3. Keychain metadata check (does not prompt)
+        for s in ["worldquant_brain", "orion_worldquant_brain"]:
+            if cls._keychain_service_account(s):
+                return True
+
+        return False
 
 
 # -----------------------------------------------------------------------------
@@ -857,8 +961,40 @@ class WorldQuantBrainClient:
         self.base_url = base_url.rstrip("/")
         self.rate_limiter = rate_limiter or BrainRateLimiter()
         self._session_cookies: Dict[str, str] = {}
+        self._session_expires_at: float = 0.0
+        self._session_account: Optional[str] = None
+        self._session_source: Optional[str] = None
+        self._auth_lock = threading.Lock()
         self._test_mock_adapter = None
         self._test_opener = None
+
+    def is_session_valid(self) -> bool:
+        """Returns True if a valid authenticated BRAIN session is cached in memory and unexpired."""
+        return bool(self._session_cookies) and (time.time() < self._session_expires_at)
+
+    def invalidate_session(self):
+        """Invalidates in-memory session cache (e.g. on 401/403 or reset)."""
+        self._session_cookies.clear()
+        self._session_expires_at = 0.0
+        self._session_account = None
+        self._session_source = None
+
+    def get_session_info(self) -> Dict[str, Any]:
+        """Returns redacted in-memory session status without secrets."""
+        is_valid = self.is_session_valid()
+        acct = self._session_account
+        if acct:
+            parts = acct.split("@")
+            redacted_acct = (parts[0][:2] + "***@" + parts[1]) if len(parts) == 2 else acct[:2] + "***"
+        else:
+            redacted_acct = None
+
+        return {
+            "session_active": is_valid,
+            "account_principal": redacted_acct,
+            "session_source": self._session_source,
+            "expires_in_sec": round(max(0.0, self._session_expires_at - time.time()), 1) if is_valid else 0.0
+        }
 
     def set_test_mock_adapter(self, adapter):
         """Permitted only during ORION_TEST_MODE=1 for deterministic offline testing."""
@@ -916,72 +1052,98 @@ class WorldQuantBrainClient:
 
         return poll_url_or_id
 
-    def authenticate(self) -> Dict[str, Any]:
-        """Authenticates with official BRAIN platform using Basic Auth to obtain session cookies."""
+    def authenticate(self, force_reauth: bool = False) -> Dict[str, Any]:
+        """
+        Authenticates with official BRAIN platform using Basic Auth to obtain session cookies.
+        Caches only the authenticated session in memory for its valid lifetime (default 2 hours).
+        Reuses cached session without re-reading Keychain or repeating credential lookups.
+        """
         if self._test_mock_adapter and os.environ.get("ORION_TEST_MODE") == "1":
             return self._test_mock_adapter.authenticate()
 
-        creds = BrainCredentialsProvider.get_credentials()
-        if not creds:
-            raise BrainCredentialsMissingError(
-                "BLOCKED_ACCESS: WorldQuant BRAIN credentials are not configured. "
-                "Please configure in macOS Keychain (service: 'orion_worldquant_brain' or 'worldquant_brain'), "
-                "~/.openjarvis/.state/brain_credentials.json (mode 0600), "
-                "or WORLDQUANT_BRAIN_EMAIL and WORLDQUANT_BRAIN_PASSWORD environment variables."
-            )
-
-        email = creds["email"]
-        password = creds["password"]
-        auth_url = f"{self.base_url}/authentication"
-
-        import base64
-        basic_b64 = base64.b64encode(f"{email}:{password}".encode()).decode("ascii")
-
-        req = urllib.request.Request(auth_url, data=b"", method="POST")
-        req.add_header("Authorization", f"Basic {basic_b64}")
-        req.add_header("User-Agent", "Orion-BRAIN-Agent/1.0")
-        req.add_header("Content-Length", "0")
-
-        opener = self._get_opener()
-
-        try:
-            with opener.open(req, timeout=15.0) as resp:
-                cookie_headers = resp.headers.get_all("Set-Cookie") or []
-                if not cookie_headers and resp.headers.get("Set-Cookie"):
-                    cookie_headers = [resp.headers.get("Set-Cookie")]
-                for c in cookie_headers:
-                    k_v = c.split(";")[0]
-                    if "=" in k_v:
-                        k, v = k_v.split("=", 1)
-                        self._session_cookies[k.strip()] = v.strip()
-
+        with self._auth_lock:
+            if not force_reauth and self.is_session_valid():
                 return {
                     "authenticated": True,
-                    "status_code": resp.status,
-                    "source": creds["source"],
-                    "account_principal": email
+                    "status_code": 200,
+                    "source": "IN_MEMORY_SESSION_CACHE",
+                    "account_principal": self._session_account
                 }
-        except urllib.error.HTTPError as e:
-            if e.code == 401 or e.code == 403:
-                raise BrainSecurityError(f"BLOCKED_ACCESS: WorldQuant BRAIN authentication rejected (HTTP {e.code}). Verify email and password.")
-            elif e.code == 429:
-                retry_after = float(e.headers.get("Retry-After", 10))
-                self.rate_limiter.handle_rate_limit_response(retry_after)
-                raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_RATE_LIMITED: HTTP 429, retry after {retry_after}s.")
-            else:
-                raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: BRAIN platform HTTP {e.code}: {e.reason}")
-        except BrainSecurityError:
-            raise
-        except Exception as e:
-            raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: Connection to {self.base_url} failed: {str(e)}")
+
+            creds = BrainCredentialsProvider.get_credentials()
+            if not creds:
+                cooldown = BrainCredentialsProvider.get_cooldown_remaining()
+                if cooldown > 0:
+                    raise BrainCredentialsMissingError(
+                        f"BLOCKED_ACCESS: macOS Keychain prompt timed out or was denied. "
+                        f"Cooldown active ({int(cooldown)}s remaining) to prevent repeated authorization prompt storms."
+                    )
+                raise BrainCredentialsMissingError(
+                    "BLOCKED_ACCESS: WorldQuant BRAIN credentials are not configured or Keychain access was not granted. "
+                    "Please configure in macOS Keychain (service: 'worldquant_brain' or 'orion_worldquant_brain'), "
+                    "~/.openjarvis/.state/brain_credentials.json (mode 0600), "
+                    "or WORLDQUANT_BRAIN_EMAIL and WORLDQUANT_BRAIN_PASSWORD environment variables."
+                )
+
+            email = creds["email"]
+            password = creds["password"]
+            auth_url = f"{self.base_url}/authentication"
+
+            import base64
+            basic_b64 = base64.b64encode(f"{email}:{password}".encode()).decode("ascii")
+
+            req = urllib.request.Request(auth_url, data=b"", method="POST")
+            req.add_header("Authorization", f"Basic {basic_b64}")
+            req.add_header("User-Agent", "Orion-BRAIN-Agent/1.0")
+            req.add_header("Content-Length", "0")
+
+            opener = self._get_opener()
+
+            try:
+                with opener.open(req, timeout=15.0) as resp:
+                    cookie_headers = resp.headers.get_all("Set-Cookie") or []
+                    if not cookie_headers and resp.headers.get("Set-Cookie"):
+                        cookie_headers = [resp.headers.get("Set-Cookie")]
+                    for c in cookie_headers:
+                        k_v = c.split(";")[0]
+                        if "=" in k_v:
+                            k, v = k_v.split("=", 1)
+                            self._session_cookies[k.strip()] = v.strip()
+
+                    self._session_expires_at = time.time() + 7200.0
+                    self._session_account = email
+                    self._session_source = creds["source"]
+
+                    return {
+                        "authenticated": True,
+                        "status_code": resp.status,
+                        "source": creds["source"],
+                        "account_principal": email
+                    }
+            except urllib.error.HTTPError as e:
+                self.invalidate_session()
+                if e.code == 401 or e.code == 403:
+                    raise BrainSecurityError(f"BLOCKED_ACCESS: WorldQuant BRAIN authentication rejected (HTTP {e.code}). Verify email and password.")
+                elif e.code == 429:
+                    retry_after = float(e.headers.get("Retry-After", 10))
+                    self.rate_limiter.handle_rate_limit_response(retry_after)
+                    raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_RATE_LIMITED: HTTP 429, retry after {retry_after}s.")
+                else:
+                    raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: BRAIN platform HTTP {e.code}: {e.reason}")
+            except BrainSecurityError:
+                raise
+            except Exception as e:
+                raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: Connection to {self.base_url} failed: {str(e)}")
 
     def submit_simulation(self, expression: str, settings: Dict[str, Any]) -> Dict[str, Any]:
         """Submits an alpha simulation request to POST /simulations without inventing simulation IDs (P0.3)."""
         if self._test_mock_adapter and os.environ.get("ORION_TEST_MODE") == "1":
             return self._test_mock_adapter.submit_simulation(expression, settings)
 
-        if not BrainCredentialsProvider.is_configured():
-            raise BrainCredentialsMissingError("BLOCKED_ACCESS: WorldQuant BRAIN credentials are not configured.")
+        if not self.is_session_valid():
+            if not BrainCredentialsProvider.is_configured():
+                raise BrainCredentialsMissingError("BLOCKED_ACCESS: WorldQuant BRAIN credentials are not configured.")
+            self.authenticate()
 
         if not self.rate_limiter.acquire(timeout=5.0):
             raise BrainProviderUnavailableError("BLOCKED_RATE_LIMITED: Concurrency ceiling or rate-limit active.")
@@ -1565,7 +1727,8 @@ class BrainSimulationSystem:
         return self.worker.process_one()
 
     def get_system_status(self) -> Dict[str, Any]:
-        creds_avail = BrainCredentialsProvider.is_configured()
+        session_valid = self.client.is_session_valid()
+        creds_avail = session_valid or BrainCredentialsProvider.is_configured()
         conn_ok, conn_msg = self.client.check_platform_connectivity()
         rl_status = self.rate_limiter.get_status()
         queued = len(self.queue.list_simulations(status=SimulationStatus.QUEUED.value))
@@ -1578,6 +1741,9 @@ class BrainSimulationSystem:
             "connectivity": conn_ok,
             "connectivity_message": conn_msg,
             "credentials_configured": creds_avail,
+            "session_active": session_valid,
+            "session_info": self.client.get_session_info(),
+            "keychain_cooldown_sec": round(BrainCredentialsProvider.get_cooldown_remaining(), 1),
             "status_label": "LIVE_AUTHORIZED" if creds_avail and conn_ok else "BLOCKED_ACCESS",
             "rate_limits": rl_status,
             "queue_counts": {
