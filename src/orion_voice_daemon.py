@@ -43,8 +43,8 @@ recognizer.operation_timeout = 2.0
 
 print("=" * 65, flush=True)
 print(f"  ORION AUTONOMOUS VOICE SYSTEM ONLINE (PID: {os.getpid()})", flush=True)
-print("  Wake Controls: Voice ('Hello Orion', 'Yo Orion', 'Sign on') | Keyboard (Tab + O)", flush=True)
-print("  Standby Controls: Voice ('We're done', 'Sign off', 'Shut down') | Keyboard (Tab + O)", flush=True)
+print("  Wake Controls: Voice ('Hello Orion', 'Yoo Orion', 'Yo Orion', 'Sign on') | Keyboard (Tab + O)", flush=True)
+print("  Standby Controls: Voice ('We\\'re done for today', 'Sign off', 'Shut down') | Keyboard (Tab + O)", flush=True)
 print("  Mode: Ultra-Low Latency Continuous Voice + Hotkey State Machine", flush=True)
 print("=" * 65, flush=True)
 
@@ -179,13 +179,15 @@ def main_loop():
                         continue
 
                     # Transcribe captured audio
+                    t_audio_captured = time.time()
                     full_np = np.concatenate(utterance, axis=0)
                     pcm = (full_np.flatten() * 32767).clip(-32768, 32767).astype(np.int16).tobytes()
                     text = transcribe_pcm(pcm)
+                    latency_ms = int((time.time() - t_audio_captured) * 1000)
 
                     if text:
                         time_stamp = datetime.now().strftime("%H:%M:%S")
-                        print(f"[{time_stamp}] Heard: '{text}' (State: {session.state})", flush=True)
+                        print(f"[{time_stamp}] Heard: '{text}' (State: {session.state}, STT Latency: {latency_ms}ms)", flush=True)
 
                         # --- STATE MACHINE PROCESSING ---
 
