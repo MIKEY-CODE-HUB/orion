@@ -48,6 +48,10 @@ import security_audit
 import model_router
 import sparring_engine
 import language_intelligence
+try:
+    import brain_simulation_engine
+except ImportError:
+    brain_simulation_engine = None
 
 ENV_PATH = Path.home() / ".openjarvis/.env"
 CACHE_DIR = Path.home() / ".openjarvis/voices/cache"
@@ -840,6 +844,42 @@ def handle_command(text):
             session.add_user_message(raw)
             session.add_assistant_message(res, intent="translation_and_answer")
             return res
+
+    # 0e. WorldQuant BRAIN Alpha Simulation Directives
+    if ("brain" in norm or "alpha" in norm) and any(w in norm for w in ["queue", "simulate", "simulation", "status", "throughput", "capacity", "shortlist", "shortlisted", "kya haal"]):
+        if brain_simulation_engine:
+            sys_brain = brain_simulation_engine.get_brain_system()
+            if any(w in norm for w in ["throughput", "capacity", "1500", "target"]):
+                cap = brain_simulation_engine.BrainCapacityEngine.benchmark_capacity(
+                    queue=sys_brain.queue,
+                    rate_limiter=sys_brain.rate_limiter
+                )
+                res = (
+                    f"Sir, WorldQuant BRAIN throughput analysis:\n"
+                    f"• Target: {cap['weekly_target']} simulations/week ({cap['daily_target']}/day)\n"
+                    f"• Observed Avg Latency: {cap['observed_avg_latency_sec']}s per simulation\n"
+                    f"• Concurrency Limit: {cap['concurrency_limit']}\n"
+                    f"• Projected Weekly Throughput: {int(cap['projected_weekly_throughput'])} completed simulations\n"
+                    f"• Target Feasible: {'Yes' if cap['target_feasible'] else 'No'}\n"
+                    f"• Compliance: {cap['compliance_disclaimer']}"
+                )
+                session.add_user_message(raw)
+                session.add_assistant_message(res, intent="brain_throughput")
+                return res
+
+            if any(w in norm for w in ["status", "health", "check", "kya haal", "queue"]):
+                st = sys_brain.get_system_status()
+                res = (
+                    f"Sir, WorldQuant BRAIN system status:\n"
+                    f"• Platform: {st['platform_url']} ({'Reachable' if st['connectivity'] else 'Unreachable'})\n"
+                    f"• Status: {st['status_label']}\n"
+                    f"• Credentials Configured: {st['credentials_configured']}\n"
+                    f"• Active In-Flight Concurrency: {st['rate_limits']['active_concurrency']}/{st['rate_limits']['max_concurrency']}\n"
+                    f"• Queue: {st['queue_counts']['queued']} queued, {st['queue_counts']['running']} running, {st['queue_counts']['completed']} completed, {st['queue_counts']['shortlisted']} shortlisted."
+                )
+                session.add_user_message(raw)
+                session.add_assistant_message(res, intent="brain_status")
+                return res
 
     # 1. Standby Directive ("we're done", "sign off", "go to standby", "shut down")
     if orion_session.is_standby_command(norm) or orion_session.is_standby_command(raw):

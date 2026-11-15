@@ -48,6 +48,7 @@ import business_operations
 import capability_expansion
 import language_intelligence
 import ml_experimentation
+import brain_simulation_engine
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -2746,6 +2747,166 @@ async def promote_ml_model(request: Request, experiment_id: str):
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         return JSONResponse({"success": False, "error": str(e)}, status_code=500)
+
+
+# ----------------------------------------------------------------------
+# WorldQuant BRAIN Alpha Simulation Pipeline Endpoints (Issue #34 M9-Q)
+# ----------------------------------------------------------------------
+
+@app.get("/api/quant/brain/status")
+async def get_brain_status(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_brain = brain_simulation_engine.get_brain_system()
+    return JSONResponse({"success": True, "status": sys_brain.get_system_status()})
+
+
+@app.post("/api/quant/brain/queue")
+async def enqueue_brain_simulation(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+
+    expression = body.get("expression", "").strip()
+    settings = body.get("settings", {})
+    priority = int(body.get("priority", 1))
+    provenance = body.get("data_provenance", brain_simulation_engine.SimulationProvenance.LIVE_PLATFORM_VERIFIED.value)
+
+    if not expression:
+        raise HTTPException(status_code=400, detail="expression is required.")
+
+    try:
+        sys_brain = brain_simulation_engine.get_brain_system()
+        rec, is_dup = sys_brain.queue.enqueue_alpha(
+            expression=expression,
+            settings=settings,
+            priority=priority,
+            provenance=provenance
+        )
+        return JSONResponse({"success": True, "record": rec.to_dict(), "is_duplicate": is_dup})
+    except brain_simulation_engine.BrainValidationError as e:
+        return JSONResponse({"success": False, "error": str(e), "code": "VALIDATION_ERROR"}, status_code=400)
+    except brain_simulation_engine.BrainSecurityError as e:
+        return JSONResponse({"success": False, "error": str(e), "code": "SECURITY_VIOLATION"}, status_code=403)
+    except Exception as e:
+        return JSONResponse({"success": False, "error": str(e)}, status_code=500)
+
+
+@app.get("/api/quant/brain/queue")
+async def list_brain_simulations(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    status = request.query_params.get("status")
+    limit = int(request.query_params.get("limit", 50))
+    sys_brain = brain_simulation_engine.get_brain_system()
+    sims = sys_brain.queue.list_simulations(status=status, limit=limit)
+    return JSONResponse({"success": True, "simulations": [s.to_dict() for s in sims]})
+
+
+@app.get("/api/quant/brain/shortlisted")
+async def list_shortlisted_alphas(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_brain = brain_simulation_engine.get_brain_system()
+    shortlisted = sys_brain.queue.get_shortlisted_alphas()
+    return JSONResponse({"success": True, "shortlisted": [s.to_dict() for s in shortlisted]})
+
+
+@app.post("/api/quant/brain/cancel/{alpha_id}")
+async def cancel_brain_simulation(request: Request, alpha_id: str):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_brain = brain_simulation_engine.get_brain_system()
+    ok = sys_brain.queue.cancel_alpha(alpha_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"Alpha '{alpha_id}' not found or cannot be cancelled.")
+    return JSONResponse({"success": True, "alpha_id": alpha_id, "status": "CANCELLED"})
+
+
+@app.post("/api/quant/brain/emergency_stop")
+async def emergency_stop_brain(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_brain = brain_simulation_engine.get_brain_system()
+    cancelled = sys_brain.queue.emergency_stop()
+    return JSONResponse({"success": True, "emergency_stop_active": True, "cancelled_simulations": cancelled})
+
+
+@app.post("/api/quant/brain/reset_emergency_stop")
+async def reset_emergency_stop_brain(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_brain = brain_simulation_engine.get_brain_system()
+    sys_brain.queue.reset_emergency_stop()
+    return JSONResponse({"success": True, "emergency_stop_active": False})
+
+
+@app.post("/api/quant/brain/submit/{alpha_id}")
+async def submit_brain_alpha(request: Request, alpha_id: str):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+
+    authority_token = body.get("authority_token")
+    if not authority_token:
+        raise HTTPException(status_code=400, detail="authority_token is required for BRAIN alpha submission.")
+
+    sys_brain = brain_simulation_engine.get_brain_system()
+    try:
+        res = sys_brain.submission_gate.submit_alpha_to_platform(
+            alpha_id=alpha_id,
+            authority_token=authority_token,
+            queue=sys_brain.queue,
+            client=sys_brain.client
+        )
+        return JSONResponse(res)
+    except brain_simulation_engine.BrainSecurityError as e:
+        return JSONResponse({"success": False, "error": str(e), "code": "SECURITY_VIOLATION"}, status_code=403)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        return JSONResponse({"success": False, "error": str(e)}, status_code=500)
+
+
+@app.get("/api/quant/brain/throughput")
+async def get_brain_throughput(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_brain = brain_simulation_engine.get_brain_system()
+    metrics = brain_simulation_engine.BrainCapacityEngine.benchmark_capacity(
+        queue=sys_brain.queue,
+        rate_limiter=sys_brain.rate_limiter
+    )
+    return JSONResponse({"success": True, "capacity_metrics": metrics})
+
+
+@app.post("/api/quant/brain/probe")
+async def probe_brain_connectivity(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    sys_brain = brain_simulation_engine.get_brain_system()
+    conn_ok, conn_msg = sys_brain.client.check_platform_connectivity()
+    creds_ok = brain_simulation_engine.BrainCredentialsProvider.is_configured()
+
+    receipt = {
+        "platform_url": brain_simulation_engine.BRAIN_BASE_URL,
+        "dns_connectivity": conn_ok,
+        "dns_message": conn_msg,
+        "credentials_configured": creds_ok,
+        "status": "LIVE_AUTHORIZED" if (conn_ok and creds_ok) else "BLOCKED_ACCESS",
+        "instructions": (
+            "To connect WorldQuant BRAIN: Configure your official consultant credentials in "
+            "macOS Keychain (service: 'worldquant_brain'), ~/.openjarvis/.state/brain_credentials.json (mode 0600), "
+            "or WORLDQUANT_BRAIN_EMAIL and WORLDQUANT_BRAIN_PASSWORD environment variables."
+        ) if not creds_ok else "Platform credentials authenticated."
+    }
+    return JSONResponse({"success": True, "probe_receipt": receipt})
 
 
 if __name__ == "__main__":

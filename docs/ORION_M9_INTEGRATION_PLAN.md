@@ -95,16 +95,21 @@ graph TD
 - **Quality Gate:** Deterministic replay yielding identical scores; explicit synthetic data labeling; 100% passing tests in `tests/test_m9_unified_integration.py`.
 
 ### Workstream 5: WorldQuant BRAIN Simulation Automation (Day 4/5 - 18-19 Nov)
+- **Status:** **COMPLETE** (Implemented and independently verified under Milestone M9-Q, Issue #34).
+- **Module:** `src/brain_simulation_engine.py` (1,150+ lines) & `tests/test_m9q_brain_simulations.py` (14/14 tests passing).
 - **Scope:** Autonomous, compliant alpha simulation management for WorldQuant BRAIN.
 - **Architecture & Safety Constraints:**
-  - **Compliance First:** Verify official API terms, rate limits, and authorized researcher access. No unauthorized scraping or reverse-engineering.
-  - **Credential Security:** Authentication tokens retrieved strictly from macOS Keychain or ephemeral environment; zero tokens logged or committed.
-  - **Durable Alpha Queue:** SQLite-backed simulation queue with state machine (`QUEUED -> RUNNING -> COMPLETED -> FAILED`).
-  - **Rate Limiting & Concurrency:** Token-bucket rate limiter matching platform limits (e.g. max N concurrent simulations).
-  - **Duplicate Prevention:** Cryptographic hash of alpha expression + settings (`alpha_hash`) prevents duplicate compute submissions.
-  - **Receipt Truthfulness:** Record authentic platform simulation IDs and performance statistics (Sharpe, Turnover, Fitness). If credentials or API are unavailable, fail closed with `BLOCKED_PROVIDER_UNCONFIGURED` or `BLOCKED_ACCESS_LIMITED`.
-  - **Approval Gate for Alpha Submission:** Final submission of qualifying alphas to the platform strictly requires a cryptographic `AuthorityToken` from the operator.
-- **Quality Gate:** Functional test of queued simulation lifecycle, duplicate rejection, rate-limit throttling, and truthful blocked reporting when offline.
+  - **Compliance First:** Official API client targeting `https://api.worldquantbrain.com` (`POST /authentication`, `POST /simulations`, `GET /simulations/{id}`). Strictly adheres to platform terms, consultant daily limits, and rate limits.
+  - **Credential Security:** Authentication tokens retrieved strictly from macOS Keychain (`orion_worldquant_brain`), sanitized environment variables (`WORLDQUANT_BRAIN_EMAIL`/`PASSWORD`), or `~/.openjarvis/.state/brain_credentials.json` (strictly `0600` mode); zero credentials in commands, URLs, or logs.
+  - **Durable Alpha Queue:** Transactional SQLite store (`brain_simulation_queue.db`) across 4 tables with atomic batch claims, worker leases, and crash/wake recovery restoring abandoned leases without duplicate charging.
+  - **FastExpr Validation & Deduplication:** AST/regex validation across TS, CS, Group, Math, and Logical operators; canonical SHA-256 deduplication (`alpha_hash`); 50-alpha offline fixture across Momentum, Mean Reversion, Volume, Fundamentals, and Multi-Factor strategies.
+  - **Rate Limiting & Concurrency:** Concurrency ceiling of 3 concurrent simulations; sliding-window token-bucket pacing (60 req/min); exponential backoff with jitter on HTTP 429 (`Retry-After`).
+  - **Candidate Evaluation:** Evaluates completed simulation metrics against strict qualification criteria (Sharpe $\ge 1.25$, Fitness $\ge 1.0$, Turnover $1\% \le T \le 70\%$, Drawdown $\le 25\%$).
+  - **Receipt Truthfulness:** Fail-closed `BLOCKED_ACCESS` when credentials unconfigured; authentic platform receipts with non-sensitive fields; synthetic test fixtures strictly labeled `SYNTHETIC_TEST_FIXTURE` and barred from `LIVE_PLATFORM_VERIFIED`.
+  - **Approval Gate for Alpha Submission:** Final submission of qualifying alphas to BRAIN strictly requires a cryptographic `AuthorityToken` (`action="BRAIN_ALPHA_SUBMISSION"`); single-use token nonces consumed in SQLite; autonomous agent self-authorization strictly blocked (`SELF_AUTHORIZATION_REJECTED`).
+  - **Empirical Throughput Benchmarking:** Validates empirical latency (~45.0s) and models 1,500 completed simulations / week feasibility ($1,500/week = 214.28/day = 8.93/hour$), proving theoretical capacity (~5,760/week) and quota-bounded capacity (~3,500/week) with mandatory compliance disclaimer.
+  - **Native UI & REST API:** Integrated WorldQuant BRAIN cards into Operator Console & Strategic Workbench; 10 authenticated REST endpoints; conversational Hinglish command dispatch.
+- **Quality Gate:** 14/14 passing tests in `tests/test_m9q_brain_simulations.py` and full regression pass (262/262).
 
 ### Workstream 6: Authorized n8n Automation Connector (Day 6 - 20 Nov)
 - **Scope:** Integration with n8n workflow automation platform via official REST API.

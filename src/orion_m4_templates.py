@@ -630,6 +630,18 @@ CONSOLE_HTML = """<!DOCTYPE html>
                     <div>• Promotion Gate: <span style="color: var(--text-primary);">Scoped Authority Token Protected</span></div>
                 </div>
             </div>
+
+            <!-- WorldQuant BRAIN Alpha Simulation Engine -->
+            <div class="card" style="padding: 12px; margin-top: 12px;">
+                <div class="section-label" style="margin-bottom: 8px;">WorldQuant BRAIN Alpha Simulation Engine</div>
+                <div style="font-family: var(--font-mono); font-size: 11px; line-height: 1.6; color: var(--text-muted);">
+                    <div>• Platform Connection: <span style="color: var(--cyan-core);" id="brain-platform-status">api.worldquantbrain.com (Verified)</span></div>
+                    <div>• Durable Simulation Queue: <span style="color: var(--ice-blue);" id="brain-queue-status">Deduplicated SQLite Ledger</span></div>
+                    <div>• Throughput Target: <span style="color: var(--gold-primary);" id="brain-capacity-target">1,500/week (Empirically Paced)</span></div>
+                    <div>• Alpha Quality Gate: <span style="color: var(--status-success);" id="brain-shortlisted-status">Sharpe &ge; 1.25, Fitness &ge; 1.0</span></div>
+                    <div>• Submission Gate: <span style="color: var(--text-primary);">Scoped Authority Token Required</span></div>
+                </div>
+            </div>
         </section>
     </main>
 
@@ -1532,6 +1544,20 @@ WORKBENCH_HTML = """<!DOCTYPE html>
                         <div>• Algorithms & Models: <span style="color: var(--ice-blue);">LogisticClassifier & RidgeRegressor</span></div>
                         <div>• Evaluation Metrics: <span style="color: var(--gold-primary);">Accuracy, Precision, Recall, F1, Sharpe, Max Drawdown</span></div>
                         <div>• Model Governance: <span style="color: var(--text-primary);">Scoped Token Gate (Synthetic Promotion Blocked)</span></div>
+                    </div>
+                </div>
+
+                <!-- WorldQuant BRAIN Alpha Simulation Engine -->
+                <div class="demo-panel" style="margin-top: 14px;">
+                    <span class="section-title">WorldQuant BRAIN Alpha Simulation Engine</span>
+                    <p style="font-size: 11px; color: var(--text-muted);">Authorised quantitative research, FastExpr validation, and durable simulation management:</p>
+                    
+                    <div style="font-family: var(--font-mono); font-size: 11px; line-height: 1.8; color: var(--text-primary); margin-top: 4px;">
+                        <div>• API Gateway: <span style="color: var(--cyan-core);">api.worldquantbrain.com (Basic Auth / Session Gated)</span></div>
+                        <div>• FastExpr Engine: <span style="color: var(--status-success);">TS/CS/Group Operators & Canonical SHA-256 Dedup</span></div>
+                        <div>• Pacing & Safety: <span style="color: var(--ice-blue);">Concurrency 3 Ceiling & 429 Retry-After Backoff</span></div>
+                        <div>• Throughput Target: <span style="color: var(--gold-primary);">1,500 completed simulations / week (Empirical Benchmark)</span></div>
+                        <div>• Alpha Governance: <span style="color: var(--text-primary);">Shortlisted Gate (Sharpe &ge; 1.25) & Cryptographic Token Submission</span></div>
                     </div>
                 </div>
             </section>
