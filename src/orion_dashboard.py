@@ -19,8 +19,10 @@ import asyncio
 import time
 import urllib.parse
 from typing import Set, Dict, Any, List, Optional
-from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import Depends, FastAPI, Query, Request, Response, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 import psutil
 
 # Add scripts directory to path
@@ -49,6 +51,7 @@ import capability_expansion
 import language_intelligence
 import ml_experimentation
 import brain_simulation_engine
+from assistant_service import AssistantService, DocumentNotFound, MAX_QUERY, MAX_UPLOAD
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -1960,6 +1963,120 @@ def get_authenticated_principal(request: Request) -> str:
             return matched_principal
 
     raise HTTPException(status_code=401, detail="Unauthorized: No valid session or token.")
+
+# Document project names are private namespaces underneath the authenticated principal.
+def document_principal(request: Request) -> str:
+    if request.headers.get("X-Orion-Authority-Token") or not check_dashboard_auth(request):
+        raise HTTPException(status_code=401, detail="Dashboard session or credential required")
+    return get_authenticated_principal(request)
+
+
+def assistant_service():
+    default_path = Path.home() / ".local/share/orion/documents.sqlite3"
+    return AssistantService(Path(os.environ.get("ORION_DOCUMENT_DB", str(default_path))))
+
+
+def document_project(project: str = Query("personal", pattern=r"^[a-zA-Z0-9_-]{1,64}$")):
+    return project
+
+
+document_work_slots = asyncio.Semaphore(2)
+document_prefix = "/api/m10/documents"
+
+
+async def run_document_work(action, *args):
+    if document_work_slots.locked():
+        raise HTTPException(status_code=503, detail="Document service busy")
+    async with document_work_slots:
+        return await execute_document_work(action, *args)
+
+
+async def execute_document_work(action, *args):
+    try:
+        return await run_in_threadpool(action, *args)
+    except DocumentNotFound:
+        raise HTTPException(status_code=404, detail="Document not found") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+async def read_document_request(request, limit):
+    data = bytearray()
+    try:
+        async with asyncio.timeout(15):
+            async for chunk in request.stream():
+                if len(data) + len(chunk) > limit:
+                    raise HTTPException(status_code=413, detail="Request exceeds the size limit")
+                data.extend(chunk)
+    except TimeoutError:
+        raise HTTPException(status_code=408, detail="Request body timed out") from None
+    return bytes(data)
+
+
+async def index_document(request, principal, project, name, document_id=None):
+    if document_work_slots.locked():
+        raise HTTPException(status_code=503, detail="Document service busy")
+    async with document_work_slots:
+        data = await read_document_request(request, MAX_UPLOAD)
+        return await execute_document_work(
+            assistant_service().index, principal, project, name, data, document_id
+        )
+
+
+@app.post(document_prefix, status_code=201)
+async def upload_document(
+    request: Request, name: str = Query(min_length=1, max_length=180),
+    principal: str = Depends(document_principal), project: str = Depends(document_project),
+):
+    return await index_document(request, principal, project, name)
+
+
+@app.put(document_prefix + "/{document_id}")
+async def replace_document(
+    document_id: str, request: Request, name: str = Query(min_length=1, max_length=180),
+    principal: str = Depends(document_principal), project: str = Depends(document_project),
+):
+    return await index_document(request, principal, project, name, document_id)
+
+
+@app.get(document_prefix)
+async def list_documents(
+    response: Response, principal: str = Depends(document_principal), project: str = Depends(document_project),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return await run_document_work(assistant_service().list_documents, principal, project)
+
+
+@app.delete(document_prefix + "/{document_id}", status_code=204)
+async def delete_document(
+    document_id: str, principal: str = Depends(document_principal),
+    project: str = Depends(document_project),
+):
+    await run_document_work(assistant_service().delete, principal, project, document_id)
+    return Response(status_code=204)
+
+
+class DocumentQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(min_length=1, max_length=MAX_QUERY)
+
+
+@app.post("/api/m10/assistant/documents/answer")
+async def answer_document_question(
+    request: Request, response: Response, principal: str = Depends(document_principal),
+    project: str = Depends(document_project),
+):
+    if document_work_slots.locked():
+        raise HTTPException(status_code=503, detail="Document service busy")
+    async with document_work_slots:
+        body = await read_document_request(request, 8192)
+        try:
+            query = DocumentQuestion.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(status_code=422, detail="Expected a JSON question of 1–400 characters") from None
+        response.headers["Cache-Control"] = "no-store"
+        return await execute_document_work(assistant_service().answer, principal, project, query.question)
+
 
 def enforce_tenant_access(request: Request, company_id: Optional[str] = None, project_id: Optional[str] = None) -> str:
     """
