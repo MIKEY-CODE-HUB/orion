@@ -38,3 +38,21 @@ orion_demo --header 'Content-Type: application/json' \
 The answer contains the selected passage and a citation with its file name and section. PDF citations include a one-based page number. Uploads accept PDF, DOCX, Markdown and UTF-8 TXT. The assistant returns `insufficient_evidence` when its lexical coverage check fails.
 
 See the [architecture](docs/orion-architecture.md), [verification](docs/orion-verification.md) and [capability audit](docs/orion-capability-audit.md) for API details and milestone status.
+
+## Try persistent memory and conversation
+
+With the Python environment activated, run the memory lifecycle demo. It starts two scratch dashboard processes and verifies recall across a restart, replacement and forget.
+
+```sh
+python scripts/demo_m10_memory.py
+```
+
+For a real model turn as part of the demo, start a local Ollama server with `qwen2.5:1.5b` installed. Run:
+
+```sh
+OLLAMA_HOST=http://127.0.0.1:11434 python scripts/demo_m10_memory.py --with-model
+```
+
+The assistant uses an existing dashboard credential or session cookie. Create a durable conversation with `POST /api/m10/assistant/sessions`, then send `{"message":"Hello"}` to `POST /api/m10/assistant/conversation?session_id=<id>`. Use `GET /api/m10/assistant/history?session_id=<id>` to inspect its saved turns. Model replies are unverified text, and model outages return explicit error receipts.
+
+Use `PUT /api/m10/assistant/memory` to remember or replace a record, `POST /api/m10/assistant/recall` to recall a key, and `DELETE /api/m10/assistant/memory` to forget it. See the [memory request formats and retention rules](docs/orion-architecture.md#memory-and-conversation).

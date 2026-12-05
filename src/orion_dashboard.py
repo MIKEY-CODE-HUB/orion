@@ -18,7 +18,7 @@ import secrets
 import asyncio
 import time
 import urllib.parse
-from typing import Set, Dict, Any, List, Optional
+from typing import Annotated, Set, Dict, Any, List, Literal, Optional
 from fastapi import Depends, FastAPI, Query, Request, Response, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -52,6 +52,8 @@ import language_intelligence
 import ml_experimentation
 import brain_simulation_engine
 from assistant_service import AssistantService, DocumentNotFound, MAX_QUERY, MAX_UPLOAD
+from assistant_memory import AssistantRecordNotFound, MAX_MEMORY_VALUE, MAX_MESSAGE
+from orion_session import AssistantSession
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -292,7 +294,10 @@ async def security_and_origin_middleware(request: Request, call_next):
         if not validate_request_origin(request):
             return JSONResponse({"error": "Forbidden: CSRF / Cross-Site origin validation failed."}, status_code=403)
 
-    return await call_next(request)
+    response = await call_next(request)
+    if request.url.path.startswith("/api/m10/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 HTML_DASHBOARD = """
 <!DOCTYPE html>
@@ -1964,19 +1969,22 @@ def get_authenticated_principal(request: Request) -> str:
 
     raise HTTPException(status_code=401, detail="Unauthorized: No valid session or token.")
 
-# Document project names are private namespaces underneath the authenticated principal.
-def document_principal(request: Request) -> str:
+# M10 project names are private namespaces underneath the authenticated principal.
+def assistant_principal(request: Request) -> str:
     if request.headers.get("X-Orion-Authority-Token") or not check_dashboard_auth(request):
         raise HTTPException(status_code=401, detail="Dashboard session or credential required")
     return get_authenticated_principal(request)
 
 
 def assistant_service():
-    default_path = Path.home() / ".local/share/orion/documents.sqlite3"
-    return AssistantService(Path(os.environ.get("ORION_DOCUMENT_DB", str(default_path))))
+    data_dir = Path.home() / ".local/share/orion"
+    return AssistantService(
+        Path(os.environ.get("ORION_DOCUMENT_DB", str(data_dir / "documents.sqlite3"))),
+        Path(os.environ.get("ORION_ASSISTANT_MEMORY_DB", str(data_dir / "assistant-memory.sqlite3"))),
+    )
 
 
-def document_project(project: str = Query("personal", pattern=r"^[a-zA-Z0-9_-]{1,64}$")):
+def assistant_project(project: str = Query("personal", pattern=r"^[a-zA-Z0-9_-]{1,64}$")):
     return project
 
 
@@ -1996,11 +2004,13 @@ async def execute_document_work(action, *args):
         return await run_in_threadpool(action, *args)
     except DocumentNotFound:
         raise HTTPException(status_code=404, detail="Document not found") from None
+    except AssistantRecordNotFound:
+        raise HTTPException(status_code=404, detail="Assistant record not found") from None
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
 
 
-async def read_document_request(request, limit):
+async def read_assistant_request(request, limit):
     data = bytearray()
     try:
         async with asyncio.timeout(15):
@@ -2017,7 +2027,7 @@ async def index_document(request, principal, project, name, document_id=None):
     if document_work_slots.locked():
         raise HTTPException(status_code=503, detail="Document service busy")
     async with document_work_slots:
-        data = await read_document_request(request, MAX_UPLOAD)
+        data = await read_assistant_request(request, MAX_UPLOAD)
         return await execute_document_work(
             assistant_service().index, principal, project, name, data, document_id
         )
@@ -2026,7 +2036,7 @@ async def index_document(request, principal, project, name, document_id=None):
 @app.post(document_prefix, status_code=201)
 async def upload_document(
     request: Request, name: str = Query(min_length=1, max_length=180),
-    principal: str = Depends(document_principal), project: str = Depends(document_project),
+    principal: str = Depends(assistant_principal), project: str = Depends(assistant_project),
 ):
     return await index_document(request, principal, project, name)
 
@@ -2034,14 +2044,14 @@ async def upload_document(
 @app.put(document_prefix + "/{document_id}")
 async def replace_document(
     document_id: str, request: Request, name: str = Query(min_length=1, max_length=180),
-    principal: str = Depends(document_principal), project: str = Depends(document_project),
+    principal: str = Depends(assistant_principal), project: str = Depends(assistant_project),
 ):
     return await index_document(request, principal, project, name, document_id)
 
 
 @app.get(document_prefix)
 async def list_documents(
-    response: Response, principal: str = Depends(document_principal), project: str = Depends(document_project),
+    response: Response, principal: str = Depends(assistant_principal), project: str = Depends(assistant_project),
 ):
     response.headers["Cache-Control"] = "no-store"
     return await run_document_work(assistant_service().list_documents, principal, project)
@@ -2049,8 +2059,8 @@ async def list_documents(
 
 @app.delete(document_prefix + "/{document_id}", status_code=204)
 async def delete_document(
-    document_id: str, principal: str = Depends(document_principal),
-    project: str = Depends(document_project),
+    document_id: str, principal: str = Depends(assistant_principal),
+    project: str = Depends(assistant_project),
 ):
     await run_document_work(assistant_service().delete, principal, project, document_id)
     return Response(status_code=204)
@@ -2063,19 +2073,151 @@ class DocumentQuestion(BaseModel):
 
 @app.post("/api/m10/assistant/documents/answer")
 async def answer_document_question(
-    request: Request, response: Response, principal: str = Depends(document_principal),
-    project: str = Depends(document_project),
+    request: Request, response: Response, principal: str = Depends(assistant_principal),
+    project: str = Depends(assistant_project),
 ):
     if document_work_slots.locked():
         raise HTTPException(status_code=503, detail="Document service busy")
     async with document_work_slots:
-        body = await read_document_request(request, 8192)
+        body = await read_assistant_request(request, 8192)
         try:
             query = DocumentQuestion.model_validate_json(body)
         except ValidationError:
             raise HTTPException(status_code=422, detail="Expected a JSON question of 1–400 characters") from None
         response.headers["Cache-Control"] = "no-store"
         return await execute_document_work(assistant_service().answer, principal, project, query.question)
+
+
+assistant_prefix = "/api/m10/assistant"
+conversation_slots = asyncio.Semaphore(2)
+active_conversations: set[AssistantSession] = set()
+session_pattern = r"^[0-9a-f]{32}$"
+Principal = Annotated[str, Depends(assistant_principal)]
+AssistantProject = Annotated[str, Depends(assistant_project)]
+MemoryKind = Literal["preference", "fact", "project_context", "task_reference"]
+
+
+def memory_scope(principal: Principal, project: AssistantProject, session_id: str | None = Query(None, pattern=session_pattern)):
+    return AssistantSession(principal, project, session_id or "")
+
+
+def conversation_scope(principal: Principal, project: AssistantProject, session_id: str = Query(pattern=session_pattern)):
+    return AssistantSession(principal, project, session_id)
+
+
+MemoryScope = Annotated[AssistantSession, Depends(memory_scope)]
+ConversationScope = Annotated[AssistantSession, Depends(conversation_scope)]
+
+
+async def assistant_json(request, schema):
+    body = await read_assistant_request(request, 16_384)
+    try:
+        return schema.model_validate_json(body)
+    except ValidationError:
+        # Pydantic's default error can echo the rejected input.
+        raise HTTPException(status_code=422, detail="Invalid assistant request") from None
+
+
+class AssistantInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class SessionSettings(AssistantInput):
+    auto_memory: bool
+
+
+class MemoryKey(AssistantInput):
+    kind: MemoryKind
+    key: str = Field(min_length=1, max_length=64)
+
+
+class MemoryWrite(MemoryKey):
+    value: str = Field(min_length=1, max_length=MAX_MEMORY_VALUE)
+
+
+class ConversationInput(AssistantInput):
+    message: str = Field(min_length=1, max_length=MAX_MESSAGE)
+
+
+@app.post(assistant_prefix + "/sessions", status_code=201)
+async def create_assistant_session(principal: Principal, project: AssistantProject):
+    return await run_document_work(assistant_service().memory.create_session, principal, project)
+
+
+@app.get(assistant_prefix + "/sessions")
+async def list_assistant_sessions(principal: Principal, project: AssistantProject):
+    return await run_document_work(assistant_service().memory.list_sessions, principal, project)
+
+
+@app.patch(assistant_prefix + "/sessions")
+async def update_assistant_session(request: Request, scope: ConversationScope):
+    settings = await assistant_json(request, SessionSettings)
+    return await run_document_work(assistant_service().memory.set_auto_memory, scope, settings.auto_memory)
+
+
+@app.delete(assistant_prefix + "/sessions", status_code=204)
+async def delete_assistant_session(scope: ConversationScope):
+    await run_document_work(assistant_service().memory.delete_session, scope)
+    return Response(status_code=204)
+
+
+@app.get(assistant_prefix + "/history")
+async def assistant_history(scope: ConversationScope):
+    return await run_document_work(assistant_service().memory.history, scope)
+
+
+@app.get(assistant_prefix + "/memory")
+async def list_assistant_memory(scope: MemoryScope):
+    return await run_document_work(assistant_service().memory.list_records, scope)
+
+
+@app.put(assistant_prefix + "/memory")
+async def remember_assistant_memory(request: Request, scope: MemoryScope):
+    record = await assistant_json(request, MemoryWrite)
+    return await run_document_work(assistant_service().memory.remember, scope, record.kind, record.key, record.value)
+
+
+@app.delete(assistant_prefix + "/memory", status_code=204)
+async def forget_assistant_memory(request: Request, scope: MemoryScope):
+    record = await assistant_json(request, MemoryKey)
+    await run_document_work(assistant_service().memory.forget, scope, record.kind, record.key)
+    return Response(status_code=204)
+
+
+@app.post(assistant_prefix + "/recall")
+async def recall_assistant_memory(request: Request, scope: MemoryScope):
+    record = await assistant_json(request, MemoryKey)
+    return await run_document_work(assistant_service().recall_memory, scope, record.kind, record.key)
+
+
+@app.post(assistant_prefix + "/conversation/documents")
+async def conversation_document_lookup(request: Request, scope: ConversationScope):
+    query = await assistant_json(request, DocumentQuestion)
+    return await run_document_work(assistant_service().conversation_documents, scope, query.question)
+
+
+@app.post(assistant_prefix + "/conversation")
+async def converse_with_assistant(request: Request, scope: ConversationScope):
+    if scope in active_conversations:
+        raise HTTPException(status_code=409, detail="A conversation turn is already in progress")
+    if conversation_slots.locked():
+        raise HTTPException(status_code=503, detail="Conversation service busy")
+    async with conversation_slots:
+        active_conversations.add(scope)
+        try:
+            query = await assistant_json(request, ConversationInput)
+            receipt = await assistant_service().converse(scope, query.message)
+        except AssistantRecordNotFound:
+            raise HTTPException(status_code=404, detail="Assistant record not found") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        finally:
+            active_conversations.remove(scope)
+    status = {
+        "model_response": 200, "model_timeout": 504,
+        "model_unavailable": 503, "model_response_rejected": 502,
+    }[receipt["status"]]
+    return JSONResponse(receipt, status_code=status)
 
 
 def enforce_tenant_access(request: Request, company_id: Optional[str] = None, project_id: Optional[str] = None) -> str:

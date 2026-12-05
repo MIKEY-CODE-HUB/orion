@@ -1,21 +1,35 @@
-"""Principal-scoped personal document retrieval and extractive answers."""
+"""Shared assistant operations for authenticated conversation, memory and documents."""
 
 import json
 import math
 import os
 import re
-import sqlite3
 import subprocess
 import sys
 from collections import Counter
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
+from functools import partial
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
+from anyio import to_thread
+
+from assistant_memory import AssistantMemory, MAX_MESSAGE, validate_private_text
 from document_extraction import MAX_UPLOAD
+from model_adapter import (
+    InvalidModelResponse, ModelMessage, ModelRequest, PrivateModelConfigurationError, model_adapter,
+)
+from model_router import FAST_LOCAL_MODEL, REASONING_LOCAL_MODEL, ModelTier, classify_query_intent
+from orion_session import detect_language
+from persistent_memory import private_sqlite
 
 MAX_QUERY = 400
+MODEL_CONTEXT_TOKENS = 4096
+MODEL_COMPLETION_TOKENS = 512
+MODEL_TIMEOUT = 15
+MAX_PROMPT_BYTES = 6000
 MAX_DOCUMENTS_PER_PROJECT = 50
 MAX_DOCUMENTS_PER_PRINCIPAL = 100
 CHUNK_WORDS = 100
@@ -38,23 +52,14 @@ class DocumentNotFound(LookupError):
 
 
 class AssistantService:
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, memory_path: Path | None = None):
         self.db_path = db_path
+        self.memory = AssistantMemory(memory_path) if memory_path is not None else None
 
     @contextmanager
     def _connect(self):
-        self.db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(self.db_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        try:
-            if os.fstat(fd).st_mode & 0o077:
-                raise PermissionError("Document database must be private to the runtime user")
-        finally:
-            os.close(fd)
-        with closing(sqlite3.connect(self.db_path, timeout=3)) as conn, conn:
-            conn.row_factory = sqlite3.Row
+        with private_sqlite(self.db_path) as conn:
             conn.executescript("""
-                PRAGMA foreign_keys = ON;
-                PRAGMA secure_delete = ON;
                 CREATE TABLE IF NOT EXISTS documents (
                     principal TEXT NOT NULL, project TEXT NOT NULL, id TEXT NOT NULL,
                     name TEXT NOT NULL, indexed_at TEXT NOT NULL,
@@ -177,4 +182,86 @@ class AssistantService:
             "execution": "local_extractive_retrieval",
             "model_calls": 0,
             "delegated_tasks": 0,
+        }
+
+    async def converse(self, scope, message):
+        message = validate_private_text(message, MAX_MESSAGE)
+        style, history, auto_memory = await to_thread.run_sync(self.memory.conversation_context, scope)
+        tier = classify_query_intent(message, allow_cloud=False)
+        model = REASONING_LOCAL_MODEL if tier == ModelTier.REASONING_LOCAL else FAST_LOCAL_MODEL
+        language = detect_language(message)
+        guidance = (
+            "You are ORION, a personal conversational assistant. Match the user's language "
+            f"(detected language: {language}) and default to Hinglish when unclear. "
+            "Use previous turns as conversation context. You have no tools in this mode. "
+            "Never claim to have performed actions or verified evidence. " + style
+        )
+        messages = [ModelMessage("system", guidance)]
+        # Limit history bytes before sending. The provider also caps its context window.
+        remaining = MAX_PROMPT_BYTES - len(guidance.encode()) - len(message.encode())
+        selected = []
+        for turn in reversed(history):
+            cost = len(turn["message"].encode()) + len(turn["reply"].encode()) + 32
+            if cost > remaining:
+                break
+            selected.append(turn)
+            remaining -= cost
+        for turn in reversed(selected):
+            messages.extend((ModelMessage("user", turn["message"]), ModelMessage("assistant", turn["reply"])))
+        messages.append(ModelMessage("user", message))
+
+        request = ModelRequest(messages=messages, model_name=model, max_tokens=MODEL_COMPLETION_TOKENS)
+        receipt = {
+            "request_id": uuid4().hex, "session_id": scope.session_id, "project": scope.project,
+            "execution": "local_model", "verified_tool_result": False, "delegated_tasks": 0,
+            "model_calls": 0, "model": model, "answer": None,
+            "budget": {
+                "context_tokens": MODEL_CONTEXT_TOKENS, "completion_tokens": MODEL_COMPLETION_TOKENS,
+                "model_seconds": MODEL_TIMEOUT,
+            },
+        }
+        provider = model_adapter.get_provider("ollama")
+        if provider is None:
+            return receipt | {"status": "model_unavailable"}
+        try:
+            receipt["model_calls"] = 1
+            result = await provider.generate_local_bounded(
+                request, deadline=MODEL_TIMEOUT, context_tokens=MODEL_CONTEXT_TOKENS,
+            )
+        except PrivateModelConfigurationError:
+            return receipt | {"status": "model_unavailable", "model_calls": 0}
+        except InvalidModelResponse:
+            return receipt | {"status": "model_response_rejected"}
+        except (TimeoutError, httpx.TimeoutException):
+            return receipt | {"status": "model_timeout"}
+        except (httpx.HTTPError, OSError, ValueError, RuntimeError):
+            return receipt | {"status": "model_unavailable"}
+
+        try:
+            if result.role != "assistant" or result.tool_calls:
+                raise ValueError("Unexpected provider output")
+            reply = validate_private_text(result.content, 4096)
+        except ValueError:
+            return receipt | {"status": "model_response_rejected"}
+
+        await to_thread.run_sync(partial(
+            self.memory.record_turn, scope, request_id=receipt["request_id"], message=message,
+            reply=reply, model=model, style=style, auto_memory=auto_memory,
+        ))
+        return receipt | {"status": "model_response", "answer": reply}
+
+    def recall_memory(self, scope, kind, key):
+        record = self.memory.recall(scope, kind, key)
+        return {
+            "request_id": uuid4().hex, "execution": "memory_lookup",
+            "status": "memory_found" if record else "memory_unavailable",
+            "record": record, "model_calls": 0, "delegated_tasks": 0,
+            "verified_tool_result": False,
+        }
+
+    def conversation_documents(self, scope, question):
+        self.memory.require_session(scope)
+        return self.answer(scope.principal, scope.project, question) | {
+            "session_id": scope.session_id, "project": scope.project,
+            "verified_tool_result": False,
         }

@@ -26,4 +26,14 @@ The checkout had no README or AGENTS.md. The three local M9-Q edits are operator
 | Shared execution | INCOMPLETE | Principal-bound HTTP document assistance returns bounded, structured receipts. Connect conversation, model budgets, task routing and the other entry points. |
 | Document indexing and extractive retrieval | TESTED_OFFLINE | API tests cover PDF page citations, missing evidence, scope isolation, DOCX, untrusted text, replacement and deletion. Add native library controls and evaluate relevance on less literal queries. |
 
-The remaining capability statuses follow the baseline table. No capability in this slice has been marked VERIFIED_LIVE.
+## Second slice
+
+| Area | Status | Evidence and next work |
+| --- | --- | --- |
+| Authenticated HTTP conversation | VERIFIED_LIVE | Real local Qwen inference succeeded through the authenticated dashboard. Replies, provider failure and timeouts have distinct receipts. Voice, messaging and native clients still need channel-specific integration. |
+| User-controlled memory | TESTED_OFFLINE | Actual SQLite storage and HTTP restart demo verified remember, recall, update, forget and transcript persistence. API tests cover identity scope, quotas, secret exclusion and narrowly opt-in preferences. |
+| Conversation document lookup | TESTED_OFFLINE | Returns exact cited passages with zero model calls. The original document endpoints remain available. |
+| Durable task integration | INCOMPLETE | The assistant stores user-entered task references. Task lookup requires a durable principal/project ownership binding before it can expose task state. |
+| Research and authority | INCOMPLETE | Add a bounded cited research operation using the M7 fetch boundary. Then integrate assistant-scoped durable tasks and approvals with verified results. |
+
+Other capability statuses follow the baseline table.

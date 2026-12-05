@@ -460,3 +460,24 @@ try:
     init_memory_db()
 except Exception:
     pass
+
+
+@contextmanager
+def private_sqlite(path: Path):
+    """Open private assistant state without the legacy shared fallback."""
+    import stat
+    from contextlib import closing
+
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise PermissionError("Assistant database must be an owner-only regular file")
+    finally:
+        os.close(fd)
+    with closing(sqlite3.connect(path, timeout=3)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA secure_delete = ON")
+        yield conn
