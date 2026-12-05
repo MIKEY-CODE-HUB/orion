@@ -44,3 +44,21 @@ The local M10 suite passed all 14 tests. The clean full regression ran 286 tests
 A separate macOS loopback run of `python scripts/demo_m10_memory.py --with-model` used a real local Ollama `qwen2.5:1.5b`. It received a model reply, recalled the preference and found the original conversation turn after restarting the dashboard. It verified one active value after an update and `memory_unavailable` after forget. This verifies the local model path, not cloud inference or the factual quality of the reply.
 
 The full cross-feature demonstration still requires cited research, a specialist supervisor and approvals. Live Telegram and Discord integration and interactive native voice and window verification need separate evidence. BRAIN authentication, simulations and submission were outside this verification run.
+
+## Slice 3
+
+```sh
+ORION_TEST_HOME=$(mktemp -d)
+HOME="$ORION_TEST_HOME" ORION_TEST_MODE=1   python -m unittest discover -s tests -p 'test_m10_*.py' -v
+python scripts/demo_m10_research.py
+python scripts/demo_m10_research.py --search wikipedia
+python scripts/demo_m10_research.py --search duckduckgo_html
+```
+
+The 16 new tests cover provider discovery and independently fetched fixture pages, date claims, contradictory numbers, final redirects, public DNS pinning and re-resolution, certificate failures, rejected media and encodings, request budgets, process termination, read concurrency, hostile-page instructions, and principal/project/session isolation. Network security tests use deterministic DNS, TLS, or HTTP fixtures. The provider-unconfigured and timeout contracts also exercise the real worker process. The M10 suite has 30 tests. The clean full regression ran 302 tests, with 301 passes and one legacy network-dependent DuckDuckGo skip.
+
+| Live dashboard probe | Result |
+| --- | --- |
+| Direct RFC Editor fetch at 2026-12-05 22:50 UTC | `evidence_found`. One HTTPS request, 8,008 bytes. The returned SHA-256 was `b6869c8984701701bc2e6973b6ffc750d497f845cc1a65a106e9301590a13ab0`. An independent direct HTTPS fetch matched the hash and confirmed the passage about the .test domain. [RFC 2606](https://www.rfc-editor.org/rfc/rfc2606.txt) |
+| Wikipedia discovery at 2026-12-05 22:53 UTC | `partial_evidence`. One successful discovery call, one cited article, two candidates without relevant text and one over the byte limit. An independent HTTPS fetch matched article SHA-256 `37ffe48bc0860e369e4f56a4d63f487f8f6db112db2e088e53beb8ef3b923b30`. [Retrieved .test article](https://en.wikipedia.org/wiki/.test) |
+| DuckDuckGo discovery | HTTP 202. The receipt returned `provider_unavailable` with zero citations and no fabricated fallback. |

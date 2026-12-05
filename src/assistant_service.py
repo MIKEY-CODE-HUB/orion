@@ -6,12 +6,14 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections import Counter
 from contextlib import contextmanager
 from functools import partial
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
+from urllib.parse import unquote
 
 import httpx
 from anyio import to_thread
@@ -24,6 +26,9 @@ from model_adapter import (
 from model_router import FAST_LOCAL_MODEL, REASONING_LOCAL_MODEL, ModelTier, classify_query_intent
 from orion_session import detect_language
 from persistent_memory import private_sqlite
+from research_network import public_https_url
+from research_runner import run_research
+from research_worker import MAX_REDIRECTS, MAX_SOURCES, SEARCH_BYTES, SEARCH_PROVIDERS, SOURCE_BYTES, WALL_SECONDS
 
 MAX_QUERY = 400
 MODEL_CONTEXT_TOKENS = 4096
@@ -151,20 +156,26 @@ class AssistantService:
         with self._connect() as conn:
             self._delete(conn, principal, project, document_id)
 
-    def answer(self, principal, project, question):
+    def answer(self, principal, project, question, *, document_ids=None):
         if not 0 < len(question.strip()) <= MAX_QUERY:
             raise ValueError("Question must contain between 1 and 400 characters")
         query = embedding(question)
         candidates = []
         if query:
             with self._connect() as conn:
-                rows = conn.execute("""
+                sql = """
                     SELECT document_id, position, name, page, section, excerpt, vector
                     FROM document_chunks JOIN documents
                     ON documents.principal=document_chunks.principal
                         AND documents.project=document_chunks.project AND documents.id=document_id
                     WHERE document_chunks.principal=? AND document_chunks.project=?
-                """, (principal, project))
+                """
+                params = (principal, project)
+                if document_ids:
+                    placeholders = ",".join("?" for _ in document_ids)
+                    sql += f" AND document_id IN ({placeholders})"
+                    params += tuple(document_ids)
+                rows = conn.execute(sql, params)
                 for row in rows:
                     vector = json.loads(row["vector"])
                     if query.keys() <= vector.keys():
@@ -264,4 +275,74 @@ class AssistantService:
         return self.answer(scope.principal, scope.project, question) | {
             "session_id": scope.session_id, "project": scope.project,
             "verified_tool_result": False,
+        }
+
+    def _research_context(self, scope, question, document_ids):
+        self.memory.require_session(scope)
+        if not document_ids:
+            return []
+        available = {document["document_id"] for document in self.list_documents(scope.principal, scope.project)}
+        if not set(document_ids) <= available:
+            raise DocumentNotFound
+        retrieved = self.answer(scope.principal, scope.project, question, document_ids=document_ids)
+        return [citation | {"id": f"D{index}", "kind": "document"}
+                for index, citation in enumerate(retrieved["citations"], 1)]
+
+    async def research(self, scope, question, public_query, source_urls, document_ids):
+        question = validate_private_text(question, MAX_QUERY)
+        if public_query is not None:
+            public_query = validate_private_text(public_query, MAX_QUERY)
+        if not public_query and not source_urls:
+            raise ValueError("Provide public_query or at least one public source URL")
+        citations = await to_thread.run_sync(self._research_context, scope, question, document_ids)
+        urls = []
+        for url in source_urls:
+            validate_private_text(unquote(url), 2048)
+            urls.append(public_https_url(url))
+        configured_provider = os.environ.get("ORION_RESEARCH_PROVIDER")
+        provider = configured_provider if configured_provider in SEARCH_PROVIDERS else None
+        payload = {"question": question, "public_query": public_query, "source_urls": urls, "provider": provider}
+        request_id = uuid4().hex
+        started = time.monotonic()
+        try:
+            result = await run_research(payload)
+        except (TimeoutError, RuntimeError, OSError, ValueError) as exc:
+            timed_out = isinstance(exc, TimeoutError)
+            result = {
+                "status": "research_timeout" if timed_out else "research_unavailable",
+                "web_citations": [], "possible_conflicts": [], "source_failures": [],
+                "provider": {"name": provider, "status": "unknown"},
+                # The worker may have been interrupted after starting network activity.
+                "usage": {"requests": None, "redirects": None, "bytes_read": None,
+                          "search_queries": None, "source_attempts": None},
+            }
+
+        web_answers = [{"citation_id": citation["id"], "text": excerpt}
+                       for citation in result["web_citations"] for excerpt in citation["snippets"]]
+        document_answers = [{"citation_id": citation["id"], "text": citation["excerpt"]} for citation in citations]
+        if citations and result["status"] != "evidence_found":
+            result["web_status"] = result["status"]
+            result["status"] = "partial_evidence"
+        uncertainty = ["Source claims have not been independently corroborated."]
+        if result["possible_conflicts"]:
+            uncertainty.append("Potentially contradictory excerpts are listed for comparison.")
+        if not web_answers:
+            uncertainty.append("No relevant public source evidence was verified for this request.")
+        elif len(result["web_citations"]) == 1:
+            uncertainty.append("Only one public source provided relevant evidence.")
+        if document_ids and not citations:
+            uncertainty.append("The selected documents provided insufficient lexical evidence.")
+            if result["status"] == "evidence_found":
+                result["status"] = "partial_evidence"
+        return result | {
+            "request_id": request_id, "session_id": scope.session_id, "project": scope.project,
+            "execution": "extractive_web_research", "model_calls": 0, "delegated_tasks": 0,
+            "answer": web_answers + document_answers, "document_citations": citations,
+            "inference": None, "uncertainty": uncertainty,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+            "budget": {
+                "search_queries": 1, "sources": MAX_SOURCES, "redirects_per_source": MAX_REDIRECTS,
+                "search_bytes": SEARCH_BYTES, "source_bytes": SOURCE_BYTES,
+                "worker_seconds": WALL_SECONDS, "model_tokens": 0,
+            },
         }

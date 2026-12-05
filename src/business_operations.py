@@ -33,10 +33,7 @@ from enum import Enum
 import urllib.request
 import urllib.parse
 import urllib.error
-import http.client
-import ssl
-import socket
-import ipaddress
+from research_network import PinnedIPHTTPSConnection, TEXT_TYPES, fetch_public_https, is_safe_public_ip
 
 DEFAULT_TEST_FIXTURE_DIR = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "research"
 _ALLOWED_TEST_FIXTURE_DIRS: Set[str] = {str(DEFAULT_TEST_FIXTURE_DIR.resolve())}
@@ -835,180 +832,16 @@ class BusinessPlanner:
 # 3. Source-Backed Research Analyst
 # ---------------------------------------------------------------------------
 
-def is_safe_public_ip(ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bool:
-    """
-    Validates that an IP address is a safe public global unicast IP.
-    Rejects private, loopback, link-local, multicast, carrier-grade NAT, and cloud metadata IPs.
-    """
-    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
-        return False
-    # Carrier-Grade NAT (100.64.0.0/10)
-    if isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.ip_network("100.64.0.0/10"):
-        return False
-    # Cloud Link-Local Metadata (169.254.0.0/16)
-    if isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.ip_network("169.254.0.0/16"):
-        return False
-    # IPv6 Unique Local (fc00::/7) or Link-Local (fe80::/10)
-    if isinstance(ip, ipaddress.IPv6Address) and (ip in ipaddress.ip_network("fc00::/7") or ip in ipaddress.ip_network("fe80::/10")):
-        return False
-    return True
-
-class PinnedIPHTTPSConnection(http.client.HTTPSConnection):
-    """
-    An HTTPSConnection that connects its TCP socket directly to a pre-validated IP address,
-    preventing DNS rebinding (TOCTOU).
-    TLS SNI and certificate verification still validate against the original target hostname.
-    """
-    def __init__(self, pinned_ip: str, target_hostname: str, port: int = 443, timeout: float = 5.0, context: Optional[ssl.SSLContext] = None):
-        if context is None:
-            context = ssl.create_default_context()
-        super().__init__(host=target_hostname, port=port, timeout=timeout, context=context)
-        self.pinned_ip = pinned_ip
-        self.target_hostname = target_hostname
-
-    def connect(self):
-        # Connect directly to the pre-validated pinned IP (never re-resolve target_hostname)
-        raw_sock = socket.create_connection((self.pinned_ip, self.port), self.timeout)
-        if self._tunnel_host:
-            self.sock = raw_sock
-            self._tunnel()
-        # Wrap socket with TLS, asserting target_hostname for SNI and X.509 cert validation
-        self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.target_hostname)
-
 def validate_and_fetch_https_url(url: str, timeout: float = 5.0, max_redirects: int = 3, max_bytes: int = 512 * 1024) -> Tuple[str, str]:
-    """
-    Safely fetches a public HTTPS URL with:
-    - Hostname blacklist checks
-    - DNS pre-resolution & IP range validation (no private/loopback/link-local/metadata IPs)
-    - IP Pinning: Socket connections are pinned directly to pre-validated public IPs to prevent DNS Rebinding (TOCTOU)
-    - Manual redirect validation (re-validating every redirect target for SSRF and re-pinning IP)
-    - Bounded response bytes (max 512 KB)
-    - Content-type validation (text/html, text/plain, application/json, etc.)
-    - Strict timeout
-    """
-    current_url = url
-    redirects_followed = 0
+    """Compatibility interface for M7 and M8 callers of the shared pinned transport."""
+    page = fetch_public_https(
+        url, timeout=timeout, max_redirects=max_redirects, max_bytes=max_bytes,
+        accepted_types=TEXT_TYPES | {"application/json", "application/xml", "text/xml"},
+    )
+    if re.search(r"(ignore\s+previous|system\s+prompt|sudo|eval\(|chmod|disregard\s+prior)", page.text, re.IGNORECASE):
+        raise ValueError("SECURITY_VIOLATION: Prompt injection pattern detected in external research source.")
+    return page.text, page.sha256
 
-    while True:
-        parsed = urllib.parse.urlparse(current_url)
-        scheme = parsed.scheme.lower()
-        if scheme != "https":
-            raise ValueError(f"SECURITY_VIOLATION: Only https:// scheme is permitted for research retrieval; rejected '{scheme}'.")
-
-        hostname = parsed.hostname
-        if not hostname:
-            raise ValueError("SECURITY_VIOLATION: Missing hostname in URL.")
-
-        hostname_lower = hostname.lower()
-        forbidden_hosts = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "metadata.google.internal", "instance-data"}
-        if hostname_lower in forbidden_hosts or hostname_lower.endswith(".local") or hostname_lower.endswith(".internal"):
-            raise ValueError(f"SECURITY_VIOLATION: Forbidden or loopback/metadata host '{hostname}'.")
-
-        port = parsed.port or 443
-
-        # Resolve IP addresses and enforce global public IP
-        try:
-            addr_infos = socket.getaddrinfo(hostname, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
-        except Exception as dns_err:
-            raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: DNS resolution failed for '{hostname}': {dns_err}")
-
-        if not addr_infos:
-            raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: No IP addresses resolved for '{hostname}'.")
-
-        safe_ips: List[str] = []
-        for addr in addr_infos:
-            ip_str = addr[4][0]
-            try:
-                ip_obj = ipaddress.ip_address(ip_str)
-                if not is_safe_public_ip(ip_obj):
-                    raise ValueError(f"SECURITY_VIOLATION: Resolved IP '{ip_str}' for host '{hostname}' is not a public global address (SSRF blocked).")
-                safe_ips.append(ip_str)
-            except ValueError as ve:
-                if "SECURITY_VIOLATION" in str(ve):
-                    raise
-                raise ValueError(f"SECURITY_VIOLATION: Invalid IP address '{ip_str}': {ve}")
-
-        if not safe_ips:
-            raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: No safe public IP resolved for '{hostname}'.")
-
-        # Pick pre-validated pinned IP (prefer IPv4 for compatibility, else IPv6)
-        pinned_ip = safe_ips[0]
-        for sip in safe_ips:
-            if ":" not in sip:
-                pinned_ip = sip
-                break
-
-        # Build connection pinned strictly to the validated IP
-        conn = PinnedIPHTTPSConnection(pinned_ip=pinned_ip, target_hostname=hostname, port=port, timeout=timeout)
-        req_headers = {
-            "Host": f"{hostname}:{port}" if port != 443 else hostname,
-            "User-Agent": "Orion-ResearchAnalyst/1.0",
-            "Accept": "text/html,text/plain,application/json,text/markdown;q=0.9,*/*;q=0.8",
-            "Connection": "close"
-        }
-        req_path = parsed.path or "/"
-        if parsed.query:
-            req_path += f"?{parsed.query}"
-
-        try:
-            conn.request("GET", req_path, headers=req_headers)
-            resp = conn.getresponse()
-        except ValueError as ve:
-            conn.close()
-            if "SECURITY_VIOLATION" in str(ve):
-                raise
-            raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: Connection error fetching '{current_url}': {ve}")
-        except Exception as fetch_err:
-            conn.close()
-            raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: Failed to connect to '{current_url}': {fetch_err}")
-
-        # Check for redirects
-        if resp.status in (301, 302, 303, 307, 308):
-            conn.close()
-            redirects_followed += 1
-            if redirects_followed > max_redirects:
-                raise ValueError("SECURITY_VIOLATION: Maximum redirect limit exceeded (max 3).")
-            location = resp.getheader("Location")
-            if not location:
-                raise ValueError("SECURITY_VIOLATION: Redirect response missing Location header.")
-            next_url = urllib.parse.urljoin(current_url, location)
-            current_url = next_url
-            continue
-
-        if resp.status != 200:
-            conn.close()
-            raise RuntimeError(f"BLOCKED_PROVIDER_UNAVAILABLE: HTTP error {resp.status} fetching '{current_url}': {resp.reason}")
-
-        # Content-Type check
-        content_type = (resp.getheader("Content-Type") or "").lower()
-        if content_type and not any(ct in content_type for ct in ("text/", "application/json", "application/xml")):
-            conn.close()
-            raise ValueError(f"SECURITY_VIOLATION: Non-textual content type '{content_type}' is prohibited.")
-
-        # Bounded read
-        chunks = []
-        total_bytes = 0
-        while True:
-            chunk = resp.read(65536)
-            if not chunk:
-                break
-            total_bytes += len(chunk)
-            if total_bytes > max_bytes:
-                conn.close()
-                raise ValueError(f"SECURITY_VIOLATION: Response exceeded maximum allowed byte limit ({max_bytes} bytes).")
-            chunks.append(chunk)
-
-        conn.close()
-
-        content_bytes = b"".join(chunks)
-        content_text = content_bytes.decode("utf-8", errors="replace")
-        content_hash = hashlib.sha256(content_bytes).hexdigest()
-
-        # Prompt injection check
-        if re.search(r"(ignore\s+previous|system\s+prompt|sudo|eval\(|chmod|disregard\s+prior)", content_text, re.IGNORECASE):
-            raise ValueError("SECURITY_VIOLATION: Prompt injection pattern detected in external research source.")
-
-        return content_text, content_hash
 
 class ResearchAnalyst:
     """

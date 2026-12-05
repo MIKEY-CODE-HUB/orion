@@ -53,3 +53,24 @@ The store limits each principal to 24 sessions and 200 memory records across pro
 Forget removes the active record from the live database and future structured recall. Earlier transcripts can still contain text users or the model already said. Delete the session to remove those turns and its session-scoped records. SQLite secure deletion is enabled. External backups, snapshots, clients and exports can retain copies under their own retention rules.
 
 Telegram, voice and native controls still use their existing paths. They can adopt this principal-bound service once their identity mapping and transcript handling are verified.
+
+## Verifiable web research
+
+`POST /api/m10/assistant/research` uses existing dashboard authentication and requires an owned `session_id` with the usual optional `project` query argument. For example:
+
+```json
+{
+  "question": "What is .test recommended for in DNS?",
+  "source_urls": ["https://www.rfc-editor.org/rfc/rfc2606.txt"]
+}
+```
+
+For discovery, set `ORION_RESEARCH_PROVIDER=wikipedia` or `duckduckgo_html` in the dashboard environment and send a `public_query`. With no configured provider, explicit URLs still work and discovery returns `provider_not_configured`. Wikipedia discovery is restricted to its English article namespace. DuckDuckGo candidate ordering favors documentation-style hostnames, public-sector domains, and a small list of standards publishers. This is a ranking hint. Search titles and snippets never supply evidence. Only successfully fetched pages with relevant text receive citations. [MediaWiki search API](https://www.mediawiki.org/wiki/API%3ASearch)
+
+The service allows two simultaneous research requests per dashboard process. Each runs with at most one search query, four candidate source fetches, two redirects per source, 128 KiB for discovery and 256 KiB for each source. Discovery cannot redirect. The bounded read may inspect one extra byte to detect overflow. The worker is terminated after an 18-second wall deadline, including DNS and parsing. It accepts only supported textual media and refuses encoded bodies. The worker inherits operator TLS trust configuration through `SSL_CERT_FILE` or `SSL_CERT_DIR`. It receives no proxy settings or credential environment variables. HTTPS connects to a validated public address on port 443 with the original hostname for SNI and certificate verification. Every redirect goes through the same checks. The worker only sends GET requests without authorization, cookies or referrers.
+
+The response contains a correlation ID, `provider` status, request and byte counts, and separate citation lists. Web citations use `W` IDs and include the final HTTPS URL, UTC retrieval time, content SHA-256, and excerpts copied from normalized source text. Optional publication and modification dates are source claims. HTTP Last-Modified describes the fetched representation and is recorded separately from publication time. Unknown dates are null. Potential contradictions are flagged conservatively when similar wording changes a number or explicit negation. The API reports excerpts and uncertainty with `inference: null` and a zero-token model budget. Relevance and likely-primary ranking are lexical heuristics.
+
+For mixed evidence, pass up to four selected `document_ids` from the same authenticated principal and project. Document citations use `D` IDs and retain the indexed page and section. The worker receives the question for local passage scoring, explicit source URLs and, when provided, a separate public query. Only the public query is sent for discovery. Local document chunks, conversation history, remembered facts, session IDs and dashboard credentials are outside the network request. Nothing retrieved is silently saved as memory or history. Render excerpts as plain text.
+
+`evidence_found` and `partial_evidence` provide usable excerpts. `insufficient_evidence` reports a completed attempt with no relevant passages. Unavailable providers and failed sources return a structured receipt with empty evidence. If a timeout interrupts the worker, unobserved resource counts are null. Ordinary conversation continues on its existing endpoint and uses the local model budget without research or delegation.

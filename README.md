@@ -56,3 +56,14 @@ OLLAMA_HOST=http://127.0.0.1:11434 python scripts/demo_m10_memory.py --with-mode
 The assistant uses an existing dashboard credential or session cookie. Create a durable conversation with `POST /api/m10/assistant/sessions`, then send `{"message":"Hello"}` to `POST /api/m10/assistant/conversation?session_id=<id>`. Use `GET /api/m10/assistant/history?session_id=<id>` to inspect its saved turns. Model replies are unverified text, and model outages return explicit error receipts.
 
 Use `PUT /api/m10/assistant/memory` to remember or replace a record, `POST /api/m10/assistant/recall` to recall a key, and `DELETE /api/m10/assistant/memory` to forget it. See the [memory request formats and retention rules](docs/orion-architecture.md#memory-and-conversation).
+
+## Try verifiable web research
+
+```sh
+python scripts/demo_m10_research.py
+python scripts/demo_m10_research.py --search wikipedia
+```
+
+The first command fetches an RFC directly from its publisher. The second uses live Wikipedia discovery and fetches the resulting article pages. Both use a scratch dashboard and report source or provider failures in the receipt.
+
+For an existing dashboard, set `ORION_RESEARCH_PROVIDER=wikipedia` before starting it to enable Wikipedia discovery, or use `duckduckgo_html` for general search when that provider is reachable. Create an authenticated assistant session and call `POST /api/m10/assistant/research?session_id=<id>` with a `question` and either `source_urls` or a deliberately public `public_query`. Supply `document_ids` to include evidence from selected indexed documents. Keep private project details in `question`. The search provider only receives `public_query`. [Request and receipt details](docs/orion-architecture.md#verifiable-web-research)

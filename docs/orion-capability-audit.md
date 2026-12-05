@@ -37,3 +37,20 @@ The checkout had no README or AGENTS.md. The three local M9-Q edits are operator
 | Research and authority | INCOMPLETE | Add a bounded cited research operation using the M7 fetch boundary. Then integrate assistant-scoped durable tasks and approvals with verified results. |
 
 Other capability statuses follow the baseline table.
+
+## Third slice
+
+| Area | Status | Evidence and remaining work |
+| --- | --- | --- |
+| Authenticated public-source research | VERIFIED_LIVE | The dashboard fetched and cited RFC 2606 and returned the final URL, retrieval time, exact normalized passage and content hash. Independent HTTPS fetch matched the response hash. |
+| Search discovery | VERIFIED_LIVE | Wikipedia discovery returned a real article, which ORION fetched separately before citing. DuckDuckGo returned HTTP 202 in the live environment and is currently blocked there. |
+| Research network boundary | TESTED_OFFLINE | Deterministic tests cover DNS pinning, private and transition addresses, per-hop revalidation, TLS failures, body limits, concurrency and worker termination. |
+| Mixed document and web evidence | TESTED_OFFLINE | Selected documents stay scoped to the session's principal and project. Tests verify distinct citation IDs and public-query-only discovery. |
+| Assistant task and approval integration | INCOMPLETE | The service exposes bounded, read-only research. Slice 4 should add principal/project ownership for durable tasks, scoped approval pause/resume, and verification of task results before any delegated side effects. |
+
+### Research boundary inspection
+
+- The original `web_researcher` discovery disabled TLS certificate verification. Its dossier treated search links as sources, substituted generic links when discovery failed, and drafted without retrieved passages. The updated module uses pinned discovery and writes a status-bearing evidence report.
+- M7 already validated public DNS answers, pinned TCP to a validated numeric IP, preserved the original TLS hostname, and revalidated redirects. Its timeout was per socket operation, it did not reject encoded responses explicitly, and its interface omitted the final URL. The shared transport now requires supported media types and identity encoding, blocks credentialed and nonstandard-port URLs and IPv6 transition ranges, and returns final URLs and observable response metadata. The M10 worker deadline also covers DNS, parsing and slow connections.
+- M8's production documentation reader expected bytes from M7's text/hash tuple. It now unpacks that interface. M7 keeps its existing external-source injection rejection and test fixture policy.
+- The legacy `orion_core` and `capability_registry` model-generated briefings and the task orchestrator's structural file verifier remain separate from verified M10 research. The M10 API does not invoke those paths, engineering delegation, filesystem authority tokens, or any write-capable tool.

@@ -54,6 +54,7 @@ import brain_simulation_engine
 from assistant_service import AssistantService, DocumentNotFound, MAX_QUERY, MAX_UPLOAD
 from assistant_memory import AssistantRecordNotFound, MAX_MEMORY_VALUE, MAX_MESSAGE
 from orion_session import AssistantSession
+from research_worker import MAX_SOURCES
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -2218,6 +2219,41 @@ async def converse_with_assistant(request: Request, scope: ConversationScope):
         "model_unavailable": 503, "model_response_rejected": 502,
     }[receipt["status"]]
     return JSONResponse(receipt, status_code=status)
+
+
+class ResearchInput(AssistantInput):
+    question: str = Field(min_length=1, max_length=MAX_QUERY)
+    public_query: str | None = Field(default=None, min_length=1, max_length=MAX_QUERY)
+    source_urls: list[Annotated[str, Field(min_length=1, max_length=2048)]] = Field(
+        default_factory=list, max_length=MAX_SOURCES,
+    )
+    document_ids: list[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]] = Field(
+        default_factory=list, max_length=4,
+    )
+
+
+research_slots = asyncio.Semaphore(2)
+
+
+@app.post(assistant_prefix + "/research")
+async def assistant_research(request: Request, scope: ConversationScope):
+    if research_slots.locked():
+        raise HTTPException(status_code=503, detail="Research service busy")
+    async with research_slots:
+        query = await assistant_json(request, ResearchInput)
+        try:
+            result = await assistant_service().research(
+                scope, query.question, query.public_query, query.source_urls, query.document_ids,
+            )
+        except (AssistantRecordNotFound, DocumentNotFound):
+            raise HTTPException(status_code=404, detail="Assistant session or document not found") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+    status = {
+        "provider_unavailable": 503, "provider_not_configured": 503, "provider_blocked": 503,
+        "research_unavailable": 503, "research_timeout": 504, "sources_unavailable": 502,
+    }.get(result["status"], 200)
+    return JSONResponse(result, status_code=status)
 
 
 def enforce_tenant_access(request: Request, company_id: Optional[str] = None, project_id: Optional[str] = None) -> str:
