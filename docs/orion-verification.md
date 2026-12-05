@@ -23,8 +23,11 @@ Run the full milestone regression with an isolated home.
 
 ```sh
 ORION_TEST_HOME=$(mktemp -d)
+mkdir "$ORION_TEST_HOME/Downloads"
 HOME="$ORION_TEST_HOME" ORION_TEST_MODE=1 \
   python -m unittest discover -s tests -p 'test_*.py' -v
 ```
+
+The clean implementation snapshot ran 276 local tests. 275 passed and the live web-search test was skipped because the test sandbox restricted network access. The Downloads audit requires the empty scratch folder created above. GitHub's implementation-commit run passed the native build and regression suite. [CI run 89](https://github.com/MIKEY-CODE-HUB/orion/actions/runs/47564530949)
 
 The cross-feature demonstration remains pending. It requires the M10 memory, research, specialist supervisor and approvals. Current tests exercise offline document retrieval only. Live provider research, Telegram and Discord integration, and native voice and window verification need separate evidence. BRAIN authentication, simulations and submission were outside this verification run.

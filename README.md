@@ -8,8 +8,9 @@ See the [operator manual](ORION_OPERATOR_MANUAL.md) for the existing voice, desk
 Use Python 3.13 on macOS. The following setup runs a separate local dashboard with scratch state.
 
 ```sh
-python3 -m venv .venv
-. .venv/bin/activate
+ORION_DEMO_VENV=$(mktemp -d)
+python3 -m venv "$ORION_DEMO_VENV"
+. "$ORION_DEMO_VENV/bin/activate"
 python -m pip install -r requirements.txt
 
 ORION_DEMO_HOME=$(mktemp -d)
