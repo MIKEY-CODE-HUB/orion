@@ -18,9 +18,10 @@ import fcntl
 import sqlite3
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Dict, Optional, Any, Tuple
 from contextlib import contextmanager
+from uuid import uuid4
 
 # Add src to path
 SRC_DIR = Path(__file__).resolve().parent
@@ -550,3 +551,277 @@ class DurableTaskStore:
 
 # Global singleton instance
 durable_task_store = DurableTaskStore()
+
+
+# The owned queue uses the M3 SQLite claim/lease pattern in a private database.
+# Legacy global queue data has no trusted owner and cannot enter this namespace.
+class OwnedTaskNotFound(LookupError):
+    pass
+
+
+class TaskRequestConflict(ValueError):
+    pass
+
+
+OWNED_LEASE_SECONDS = 30
+OWNED_TASK_SECONDS = 120
+OWNED_ATTEMPTS = 2
+OWNED_WORKER_LIMIT = 2
+
+
+class OwnedTaskStore:
+    def __init__(self, path: Path):
+        self.path = path
+
+    @contextmanager
+    def _connect(self):
+        with persistent_memory.private_sqlite(self.path) as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                conn.executescript("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE IF NOT EXISTS owned_tasks (
+                        principal TEXT NOT NULL, project TEXT NOT NULL, session_id TEXT NOT NULL,
+                        id TEXT NOT NULL UNIQUE, parent_id TEXT, correlation_id TEXT NOT NULL,
+                        kind TEXT NOT NULL, node TEXT NOT NULL, parameters TEXT NOT NULL,
+                        dependencies TEXT NOT NULL, request_key TEXT,
+                        status TEXT NOT NULL CHECK (status IN (
+                            'queued', 'running', 'awaiting_approval', 'succeeded', 'failed', 'cancelled'
+                        )),
+                        attempt INTEGER NOT NULL DEFAULT 0, lease TEXT, lease_expires REAL,
+                        deadline REAL NOT NULL, receipt TEXT, error TEXT,
+                        created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                        started_at TEXT, completed_at TEXT,
+                        PRIMARY KEY (principal, project, session_id, id),
+                        UNIQUE (principal, project, session_id, request_key),
+                        FOREIGN KEY (principal, project, session_id, parent_id)
+                            REFERENCES owned_tasks(principal, project, session_id, id)
+                    );
+                    CREATE INDEX IF NOT EXISTS owned_tasks_queue ON owned_tasks(status, created_at);
+                    CREATE INDEX IF NOT EXISTS owned_tasks_parent ON owned_tasks(parent_id, status);
+                    PRAGMA user_version = 1;
+                    COMMIT;
+                """)
+            elif version != 1:
+                raise RuntimeError("Unsupported owned task schema")
+            yield conn
+
+    @staticmethod
+    def _owned(conn, scope, task_id):
+        row = conn.execute(
+            "SELECT * FROM owned_tasks WHERE principal=? AND project=? AND session_id=? AND id=?",
+            (*scope.coordinates(), task_id),
+        ).fetchone()
+        if row is None:
+            raise OwnedTaskNotFound
+        return row
+
+    @staticmethod
+    def _children(conn, root_id):
+        return conn.execute("SELECT * FROM owned_tasks WHERE parent_id=? ORDER BY rowid", (root_id,)).fetchall()
+
+    @staticmethod
+    def _record(row):
+        record = {
+            key: row[key] for key in (
+                "id", "parent_id", "correlation_id", "project", "session_id", "kind", "node", "status",
+                "attempt", "error", "created_at", "updated_at", "started_at", "completed_at",
+            )
+        }
+        record["depends_on"] = json.loads(row["dependencies"])
+        if row["parent_id"] is not None:
+            record["parameters"] = json.loads(row["parameters"])
+        record["receipt"] = json.loads(row["receipt"]) if row["receipt"] else None
+        return record
+
+    def _report(self, conn, root):
+        record = self._record(root)
+        if root["parent_id"] is not None:
+            return record
+        children = [self._record(row) for row in self._children(conn, root["id"])]
+        evidence = []
+        for child in children:
+            if child["receipt"]:
+                evidence.extend({"task_id": child["id"], **item} for item in child["receipt"]["evidence"])
+        return record | {
+            "children": children, "evidence": evidence,
+            "answer": [
+                {"task_id": item["task_id"], "citation_id": item["id"], "text": snippet}
+                for item in evidence
+                for snippet in (item["snippets"] if item["kind"] == "web" else [item["excerpt"]])
+            ],
+            "partial_evidence": bool(evidence) and (
+                root["status"] != "succeeded" or any(
+                    child["receipt"] and child["receipt"]["status"] == "partial_evidence" for child in children
+                )
+            ),
+            "model_calls": 0, "verified_action": False,
+        }
+
+    def create(self, scope, steps, request_key):
+        now = datetime.now(timezone.utc).isoformat()
+        status = "awaiting_approval" if any(step["kind"] not in {"research", "documents"} for step in steps) else "queued"
+        plan = json.dumps(steps, sort_keys=True)
+        root_id = f"m10_{uuid4().hex}"
+        correlation_id = uuid4().hex
+        deadline = time.time() + OWNED_TASK_SECONDS if status == "queued" else 0
+        identifiers = {step["node"]: f"m10_{uuid4().hex}" for step in steps}
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT * FROM owned_tasks WHERE principal=? AND project=? AND session_id=? AND request_key=?",
+                (*scope.coordinates(), request_key),
+            ).fetchone()
+            if existing:
+                if existing["parameters"] != plan:
+                    raise TaskRequestConflict("Idempotency key already belongs to a different task")
+                return self._report(conn, existing)
+            active = conn.execute(
+                "SELECT count(*) FROM owned_tasks WHERE principal=? AND parent_id IS NULL "
+                "AND status IN ('queued', 'running', 'awaiting_approval')", (scope.principal,),
+            ).fetchone()[0]
+            if active >= 8:
+                raise TaskRequestConflict("Active task quota reached")
+            insert = """
+                INSERT INTO owned_tasks (
+                    principal, project, session_id, id, parent_id, correlation_id, kind, node,
+                    parameters, dependencies, request_key, status, deadline, created_at, updated_at, error
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """
+            approval_reason = "scoped_approval_required" if status == "awaiting_approval" else None
+            conn.execute(insert, (
+                *scope.coordinates(), root_id, None, correlation_id, "workflow", "root",
+                plan, "[]", request_key, status, deadline, now, now, approval_reason,
+            ))
+            for step in steps:
+                conn.execute(insert, (
+                    *scope.coordinates(), identifiers[step["node"]], root_id, correlation_id,
+                    step["kind"], step["node"], json.dumps(step),
+                    json.dumps([identifiers[dep] for dep in step["depends_on"]]),
+                    None, status, deadline, now, now, approval_reason,
+                ))
+            return self._report(conn, self._owned(conn, scope, root_id))
+
+    def inspect(self, scope, task_id):
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            return self._report(conn, self._owned(conn, scope, task_id))
+
+    def list(self, scope):
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM owned_tasks WHERE principal=? AND project=? AND session_id=? AND parent_id IS NULL "
+                "ORDER BY created_at DESC LIMIT 25", scope.coordinates(),
+            )
+            return [self._record(row) for row in rows]
+
+    def cancel(self, scope, task_id):
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = self._owned(conn, scope, task_id)
+            task_id = row["parent_id"] or task_id
+            conn.execute("""
+                UPDATE owned_tasks SET status='cancelled', error='cancelled_by_owner',
+                    lease=NULL, lease_expires=NULL, completed_at=?, updated_at=?
+                WHERE (id=? OR parent_id=?) AND status IN ('queued', 'running', 'awaiting_approval')
+            """, (now, now, task_id, task_id))
+            return self._report(conn, self._owned(conn, scope, task_id))
+
+    @staticmethod
+    def _settle(conn, now):
+        # Complete only after every child settles. A failed child never yields success.
+        conn.execute("""
+            UPDATE owned_tasks AS root SET status=CASE WHEN EXISTS (
+                    SELECT 1 FROM owned_tasks child WHERE child.parent_id=root.id AND child.status<>'succeeded'
+                ) THEN 'failed' ELSE 'succeeded' END,
+                completed_at=?, updated_at=?
+            WHERE root.parent_id IS NULL AND root.status IN ('queued', 'running')
+            AND NOT EXISTS (SELECT 1 FROM owned_tasks child WHERE child.parent_id=root.id
+                            AND child.status IN ('queued', 'running', 'awaiting_approval'))
+        """, (now, now))
+
+    def tick(self, slots, tracked_leases):
+        """Recover abandoned work and claim only eligible read operations under the write lock."""
+        if not self.path.exists():
+            return [], set()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            now = datetime.now(timezone.utc).isoformat()
+            clock = time.time()
+            conn.execute("""
+                UPDATE owned_tasks SET status='failed', error='workflow_deadline_exceeded',
+                    lease=NULL, lease_expires=NULL, completed_at=?, updated_at=?
+                WHERE status IN ('queued', 'running') AND deadline<=?
+            """, (now, now, clock))
+            conn.execute("""
+                UPDATE owned_tasks
+                SET status=CASE WHEN attempt<? THEN 'queued' ELSE 'failed' END,
+                    error='worker_lease_expired', lease=NULL, lease_expires=NULL, updated_at=?,
+                    completed_at=CASE WHEN attempt>=? THEN ? ELSE NULL END
+                WHERE parent_id IS NOT NULL AND status='running' AND lease_expires<=?
+            """, (OWNED_ATTEMPTS, now, OWNED_ATTEMPTS, now, clock))
+            # Depth is bounded by the planner. Repeat the propagation once per possible level.
+            for _ in range(3):
+                conn.execute("""
+                    UPDATE owned_tasks AS task SET status='failed', error='dependency_failed',
+                        completed_at=?, updated_at=?
+                    WHERE task.status='queued' AND EXISTS (
+                        SELECT 1 FROM json_each(task.dependencies) dependency
+                        JOIN owned_tasks other ON other.id=dependency.value AND other.parent_id=task.parent_id
+                        WHERE other.status IN ('failed', 'cancelled')
+                    )
+                """, (now, now))
+            self._settle(conn, now)
+            valid = set()
+            if tracked_leases:
+                placeholders = ",".join("?" for _ in tracked_leases)
+                valid = {row[0] for row in conn.execute(
+                    f"SELECT lease FROM owned_tasks WHERE status='running' AND lease IN ({placeholders})",
+                    tuple(tracked_leases),
+                )}
+            running = conn.execute(
+                "SELECT count(*) FROM owned_tasks WHERE parent_id IS NOT NULL AND status='running'",
+            ).fetchone()[0]
+            slots = min(slots, max(0, OWNED_WORKER_LIMIT - running))
+            candidates = conn.execute("""
+                SELECT * FROM owned_tasks AS task
+                WHERE task.parent_id IS NOT NULL AND task.status='queued' AND task.kind IN ('research', 'documents')
+                AND EXISTS (SELECT 1 FROM owned_tasks root WHERE root.id=task.parent_id AND root.status IN ('queued', 'running'))
+                AND NOT EXISTS (
+                    SELECT 1 FROM json_each(task.dependencies) dependency
+                    LEFT JOIN owned_tasks other ON other.id=dependency.value AND other.parent_id=task.parent_id
+                    WHERE other.status IS NULL OR other.status<>'succeeded'
+                )
+                ORDER BY task.created_at, task.rowid LIMIT ?
+            """, (slots,)).fetchall()
+            claimed = []
+            for row in candidates:
+                lease = uuid4().hex
+                conn.execute("""
+                    UPDATE owned_tasks SET status='running', attempt=attempt+1, lease=?, lease_expires=?,
+                        started_at=COALESCE(started_at, ?), updated_at=?, error=NULL WHERE id=?
+                """, (lease, clock + OWNED_LEASE_SECONDS, now, now, row["id"]))
+                conn.execute("""
+                    UPDATE owned_tasks SET status='running', started_at=?, updated_at=?
+                    WHERE id=? AND status='queued'
+                """, (now, now, row["parent_id"]))
+                claimed.append(dict(row) | {"lease": lease, "parameters": json.loads(row["parameters"])})
+            return claimed, valid
+
+    def finish(self, task_id, lease, receipt, error):
+
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            now = datetime.now(timezone.utc).isoformat()
+            result = conn.execute("""
+                UPDATE owned_tasks SET status=?, receipt=?, error=?, completed_at=?, updated_at=?,
+                    lease=NULL, lease_expires=NULL
+                WHERE id=? AND parent_id IS NOT NULL AND status='running' AND lease=?
+                    AND lease_expires>? AND deadline>?
+            """, (
+                "failed" if error else "succeeded", json.dumps(receipt) if receipt else None,
+                error, now, now, task_id, lease, time.time(), time.time(),
+            ))
+            self._settle(conn, now)
+            return bool(result.rowcount)

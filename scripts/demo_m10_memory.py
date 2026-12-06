@@ -23,6 +23,7 @@ def dashboard(state):
         "HOME": str(state),
         "ORION_MEMORY_DB": str(state / "legacy.sqlite3"),
         "ORION_ASSISTANT_MEMORY_DB": str(state / "assistant.sqlite3"),
+        "ORION_ASSISTANT_TASK_DB": str(state / "tasks.sqlite3"),
         "ORION_DOCUMENT_DB": str(state / "documents.sqlite3"),
     })
     with socket.socket() as listener:

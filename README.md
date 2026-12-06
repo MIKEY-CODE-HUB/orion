@@ -67,3 +67,14 @@ python scripts/demo_m10_research.py --search wikipedia
 The first command fetches an RFC directly from its publisher. The second uses live Wikipedia discovery and fetches the resulting article pages. Both use a scratch dashboard and report source or provider failures in the receipt.
 
 For an existing dashboard, set `ORION_RESEARCH_PROVIDER=wikipedia` before starting it to enable Wikipedia discovery, or use `duckduckgo_html` for general search when that provider is reachable. Create an authenticated assistant session and call `POST /api/m10/assistant/research?session_id=<id>` with a `question` and either `source_urls` or a deliberately public `public_query`. Supply `document_ids` to include evidence from selected indexed documents. Keep private project details in `question`. The search provider only receives `public_query`. [Request and receipt details](docs/orion-architecture.md#verifiable-web-research)
+
+## Try durable specialist tasks
+
+```sh
+python scripts/demo_m10_multiagent.py
+python scripts/demo_m10_multiagent.py --documents-only
+```
+
+The first demo runs local document retrieval and a direct RFC fetch in parallel. It checks both receipts after restarting a scratch dashboard. The second runs without public network access.
+
+Create an authenticated assistant session, then send a `request_key` and one to four typed `steps` to `POST /api/m10/assistant/tasks?session_id=<id>`. Inspect or cancel the returned task using its ID. Research and document specialists collect attributable evidence. Plans containing engineering, deployment, or write work enter `awaiting_approval`. [Task request examples and state transitions](docs/orion-architecture.md#durable-specialist-tasks)

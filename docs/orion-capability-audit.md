@@ -14,7 +14,7 @@ The checkout had no README or AGENTS.md. The three local M9-Q edits are operator
 | Delegation | INCOMPLETE | `engineering_org` provides specialist workflows. `task_orchestrator` and `durable_task_store` provide leased claims, cancellation and recovery. Add a bounded assistant supervisor with dependencies, narrow roles and independent result checks. |
 | Tools and approvals | INCOMPLETE | `permission_manager` handles capability tiers and `filesystem_policy` provides signed authority and nonce consumption. Integrate typed, task-bound approval and resume. Preserve fail-closed M8 OS confinement. |
 | Telegram | INCOMPLETE | `telegram_bot` has an owner check and a direct core command path. Bind verified private chat identity to the assistant and add progress, cancellation and approvals. |
-| Discord | NOT_IMPLEMENTED | Add opt-in user, guild and channel authorization and offline isolation tests. Live credentials have yet to be verified. |
+| Discord | NOT_IMPLEMENTED | Remote messaging scope is Telegram only. |
 | Voice and desktop | INCOMPLETE | `language_intelligence` provides Hinglish defaults and matching. `orion_dashboard` serves Console and Workbench and the Swift app hosts them in native windows. Wire document and task controls and run real voice and desktop smoke tests. |
 | Reliability | INCOMPLETE | Existing durable tasks provide recovery primitives. Add redacted correlation across the assistant, controlled jobs and shutdown verification. |
 | BRAIN | BLOCKED | `brain_simulation_engine` provides credentials, queue, client, worker and submission gate. Last reported authentication was HTTP 401. Live authentication and simulations require operator authorization. |
@@ -54,3 +54,12 @@ Other capability statuses follow the baseline table.
 - M7 already validated public DNS answers, pinned TCP to a validated numeric IP, preserved the original TLS hostname, and revalidated redirects. Its timeout was per socket operation, it did not reject encoded responses explicitly, and its interface omitted the final URL. The shared transport now requires supported media types and identity encoding, blocks credentialed and nonstandard-port URLs and IPv6 transition ranges, and returns final URLs and observable response metadata. The M10 worker deadline also covers DNS, parsing and slow connections.
 - M8's production documentation reader expected bytes from M7's text/hash tuple. It now unpacks that interface. M7 keeps its existing external-source injection rejection and test fixture policy.
 - The legacy `orion_core` and `capability_registry` model-generated briefings and the task orchestrator's structural file verifier remain separate from verified M10 research. The M10 API does not invoke those paths, engineering delegation, filesystem authority tokens, or any write-capable tool.
+
+## Fourth slice
+
+| Area | Status | Evidence and remaining work |
+| --- | --- | --- |
+| Owned tasks and durable lifecycle | TESTED_OFFLINE | SQLite persists principal/project/session scope, task dependencies, attempts, and receipts. Tests cover idempotency, global claims, cancelled leases, deadline fencing and restart. Legacy rows lack trusted ownership and stay outside the API. |
+| Bounded specialist supervisor | VERIFIED_LIVE | A real dashboard workflow ran local Markdown retrieval and a pinned HTTPS RFC fetch in parallel and restored both receipts after restart. Ordinary conversation bypasses the supervisor. |
+| Engineering, deployment and write approvals | INCOMPLETE | The planner durably holds these workflows at `awaiting_approval`. Slice 5 needs scoped approval issuance, single-use redemption, safe resumption, and a verified M6/M8 restricted execution handoff. |
+| Channel integration | INCOMPLETE | Native macOS voice and UI keep their existing paths. The remote messaging roadmap is Telegram only. |

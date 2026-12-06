@@ -10,6 +10,7 @@ import time
 import json
 import shutil
 import subprocess
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 import hmac
@@ -40,7 +41,7 @@ import diagnostic_engine
 import task_orchestrator
 import capability_backlog
 from orion_m4_templates import CONSOLE_HTML, WORKBENCH_HTML
-from durable_task_store import durable_task_store
+from durable_task_store import durable_task_store, OwnedTaskNotFound, TaskRequestConflict
 from filesystem_policy import filesystem_policy
 import orion_session
 import antigravity_bridge
@@ -53,6 +54,7 @@ import ml_experimentation
 import brain_simulation_engine
 from assistant_service import AssistantService, DocumentNotFound, MAX_QUERY, MAX_UPLOAD
 from assistant_memory import AssistantRecordNotFound, MAX_MEMORY_VALUE, MAX_MESSAGE
+from assistant_supervisor import MAX_STEPS
 from orion_session import AssistantSession
 from research_worker import MAX_SOURCES
 
@@ -204,7 +206,17 @@ def check_dashboard_auth(request: Request) -> bool:
 
 is_authenticated = check_dashboard_auth
 
-app = FastAPI(title="ORION HUD Command Centre")
+@asynccontextmanager
+async def dashboard_lifespan(app):
+    worker = asyncio.create_task(assistant_service().supervisor.run())
+    try:
+        yield
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+app = FastAPI(title="ORION HUD Command Centre", lifespan=dashboard_lifespan)
 
 ALLOWED_ORIGIN_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "testserver"}
 
@@ -1982,6 +1994,7 @@ def assistant_service():
     return AssistantService(
         Path(os.environ.get("ORION_DOCUMENT_DB", str(data_dir / "documents.sqlite3"))),
         Path(os.environ.get("ORION_ASSISTANT_MEMORY_DB", str(data_dir / "assistant-memory.sqlite3"))),
+        Path(os.environ.get("ORION_ASSISTANT_TASK_DB", str(data_dir / "assistant-tasks.sqlite3"))),
     )
 
 
@@ -2254,6 +2267,55 @@ async def assistant_research(request: Request, scope: ConversationScope):
         "research_unavailable": 503, "research_timeout": 504, "sources_unavailable": 502,
     }.get(result["status"], 200)
     return JSONResponse(result, status_code=status)
+
+
+TaskNode = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
+
+
+class AssistantTaskStep(ResearchInput):
+    node: TaskNode
+    kind: Literal["research", "documents", "engineering", "deployment", "write"]
+    depends_on: list[TaskNode] = Field(default_factory=list, max_length=MAX_STEPS - 1)
+
+
+class AssistantTaskInput(AssistantInput):
+    request_key: str = Field(pattern=r"^[0-9a-f]{32}$")
+    steps: list[AssistantTaskStep] = Field(min_length=1, max_length=MAX_STEPS)
+
+
+async def owned_task_work(action, *args):
+    try:
+        return await run_in_threadpool(action, *args)
+    except (AssistantRecordNotFound, OwnedTaskNotFound):
+        raise HTTPException(status_code=404, detail="Assistant task or session not found") from None
+    except TaskRequestConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@app.post(assistant_prefix + "/tasks", status_code=202)
+async def create_assistant_task(request: Request, scope: ConversationScope):
+    parameters = await assistant_json(request, AssistantTaskInput)
+    supervisor = assistant_service().supervisor
+    return await owned_task_work(
+        supervisor.create, scope, [step.model_dump() for step in parameters.steps], parameters.request_key,
+    )
+
+
+@app.get(assistant_prefix + "/tasks")
+async def list_assistant_tasks(scope: ConversationScope):
+    return await owned_task_work(assistant_service().supervisor.store.list, scope)
+
+
+@app.get(assistant_prefix + "/tasks/{task_id}")
+async def inspect_assistant_task(task_id: str, scope: ConversationScope):
+    return await owned_task_work(assistant_service().supervisor.store.inspect, scope, task_id)
+
+
+@app.post(assistant_prefix + "/tasks/{task_id}/cancel")
+async def cancel_assistant_task(task_id: str, scope: ConversationScope):
+    return await owned_task_work(assistant_service().supervisor.store.cancel, scope, task_id)
 
 
 def enforce_tenant_access(request: Request, company_id: Optional[str] = None, project_id: Optional[str] = None) -> str:

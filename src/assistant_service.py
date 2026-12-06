@@ -19,6 +19,8 @@ import httpx
 from anyio import to_thread
 
 from assistant_memory import AssistantMemory, MAX_MESSAGE, validate_private_text
+from assistant_supervisor import AssistantSupervisor
+from durable_task_store import OwnedTaskStore
 from document_extraction import MAX_UPLOAD
 from model_adapter import (
     InvalidModelResponse, ModelMessage, ModelRequest, PrivateModelConfigurationError, model_adapter,
@@ -57,9 +59,10 @@ class DocumentNotFound(LookupError):
 
 
 class AssistantService:
-    def __init__(self, db_path: Path, memory_path: Path | None = None):
+    def __init__(self, db_path: Path, memory_path: Path | None = None, task_path: Path | None = None):
         self.db_path = db_path
         self.memory = AssistantMemory(memory_path) if memory_path is not None else None
+        self.supervisor = AssistantSupervisor(self, OwnedTaskStore(task_path)) if task_path is not None else None
 
     @contextmanager
     def _connect(self):
@@ -270,20 +273,25 @@ class AssistantService:
             "verified_tool_result": False,
         }
 
-    def conversation_documents(self, scope, question):
+    def conversation_documents(self, scope, question, document_ids=None):
         self.memory.require_session(scope)
-        return self.answer(scope.principal, scope.project, question) | {
+        if document_ids:
+            self._require_documents(scope, document_ids)
+        return self.answer(scope.principal, scope.project, question, document_ids=document_ids) | {
             "session_id": scope.session_id, "project": scope.project,
             "verified_tool_result": False,
         }
+
+    def _require_documents(self, scope, document_ids):
+        available = {document["document_id"] for document in self.list_documents(scope.principal, scope.project)}
+        if not set(document_ids) <= available:
+            raise DocumentNotFound
 
     def _research_context(self, scope, question, document_ids):
         self.memory.require_session(scope)
         if not document_ids:
             return []
-        available = {document["document_id"] for document in self.list_documents(scope.principal, scope.project)}
-        if not set(document_ids) <= available:
-            raise DocumentNotFound
+        self._require_documents(scope, document_ids)
         retrieved = self.answer(scope.principal, scope.project, question, document_ids=document_ids)
         return [citation | {"id": f"D{index}", "kind": "document"}
                 for index, citation in enumerate(retrieved["citations"], 1)]

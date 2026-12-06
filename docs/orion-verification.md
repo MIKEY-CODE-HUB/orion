@@ -43,7 +43,7 @@ The local M10 suite passed all 14 tests. The clean full regression ran 286 tests
 
 A separate macOS loopback run of `python scripts/demo_m10_memory.py --with-model` used a real local Ollama `qwen2.5:1.5b`. It received a model reply, recalled the preference and found the original conversation turn after restarting the dashboard. It verified one active value after an update and `memory_unavailable` after forget. This verifies the local model path, not cloud inference or the factual quality of the reply.
 
-The full cross-feature demonstration still requires cited research, a specialist supervisor and approvals. Live Telegram and Discord integration and interactive native voice and window verification need separate evidence. BRAIN authentication, simulations and submission were outside this verification run.
+The full cross-feature demonstration still requires cited research, a specialist supervisor and approvals. Live Telegram integration and interactive native voice and window verification need separate evidence. BRAIN authentication, simulations and submission were outside this verification run.
 
 ## Slice 3
 
@@ -62,3 +62,19 @@ The 16 new tests cover provider discovery and independently fetched fixture page
 | Direct RFC Editor fetch at 2026-12-05 22:50 UTC | `evidence_found`. One HTTPS request, 8,008 bytes. The returned SHA-256 was `b6869c8984701701bc2e6973b6ffc750d497f845cc1a65a106e9301590a13ab0`. An independent direct HTTPS fetch matched the hash and confirmed the passage about the .test domain. [RFC 2606](https://www.rfc-editor.org/rfc/rfc2606.txt) |
 | Wikipedia discovery at 2026-12-05 22:53 UTC | `partial_evidence`. One successful discovery call, one cited article, two candidates without relevant text and one over the byte limit. An independent HTTPS fetch matched article SHA-256 `37ffe48bc0860e369e4f56a4d63f487f8f6db112db2e088e53beb8ef3b923b30`. [Retrieved .test article](https://en.wikipedia.org/wiki/.test) |
 | DuckDuckGo discovery | HTTP 202. The receipt returned `provider_unavailable` with zero citations and no fabricated fallback. |
+
+## Slice 4
+
+```sh
+ORION_TEST_HOME=$(mktemp -d)
+HOME="$ORION_TEST_HOME" ORION_TEST_MODE=1 \
+  python -m unittest discover -s tests -p 'test_m10_supervisor.py' -v
+python scripts/demo_m10_multiagent.py
+python scripts/demo_m10_multiagent.py --documents-only
+```
+
+The clean local regression ran 312 tests, with 311 passes and one legacy network-dependent skip. The native macOS application packaged successfully during the suite.
+
+The ten supervisor tests cover ordinary conversation bypass, simultaneous read workers, dependency validation and blocking, scoped task access, idempotency, cancellation, deadline and lease fencing, partial evidence, the engineering hold, and persistence across actual dashboard processes. Deterministic research tests substitute the HTTPS response or exercise unconfigured discovery. The conversation test substitutes the model boundary. SQLite, task scheduling, API authentication, local indexing and retrieval are real in these tests.
+
+The live dashboard demo produced a succeeded workflow at **2026-12-06 17:00 UTC** with correlation ID `cfa1cb5821f64b4f9f8b465339665f15`. Both children started at `17:00:52.085470+00:00`. Document retrieval cited `project-note.md`, section `Test DNS`. Research retrieved RFC 2606 at `17:00:52.685240+00:00` with SHA-256 `b6869c8984701701bc2e6973b6ffc750d497f845cc1a65a106e9301590a13ab0`. Both receipts were identical after restart. The same RFC hash was independently verified during Slice 3. [RFC 2606](https://www.rfc-editor.org/rfc/rfc2606.txt)

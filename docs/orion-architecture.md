@@ -74,3 +74,35 @@ The response contains a correlation ID, `provider` status, request and byte coun
 For mixed evidence, pass up to four selected `document_ids` from the same authenticated principal and project. Document citations use `D` IDs and retain the indexed page and section. The worker receives the question for local passage scoring, explicit source URLs and, when provided, a separate public query. Only the public query is sent for discovery. Local document chunks, conversation history, remembered facts, session IDs and dashboard credentials are outside the network request. Nothing retrieved is silently saved as memory or history. Render excerpts as plain text.
 
 `evidence_found` and `partial_evidence` provide usable excerpts. `insufficient_evidence` reports a completed attempt with no relevant passages. Unavailable providers and failed sources return a structured receipt with empty evidence. If a timeout interrupts the worker, unobserved resource counts are null. Ordinary conversation continues on its existing endpoint and uses the local model budget without research or delegation.
+
+## Durable specialist tasks
+
+Tasks and children are bound to three coordinates from the authenticated assistant request: principal, project, and session. The private SQLite task database defaults to `~/.local/share/orion/assistant-tasks.sqlite3` and can be configured with `ORION_ASSISTANT_TASK_DB`. It contains versioned ownership fields, foreign keys, and opaque IDs. Ownerless tasks in the legacy M3 queue are outside the M10 API until a verified ownership migration exists.
+
+All paths below are relative to `/api/m10/assistant` and require the `session_id` query parameter. Optional `project` defaults to `personal`.
+
+| Method and path | Input and behavior |
+| --- | --- |
+| POST /tasks | Accepts a 32-character lowercase hexadecimal `request_key` and typed `steps`. Returns a persisted workflow with HTTP 202. Reusing the key with the same request returns the original workflow. A different request with the same key returns HTTP 409. |
+| GET /tasks | Lists the newest 25 owned workflows for the supplied scope. |
+| GET /tasks/{id} | Returns a workflow with its child statuses, exact source references, combined evidence, model usage and correlation ID, or the single owned child. A missing or out-of-scope ID returns the same HTTP 404. |
+| POST /tasks/{id}/cancel | Cancels queued, running or held work in the owning workflow. Previously settled children retain their state and evidence. A child ID selects its owning workflow. |
+
+```json
+{
+  "request_key": "1e168152868340d4b1ff3c6628c3e85f",
+  "steps": [
+    {"node":"notes","kind":"documents","question":"What is .test recommended for in DNS?"},
+    {"node":"standards","kind":"research","question":"What is .test recommended for in DNS?","source_urls":["https://www.rfc-editor.org/rfc/rfc2606.txt"]},
+    {"node":"follow_up","kind":"documents","question":"What testing policy applies to DNS?","depends_on":["notes","standards"]}
+  ]
+}
+```
+
+The deterministic planner turns named requests into a validated task graph. It rejects cycles, unknown or duplicate dependencies, duplicate nodes, more than four steps, and dependency chains deeper than three steps. The two independent steps in the example can run concurrently. The follow-up runs only after both prerequisites returned eligible evidence. Document steps accept selected `document_ids` and use the normal conversation document operation. Research steps use the Slice 3 research operation and accept explicit URLs or a separate `public_query`. They receive no document excerpts. A workflow answer combines attributed excerpts and retains each child task ID. It records evidence and provider status without generating a model conclusion.
+
+Read-only workflows move through `queued`, `running`, and `succeeded` or `failed`. A workflow succeeds once all children return eligible evidence. Failed branches make the workflow fail, and any successful sibling evidence remains available with `partial_evidence`. The receipt marks `verified_action: false`. Ordinary conversation remains a separate endpoint. The supervisor neither invokes a model nor recursively delegates.
+
+A dashboard lifespan worker claims steps through SQLite transactions. At most two owned children may run concurrently in the same database, including when dashboard processes share the file. A 22-second per-step execution timeout sits inside a 30-second claim lease and a two-minute workflow deadline. Lease fencing prevents stale workers from writing results. One abandoned read may be retried after lease expiry, and a second expiry fails the child. Successful children are never retried. Cancellation invalidates active leases and stops local workers on the next poll. A public GET already sent may reach its destination before cancellation takes effect. The queue retains up to eight active workflows per principal. Completed receipts remain in the local database.
+
+Any plan containing an `engineering`, `deployment`, or `write` step enters `awaiting_approval` as a unit. The dashboard does not issue or accept approval tokens for these tasks in Slice 4. The dispatcher allows only research and document workers. Existing M6/M8 execution and sandbox boundaries remain separate.
