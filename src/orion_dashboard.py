@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 import hmac
+import ipaddress
 
 import secrets
 import asyncio
@@ -1318,6 +1319,15 @@ async def m4_cancel_task(task_id: str, request: Request):
     await broadcast_m4_event({"type": "task_updated", "task": updated_task})
     return JSONResponse({"success": ok, "task_id": task_id})
 
+async def stop_owned_assistant_tasks():
+    try:
+        await run_in_threadpool(assistant_service().supervisor.store.emergency_stop)
+    except Exception:
+        security_audit.log_security_event(
+            "M10_QUEUE_STOP_FAILED", "ERROR", "M10_ASSISTANT", {}, "legacy_stop_preserved",
+        )
+
+
 @app.post("/api/m4/emergency_stop")
 async def m4_emergency_stop(request: Request):
     """
@@ -1350,6 +1360,7 @@ async def m4_emergency_stop(request: Request):
     task_orchestrator.save_queue(queue)
     
     orion_core.interrupt_speech()
+    await stop_owned_assistant_tasks()
     
     msg = f"EMERGENCY STOP INVOKED: Terminated {terminated_workers} worker processes, cancelled {cancelled_count} durable tasks, voice silenced."
     await broadcast_m4_event({
@@ -1908,6 +1919,7 @@ async def m6_emergency_stop(request: Request):
     if not is_authenticated(request):
         raise HTTPException(status_code=401, detail="Unauthorized")
     res = engineering_org.engineering_workflow_engine.emergency_stop()
+    await stop_owned_assistant_tasks()
     await broadcast_m4_event({
         "type": "emergency_stop",
         "state": "EMERGENCY_STOP",
@@ -2276,6 +2288,8 @@ class AssistantTaskStep(ResearchInput):
     node: TaskNode
     kind: Literal["research", "documents", "engineering", "deployment", "write"]
     depends_on: list[TaskNode] = Field(default_factory=list, max_length=MAX_STEPS - 1)
+    tool: str | None = Field(default=None, max_length=64)
+    arguments: dict[str, str] | None = None
 
 
 class AssistantTaskInput(AssistantInput):
@@ -2316,6 +2330,61 @@ async def inspect_assistant_task(task_id: str, scope: ConversationScope):
 @app.post(assistant_prefix + "/tasks/{task_id}/cancel")
 async def cancel_assistant_task(task_id: str, scope: ConversationScope):
     return await owned_task_work(assistant_service().supervisor.store.cancel, scope, task_id)
+
+
+class ApprovalDecision(AssistantInput):
+    decision: Literal["approve", "deny"]
+    preview_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ApprovalResume(AssistantInput):
+    grant: dict
+
+
+def require_local_approver(request: Request, scope: AssistantSession):
+    try:
+        local = request.client is not None and ipaddress.ip_address(request.client.host).is_loopback
+    except ValueError:
+        local = False
+    forwarded = any(name in request.headers for name in ("Forwarded", "X-Forwarded-For", "X-Real-IP"))
+    if not local or forwarded or PRINCIPAL_METADATA.get(scope.principal, {}).get("role") != "OWNER":
+        raise HTTPException(status_code=403, detail="Local authenticated owner approval required")
+
+
+@app.get(assistant_prefix + "/approvals")
+async def list_assistant_approvals(scope: ConversationScope):
+    return await owned_task_work(assistant_service().supervisor.store.list_operations, scope)
+
+
+@app.get(assistant_prefix + "/approvals/{operation_id}")
+async def inspect_assistant_approval(operation_id: str, scope: ConversationScope):
+    return await owned_task_work(assistant_service().supervisor.store.inspect_operation, scope, operation_id)
+
+
+@app.post(assistant_prefix + "/approvals/{operation_id}/decision")
+async def decide_assistant_approval(operation_id: str, request: Request, scope: ConversationScope):
+    require_local_approver(request, scope)
+    decision = await assistant_json(request, ApprovalDecision)
+    service = assistant_service()
+    await owned_task_work(service.memory.require_session, scope)
+    result = await owned_task_work(
+        service.supervisor.store.decide_operation, scope, operation_id, decision.preview_sha256, decision.decision,
+    )
+    security_audit.log_security_event("M10_APPROVAL_DECISION", "INFO", "M10_ASSISTANT",
+                                      {"operation_id": operation_id}, result["status"])
+    return result
+
+
+@app.post(assistant_prefix + "/approvals/{operation_id}/resume", status_code=202)
+async def resume_assistant_approval(operation_id: str, request: Request, scope: ConversationScope):
+    require_local_approver(request, scope)
+    resume = await assistant_json(request, ApprovalResume)
+    service = assistant_service()
+    await owned_task_work(service.memory.require_session, scope)
+    result = await owned_task_work(service.supervisor.store.resume_operation, scope, operation_id, resume.grant)
+    security_audit.log_security_event("M10_APPROVAL_REDEEMED", "INFO", "M10_ASSISTANT",
+                                      {"operation_id": operation_id}, "redeemed")
+    return result
 
 
 def enforce_tenant_access(request: Request, company_id: Optional[str] = None, project_id: Optional[str] = None) -> str:

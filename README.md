@@ -78,3 +78,19 @@ python scripts/demo_m10_multiagent.py --documents-only
 The first demo runs local document retrieval and a direct RFC fetch in parallel. It checks both receipts after restarting a scratch dashboard. The second runs without public network access.
 
 Create an authenticated assistant session, then send a `request_key` and one to four typed `steps` to `POST /api/m10/assistant/tasks?session_id=<id>`. Inspect or cancel the returned task using its ID. Research and document specialists collect attributable evidence. Plans containing engineering, deployment, or write work enter `awaiting_approval`. [Task request examples and state transitions](docs/orion-architecture.md#durable-specialist-tasks)
+
+## Try local tool approvals
+
+```sh
+python scripts/demo_m10_approvals.py
+```
+
+The demo creates a scratch linked Git worktree and an awaiting-approval task, restarts the dashboard, reviews the exact operation, approves and resumes it, then verifies the artifact. It also checks denial and replay rejection.
+
+To enable the fixed text-file tool for a real project, the dashboard operator must configure `ORION_M10_WRITE_WORKSPACES` as JSON mapping authenticated principal IDs to project names and canonical linked worktree paths. For example:
+
+```sh
+export ORION_M10_WRITE_WORKSPACES='{"default_principal":{"personal":"/absolute/path/to/linked-worktree"}}'
+```
+
+The supported live write creates one new root-level `.txt` file. Approval and redemption require an authenticated local owner. Generated-code execution stays blocked pending a verified sandboxed M6 provider handoff. [API and recovery details](docs/orion-architecture.md#human-approval-and-restricted-tools)

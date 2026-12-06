@@ -63,3 +63,12 @@ Other capability statuses follow the baseline table.
 | Bounded specialist supervisor | VERIFIED_LIVE | A real dashboard workflow ran local Markdown retrieval and a pinned HTTPS RFC fetch in parallel and restored both receipts after restart. Ordinary conversation bypasses the supervisor. |
 | Engineering, deployment and write approvals | INCOMPLETE | The planner durably holds these workflows at `awaiting_approval`. Slice 5 needs scoped approval issuance, single-use redemption, safe resumption, and a verified M6/M8 restricted execution handoff. |
 | Channel integration | INCOMPLETE | Native macOS voice and UI keep their existing paths. The remote messaging roadmap is Telegram only. |
+
+## Fifth slice
+
+| Area | Status | Evidence and remaining work |
+| --- | --- | --- |
+| Local approvals and durable pause/resume | TESTED_OFFLINE | Exact previews, signed scoped grants, atomic redemption, deny, replay rejection, expiry and reconciliation are exercised through authenticated APIs and SQLite. |
+| Restricted local artifact creation | VERIFIED_LIVE | A real scratch dashboard and linked Git worktree produced a verified create-only artifact. The demo restarted the dashboard while approval was pending. |
+| Generated-code execution | BLOCKED | M8 production host-read and resource validation remains disabled. The inspected M6 provider bridge does not enforce the required boundary. Approved engineering previews produce a BLOCKED receipt without invoking that provider. |
+| Telegram transport | INCOMPLETE | Slice 6 requires private-chat identity binding, durable deduplication, shared assistant dispatch and evidence receipts, with approvals kept local. |

@@ -8,6 +8,7 @@ from urllib.parse import unquote, urlsplit
 
 from anyio import to_thread
 
+from assistant_tools import preview_operation
 from assistant_memory import AssistantRecordNotFound, validate_private_text
 from durable_task_store import OWNED_WORKER_LIMIT
 from orion_session import AssistantSession
@@ -120,11 +121,26 @@ class AssistantSupervisor:
 
     def create(self, scope, steps, request_key):
         self.assistant.memory.require_session(scope)
-        return self.store.create(scope, plan_steps(steps), request_key)
+        plan = plan_steps(steps)
+        for step in plan:
+            name = step.pop("tool", None)
+            arguments = step.pop("arguments", None)
+            if name is not None or arguments is not None:
+                step["operation"] = preview_operation(scope, step["kind"], name, arguments)
+        return self.store.create(scope, plan, request_key)
 
     async def _execute(self, task):
         scope = AssistantSession(task["principal"], task["project"], task["session_id"])
         parameters = task["parameters"]
+        if task["kind"] in {"write", "engineering"}:
+            # Execution has its own committed lease fence and terminal receipt.
+            try:
+                await to_thread.run_sync(self.assistant.memory.require_session, scope)
+            except AssistantRecordNotFound:
+                await to_thread.run_sync(self.store.finish, task["id"], task["lease"], None, "session_unavailable")
+                return
+            await to_thread.run_sync(self.store.execute_approved, scope, task["id"], task["lease"])
+            return
         receipt = None
         error = None
         try:

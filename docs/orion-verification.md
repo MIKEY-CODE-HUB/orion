@@ -78,3 +78,17 @@ The clean local regression ran 312 tests, with 311 passes and one legacy network
 The ten supervisor tests cover ordinary conversation bypass, simultaneous read workers, dependency validation and blocking, scoped task access, idempotency, cancellation, deadline and lease fencing, partial evidence, the engineering hold, and persistence across actual dashboard processes. Deterministic research tests substitute the HTTPS response or exercise unconfigured discovery. The conversation test substitutes the model boundary. SQLite, task scheduling, API authentication, local indexing and retrieval are real in these tests.
 
 The live dashboard demo produced a succeeded workflow at **2026-12-06 17:00 UTC** with correlation ID `cfa1cb5821f64b4f9f8b465339665f15`. Both children started at `17:00:52.085470+00:00`. Document retrieval cited `project-note.md`, section `Test DNS`. Research retrieved RFC 2606 at `17:00:52.685240+00:00` with SHA-256 `b6869c8984701701bc2e6973b6ffc750d497f845cc1a65a106e9301590a13ab0`. Both receipts were identical after restart. The same RFC hash was independently verified during Slice 3. [RFC 2606](https://www.rfc-editor.org/rfc/rfc2606.txt)
+
+## Slice 5
+
+```sh
+ORION_TEST_HOME=$(mktemp -d)
+HOME="$ORION_TEST_HOME" ORION_TEST_MODE=1 python -m unittest discover -s tests -p 'test_m10_approvals.py' -v
+python scripts/demo_m10_approvals.py
+```
+
+The clean regression ran 324 tests with 323 passes and one legacy network-dependent skip. Native macOS packaging succeeded.
+
+The 12 focused approval tests exercise exact preview, deny, forge and expiry rejection, changed arguments, cross-principal/project access, concurrent redemption, per-child authorization, migration, restart, cancellation, emergency stop, filesystem escape, engineering blocking, and approval-free reads. A crash fixture performs a real file write and interrupts receipt persistence. Recovery produces `NEEDS_RECONCILIATION` with one execution attempt and preserves the actual file for inspection.
+
+A real local demo ran two authenticated dashboard processes and created `approved.txt` in a disposable linked worktree. Independent readback confirmed 25 bytes and SHA-256 `29c582ccf319b8eb2dd3db3f1e41104ec5a35e31f1ff31472407b054893b6b5c`. The denied operation produced no file and replay returned HTTP 409. No provider was mocked for this write. Engineering tests probe the blocked policy and do not claim model or sandboxed code execution.

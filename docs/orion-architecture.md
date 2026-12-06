@@ -106,3 +106,30 @@ Read-only workflows move through `queued`, `running`, and `succeeded` or `failed
 A dashboard lifespan worker claims steps through SQLite transactions. At most two owned children may run concurrently in the same database, including when dashboard processes share the file. A 22-second per-step execution timeout sits inside a 30-second claim lease and a two-minute workflow deadline. Lease fencing prevents stale workers from writing results. One abandoned read may be retried after lease expiry, and a second expiry fails the child. Successful children are never retried. Cancellation invalidates active leases and stops local workers on the next poll. A public GET already sent may reach its destination before cancellation takes effect. The queue retains up to eight active workflows per principal. Completed receipts remain in the local database.
 
 Any plan containing an `engineering`, `deployment`, or `write` step enters `awaiting_approval` as a unit. The dashboard does not issue or accept approval tokens for these tasks in Slice 4. The dispatcher allows only research and document workers. Existing M6/M8 execution and sandbox boundaries remain separate.
+
+## Human approval and restricted tools
+
+Slices 1–4 continue to use the same authenticated assistant, document and research operations. Slice 5 adds a typed registry for state-changing operations. `workspace.create_text` accepts a root-level `.txt` filename and up to 2,048 UTF-8 bytes of reviewed content. It uses a fixed create-only data primitive. `engineering.patch` accepts a filename and instruction and can be reviewed, but it returns a BLOCKED receipt at execution. The existing M8 production gate has no validated host-read allowlist and kernel resource boundary, and the current M6 bridge cannot prove a confined provider handoff. No generated code runs. External messages, publishing, destructive operations, credential changes and other high-risk actions have no executable registry entry.
+
+The operator configures `ORION_M10_WRITE_WORKSPACES` by principal and project. The request cannot name a filesystem root. The configured directory must be a canonical, owner-controlled linked Git worktree with valid Git metadata. The preview records its path, device and inode, the exact arguments and their SHA-256, side-effect category, execution limit and approval policy. Dispatch rechecks those bindings, current write permission and the emergency-stop state. The fixed write uses directory-relative exclusive creation and refuses existing files and symlinks. Independent descriptor readback verifies the inode and bytes before a verified receipt is committed. The receipt records the output path, change kind, size, SHA-256 and performed checks. This built-in data operation executes no subprocess or generated code, so the process exit status is null.
+
+Add `"tool":"workspace.create_text","arguments":{"filename":"reviewed.txt","content":"Reviewed text."}` to a `write` task step. Read-only steps need no approval. All routes below use the existing assistant principal, session and project scope.
+
+| Method and path under `/api/m10/assistant` | Behavior |
+| --- | --- |
+| GET /approvals | List pending exact previews owned by the selected session and project. |
+| GET /approvals/{operation_id} | Inspect the preview, decision state and redacted tool receipt. |
+| POST /approvals/{operation_id}/decision | Submit `{"decision":"approve","preview_sha256":"…"}` or `deny`. Approval returns a short-lived signed grant. Denial cancels the workflow before dispatch. |
+| POST /approvals/{operation_id}/resume | Submit `{"grant":{…}}`. A valid single-use grant is consumed in the same SQLite transaction that makes the operation eligible for scheduling. |
+
+Approval decisions and redemption require an authenticated owner on a direct loopback connection. Do not expose these endpoints through a reverse proxy. The existing HMAC authority infrastructure binds the grant to principal, project, session, workflow, operation, tool and canonical digests. Expiry is 60 seconds. Only a hash of the nonce, the decision and redemption timestamps, and the approved digest are persisted. Raw grants are not logged. Outstanding unredeemed grants must be reissued after a dashboard server restart, since the authority signing key is process-local. Pending previews and already-committed redemptions survive restart. Each sensitive child needs a separate grant.
+
+The worker commits an execution fence before making a change. A lost lease or failure after that fence produces `NEEDS_RECONCILIATION` and no automatic retry. Cancellation and the existing emergency-stop operations invalidate pending work. The final fixed write and cancellation serialize through the SQLite writer lock. If cancellation wins before the write, the file remains untouched. If a verified write has completed, cancellation preserves its receipt. An interrupted execution is never reported as verified. The five-second tool deadline is checked at the write boundary and after verification. A blocking filesystem syscall may return after that deadline and require reconciliation.
+
+### Slice 6 Telegram requirements
+
+- Bind a configured Telegram user ID and private chat ID to an existing ORION principal. Reject group, channel, spoofed and unauthorized updates. Store bot credentials through the existing secret mechanism.
+- Deduplicate Telegram update IDs durably and bind every conversation or task request to the mapped principal, selected project and session. Reuse the shared assistant endpoints or their service methods under the same scope checks.
+- Support bounded chat, cited research and document lookup, task status, cancellation and redacted receipts. Handle Telegram delivery failures without repeating assistant actions.
+- Show approval status and direct the operator to the local dashboard. Approval decisions, redemption and grants stay on the local authenticated API.
+- Verify the above with fixture transport and an operator-authorized private-chat smoke test. Preserve the existing voice and native dashboard paths.
