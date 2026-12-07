@@ -5,6 +5,9 @@ from pathlib import Path
 
 def ensure_single_instance(lock_name):
     """Ensure only one instance of the script runs at any time using an OS file lock."""
+    if os.environ.get("ORION_TEST_MODE") == "1":
+        return None
+
     lock_dir = Path.home() / ".openjarvis/.state/locks"
     try:
         lock_dir.mkdir(parents=True, exist_ok=True)

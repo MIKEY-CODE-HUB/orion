@@ -14,18 +14,33 @@ import persistent_memory
 
 def ensure_default_projects():
     """Seed initial project records in SQLite if not already present."""
+    home = Path.home()
+    desktop = home / "Desktop"
+    zenith_path = desktop / "ZENITH"
+    try:
+        zenith_path.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+
+    orion_repo = Path(__file__).resolve().parent.parent
+
     default_projects = [
-        ("ZENITH", "/Users/mikey/Desktop/ZENITH", "Full Stack Deep Work & Live Focus Platform", "Next.js, WebRTC, Socket.io, Prisma"),
-        ("ORION", "/Users/mikey/orion", "Master Personal AI Operating System", "Python 3.13, Swift 6, Ollama, Launchd"),
-        ("PODSELF", "/Users/mikey/Desktop/PODSELF", "Personal Audio & Podcasting Engine", "React, Node.js, Web Audio APIs"),
-        ("MANGAFLOW", "/Users/mikey/Desktop/MANGAFLOW", "Interactive Manga & Reading Platform", "Next.js, Canvas, TailwindCSS"),
-        ("PORTFOLIO", "/Users/mikey/Desktop/PORTFOLIO", "Interactive Personal Engineering Portfolio", "Three.js, React, TailwindCSS")
+        ("ZENITH", str(zenith_path), "Full Stack Deep Work & Live Focus Platform", "Next.js, WebRTC, Socket.io, Prisma"),
+        ("ORION", str(orion_repo), "Master Personal AI Operating System", "Python 3.13, Swift 6, Ollama, Launchd"),
+        ("PODSELF", str(desktop / "PODSELF"), "Personal Audio & Podcasting Engine", "React, Node.js, Web Audio APIs"),
+        ("MANGAFLOW", str(desktop / "MANGAFLOW"), "Interactive Manga & Reading Platform", "Next.js, Canvas, TailwindCSS"),
+        ("PORTFOLIO", str(desktop / "PORTFOLIO"), "Interactive Personal Engineering Portfolio", "Three.js, React, TailwindCSS")
     ]
     try:
         existing = {p["name"] for p in persistent_memory.list_projects()}
         for name, path, desc, stack in default_projects:
             if name not in existing:
                 persistent_memory.register_project(name, path, desc, stack)
+            else:
+                # Update path if path on disk does not exist but local desktop path exists
+                existing_p = persistent_memory.get_project(name)
+                if existing_p and not Path(existing_p["path"]).exists() and Path(path).exists():
+                    persistent_memory.register_project(name, path, desc, stack)
     except Exception:
         pass
 

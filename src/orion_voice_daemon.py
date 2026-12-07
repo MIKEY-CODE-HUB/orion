@@ -30,6 +30,10 @@ from singleton import ensure_single_instance
 import orion_core
 import orion_session
 import orion_hotkey
+try:
+    import language_intelligence
+except ImportError:
+    language_intelligence = None
 
 # Ensure strictly one voice daemon runs
 lock = ensure_single_instance("voice_daemon")
@@ -43,25 +47,44 @@ recognizer.operation_timeout = 2.0
 
 print("=" * 65, flush=True)
 print(f"  ORION AUTONOMOUS VOICE SYSTEM ONLINE (PID: {os.getpid()})", flush=True)
-print("  Wake Controls: Voice ('Hello Orion', 'Yo Orion', 'Sign on') | Keyboard (Tab + O)", flush=True)
-print("  Standby Controls: Voice ('We're done', 'Sign off', 'Shut down') | Keyboard (Tab + O)", flush=True)
+print("  Wake Controls: Voice ('Hello Orion', 'Yoo Orion', 'Yo Orion', 'Sign on') | Keyboard (Tab + O)", flush=True)
+print("  Standby Controls: Voice ('We\\'re done for today', 'Sign off', 'Shut down') | Keyboard (Tab + O)", flush=True)
 print("  Mode: Ultra-Low Latency Continuous Voice + Hotkey State Machine", flush=True)
 print("=" * 65, flush=True)
 
-def transcribe_pcm(pcm_bytes):
+def transcribe_pcm(pcm_bytes, language=None):
     """
     Multilingual speech recognition.
-    Uses 'en-IN' to natively recognize Indian English, Hindi words, and Hinglish phonetics,
-    with fallback to 'en-US'.
+    Uses requested language, or queries active language policy preference (e.g. 'en-IN', 'hi-IN', 'es-ES', 'fr-FR', 'de-DE', 'ja-JP', 'ta-IN'),
+    with robust cascading fallback to 'en-IN' and 'en-US'.
     """
+    primary_lang = language
+    if not primary_lang and language_intelligence:
+        try:
+            prefs = language_intelligence.language_policy.get_preferences()
+            primary_lang = prefs.voice_language or "en-IN"
+        except Exception:
+            primary_lang = "en-IN"
+    if not primary_lang:
+        primary_lang = "en-IN"
+
     try:
         audio_data = sr.AudioData(pcm_bytes, SAMPLE_RATE, 2)
         try:
-            text = recognizer.recognize_google(audio_data, language="en-IN").strip()
+            text = recognizer.recognize_google(audio_data, language=primary_lang).strip()
             if text:
                 return text
         except Exception:
             pass
+
+        if primary_lang != "en-IN":
+            try:
+                text = recognizer.recognize_google(audio_data, language="en-IN").strip()
+                if text:
+                    return text
+            except Exception:
+                pass
+
         return recognizer.recognize_google(audio_data, language="en-US").strip()
     except sr.UnknownValueError:
         return ""
@@ -179,13 +202,15 @@ def main_loop():
                         continue
 
                     # Transcribe captured audio
+                    t_audio_captured = time.time()
                     full_np = np.concatenate(utterance, axis=0)
                     pcm = (full_np.flatten() * 32767).clip(-32768, 32767).astype(np.int16).tobytes()
                     text = transcribe_pcm(pcm)
+                    latency_ms = int((time.time() - t_audio_captured) * 1000)
 
                     if text:
                         time_stamp = datetime.now().strftime("%H:%M:%S")
-                        print(f"[{time_stamp}] Heard: '{text}' (State: {session.state})", flush=True)
+                        print(f"[{time_stamp}] Heard: '{text}' (State: {session.state}, STT Latency: {latency_ms}ms)", flush=True)
 
                         # --- STATE MACHINE PROCESSING ---
 

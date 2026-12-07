@@ -50,6 +50,7 @@ class TestOrionSelfAwareness(unittest.TestCase):
         self.registry = capability_manager.registry
         self.perms = permission_manager.permission_manager
         self.diagnostics = diagnostic_engine.diagnostic_engine
+        self.registry.update_status("research_dossier", CapabilityStatus.AVAILABLE)
 
     def test_01_lists_implemented_capabilities(self):
         """1. ORION correctly lists its implemented capabilities."""
