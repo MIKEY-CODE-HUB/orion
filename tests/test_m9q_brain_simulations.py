@@ -29,7 +29,7 @@ import threading
 import unittest
 import urllib.request
 import urllib.response
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -498,10 +498,37 @@ class TestM9QBrainSimulations(unittest.TestCase):
         self.assertAlmostEqual(cap["daily_target"], 214.28, delta=0.1)
         self.assertAlmostEqual(cap["hourly_target"], 8.93, delta=0.1)
         self.assertEqual(cap["internal_client_pacing_caps"]["concurrency_cap"], 3)
-        self.assertGreater(cap["projected_weekly_throughput"], 1500)
-        self.assertTrue(cap["target_feasible"])
+        self.assertIsNone(cap["projected_weekly_throughput"])
+        self.assertIsNone(cap["target_feasible"])
+        self.assertEqual(cap["platform_completed_rolling_168h"], 0)
         self.assertIn("compliance_disclaimer", cap)
-        self.assertIn(cap["demonstration_class"], ["EMPIRICAL_LIVE_SAMPLE", "SYNTHETIC_BENCHMARK_PROJECTION", "SYNTHETIC_FIXTURE_PROJECTION"])
+
+    def test_verified_completion_counts_deduplicate_and_use_rolling_window(self):
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        rows = [
+            ("live-id", now - timedelta(hours=1), SimulationProvenance.AUTHENTICATED_TERMINAL, "COMPLETED"),
+            ("live-id", now - timedelta(hours=2), SimulationProvenance.AUTHENTICATED_TERMINAL, "COMPLETED"),
+            ("old-id", now - timedelta(hours=169), SimulationProvenance.AUTHENTICATED_TERMINAL, "COMPLETED"),
+            ("mock-id", now, SimulationProvenance.SYNTHETIC_TEST_FIXTURE, "COMPLETED"),
+            ("failed-id", now, SimulationProvenance.AUTHENTICATED_TERMINAL, "FAILED"),
+            ("legacy-id", now, SimulationProvenance.LIVE_PLATFORM_VERIFIED, "COMPLETED"),
+        ]
+        for lookback, (platform_id, completed, provenance, status) in enumerate(rows, 1):
+            record, _ = self.queue.enqueue_alpha(f"ts_rank(close, {lookback})")
+            record.platform_simulation_id = platform_id
+            record.status = status
+            record.completed_at = completed.isoformat()
+            record.provenance = provenance.value
+            self.queue.save_result(record)
+        self.assertEqual(self.queue.completion_counts(now), {
+            "platform_completed_total": 2, "platform_completed_rolling_168h": 1,
+        })
+        forecast = BrainCapacityEngine.benchmark_capacity(
+            self.queue, self.rate_limiter, verified_sustainable_completions_per_hour=10,
+            permitted_operating_hours_per_week=150,
+        )
+        self.assertTrue(forecast["target_feasible"])
+        self.assertFalse(forecast["target_achieved"])
 
     # -------------------------------------------------------------------------
     # Test 11: Real BRAIN API Probe & Truthful Fail-Closed Reporting
@@ -1182,6 +1209,30 @@ class TestM9QBrainSimulations(unittest.TestCase):
                 if expected == "PERSONA_VERIFICATION_REQUIRED":
                     self.assertIsInstance(caught.exception, BrainPersonaChallengeRequired)
                     self.assertEqual(caught.exception.browser_url, auth_url + "/persona/private-id?token=private-token")
+
+    def test_live_approval_is_bound_to_one_exact_payload(self):
+        client = WorldQuantBrainClient(rate_limiter=self.rate_limiter)
+        client._session_cookies = {"brain_session": "test-fixture"}
+        client._session_expires_at = time.time() + 60
+        opener = MagicMock()
+        opener.open.side_effect = OSError("unconfirmed transport outcome")
+        with patch.dict(os.environ, {"ORION_TEST_MODE": "0"}), \
+                patch.object(client, "_get_opener", return_value=opener), \
+                patch.object(client, "check_simulation_api_entitlement",
+                             return_value={"simulation_endpoint_accessible": True}):
+            with self.assertRaises(BrainSecurityError):
+                client.submit_simulation("close", {})
+            with self.assertRaises(BrainSecurityError):
+                client.approve_single_simulation("close", {}, account_permission_verified=False)
+            client.approve_single_simulation("close", {}, account_permission_verified=True)
+            with self.assertRaises(BrainSecurityError):
+                client.submit_simulation("close", {"delay": 0})
+            opener.open.assert_not_called()
+            with self.assertRaises(BrainAmbiguousSubmissionError):
+                client.submit_simulation("close", {})
+            with self.assertRaises(BrainSecurityError):
+                client.submit_simulation("close", {})
+            opener.open.assert_called_once()
 
     def test_simulation_receipt_consistency_and_empty_poll_backoff(self):
         client = WorldQuantBrainClient(rate_limiter=self.rate_limiter)

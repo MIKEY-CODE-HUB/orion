@@ -28,7 +28,7 @@ from pathlib import Path
 from enum import Enum
 from typing import Dict, Any, List, Optional, Tuple
 from dataclasses import dataclass, asdict, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 
 # Add src to sys.path
@@ -104,6 +104,8 @@ class SimulationStatus(Enum):
 
 class SimulationProvenance(Enum):
     LIVE_PLATFORM_VERIFIED = "LIVE_PLATFORM_VERIFIED"
+    AUTHENTICATED_TERMINAL = "AUTHENTICATED_TERMINAL"
+    UNVERIFIED = "UNVERIFIED"
     SYNTHETIC_TEST_FIXTURE = "SYNTHETIC_TEST_FIXTURE"
 
 
@@ -499,7 +501,7 @@ class AlphaSimulationRecord:
     checks: Dict[str, bool] = field(default_factory=dict)
     is_shortlisted: bool = False
     submission_status: str = "NOT_SUBMITTED"
-    provenance: str = SimulationProvenance.LIVE_PLATFORM_VERIFIED.value
+    provenance: str = SimulationProvenance.UNVERIFIED.value
     raw_receipt: Dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     completed_at: Optional[str] = None
@@ -612,7 +614,7 @@ class DurableSimulationQueue:
         expression: str,
         settings: Optional[Dict[str, Any]] = None,
         priority: int = 1,
-        provenance: str = SimulationProvenance.LIVE_PLATFORM_VERIFIED.value
+        provenance: str = SimulationProvenance.UNVERIFIED.value
     ) -> Tuple[AlphaSimulationRecord, bool]:
         """
         Enqueues an alpha for simulation.
@@ -742,6 +744,17 @@ class DurableSimulationQueue:
                 ))
                 conn.commit()
 
+    def mark_submission_unconfirmed(self, alpha_id: str, worker_id: str) -> bool:
+        """Persist the uncertain POST state before an approved network attempt."""
+        with self._conn() as conn:
+            result = conn.execute("""
+                UPDATE brain_simulation_queue SET status = ?, error_message = ?, updated_at = ?
+                WHERE alpha_id = ? AND lease_worker = ? AND status = ? AND platform_sim_id IS NULL
+            """, (SimulationStatus.AMBIGUOUS_RECONCILIATION_REQUIRED.value,
+                  "POST_OUTCOME_PENDING", datetime.now(timezone.utc).isoformat(),
+                  alpha_id, worker_id, SimulationStatus.RUNNING.value))
+            return result.rowcount == 1
+
     def update_simulation_submission(self, alpha_id: str, platform_sim_id: str, poll_url: str):
         """Records initial platform submission receipt to prevent duplicate submission on crash."""
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -749,7 +762,7 @@ class DurableSimulationQueue:
             with self._conn() as conn:
                 conn.execute("""
                     UPDATE brain_simulation_queue
-                    SET platform_sim_id = ?, poll_url = ?, status = ?, updated_at = ?
+                    SET platform_sim_id = ?, poll_url = ?, status = ?, error_message = NULL, updated_at = ?
                     WHERE alpha_id = ?
                 """, (platform_sim_id, poll_url, SimulationStatus.RUNNING.value, now_iso, alpha_id))
 
@@ -823,6 +836,21 @@ class DurableSimulationQueue:
             rows = cur.fetchall()
             return [self._row_to_record(conn, r) for r in rows]
 
+    def completion_counts(self, now: Optional[datetime] = None) -> Dict[str, int]:
+        """Count distinct authenticated terminal IDs across the whole ledger."""
+        now = now or datetime.now(timezone.utc)
+        cutoff = now - timedelta(hours=168)
+        with self._conn() as conn:
+            total, weekly = conn.execute("""
+                SELECT COUNT(DISTINCT platform_sim_id),
+                       COUNT(DISTINCT CASE WHEN julianday(completed_at) > julianday(?)
+                           AND julianday(completed_at) <= julianday(?) THEN platform_sim_id END)
+                FROM brain_simulation_results
+                WHERE status = ? AND provenance = ? AND length(platform_sim_id) > 0
+            """, (cutoff.isoformat(), now.isoformat(), SimulationStatus.COMPLETED.value,
+                  SimulationProvenance.AUTHENTICATED_TERMINAL.value)).fetchone()
+        return {"platform_completed_total": total, "platform_completed_rolling_168h": weekly}
+
     def get_shortlisted_alphas(self) -> List[AlphaSimulationRecord]:
         with self._conn() as conn:
             conn.row_factory = sqlite3.Row
@@ -851,7 +879,7 @@ class DurableSimulationQueue:
         metrics = {}
         checks = {}
         is_shortlisted = False
-        provenance = SimulationProvenance.LIVE_PLATFORM_VERIFIED.value
+        provenance = SimulationProvenance.UNVERIFIED.value
         raw_receipt = {}
         completed_at = None
         platform_sim_id = None
@@ -1025,6 +1053,8 @@ class WorldQuantBrainClient:
         self._auth_lock = threading.Lock()
         self._test_mock_adapter = None
         self._test_opener = None
+        self._approved_simulation = None
+        self._live_post_attempted = False
 
     def is_session_valid(self) -> bool:
         """Returns True if a valid authenticated BRAIN session is cached in memory and unexpired."""
@@ -1036,6 +1066,7 @@ class WorldQuantBrainClient:
         self._session_expires_at = 0.0
         self._session_account = None
         self._session_source = None
+        self._approved_simulation = None
 
     def get_session_info(self) -> Dict[str, Any]:
         """Returns redacted in-memory session status without secrets."""
@@ -1250,7 +1281,7 @@ class WorldQuantBrainClient:
             f"Location: {'present (redacted)' if location else 'absent'})."
         )
 
-    def check_simulation_api_entitlement(self) -> Dict[str, Any]:
+    def check_simulation_api_entitlement(self, *, authenticate_if_needed: bool = True) -> Dict[str, Any]:
         """
         Probes official BRAIN simulation endpoint with session cookies to check entitlement
         without submitting any simulation or mutating platform state.
@@ -1260,6 +1291,8 @@ class WorldQuantBrainClient:
             return {"simulation_endpoint_accessible": True, "status_code": 200, "allowed_methods": "POST, OPTIONS"}
 
         if not self.is_session_valid():
+            if not authenticate_if_needed:
+                raise BrainSecurityError("BRAIN entitlement check requires an active session.")
             self.authenticate()
 
         sim_url = f"{self.base_url}/simulations"
@@ -1291,15 +1324,43 @@ class WorldQuantBrainClient:
         except Exception as e:
             raise BrainProviderUnavailableError(f"Entitlement probe failed: {str(e)}")
 
+    def approve_single_simulation(
+        self, expression: str, settings: Dict[str, Any], *, account_permission_verified: bool
+    ) -> None:
+        """Bind a caller's explicit operator approval to the exact reviewed payload."""
+        if not account_permission_verified:
+            raise BrainSecurityError("Confirm account-specific simulation permission before granting approval.")
+        payload = json.dumps({"regular": expression, "settings": settings}, sort_keys=True)
+        with self._auth_lock:
+            if not self.is_session_valid() or self._live_post_attempted:
+                raise BrainSecurityError("An active session and unused approval are required.")
+            entitlement = self.check_simulation_api_entitlement(authenticate_if_needed=False)
+            if not entitlement["simulation_endpoint_accessible"]:
+                raise BrainSecurityError("BRAIN simulation POST capability is unconfirmed.")
+            self._approved_simulation = payload
+
     def submit_simulation(self, expression: str, settings: Dict[str, Any]) -> Dict[str, Any]:
         """Submits an alpha simulation request to POST /simulations without inventing simulation IDs (P0.3)."""
         if self._test_mock_adapter and os.environ.get("ORION_TEST_MODE") == "1":
             return self._test_mock_adapter.submit_simulation(expression, settings)
 
+        if os.environ.get("ORION_TEST_MODE") != "1":
+            reviewed_payload = json.dumps({"regular": expression, "settings": settings}, sort_keys=True)
+            with self._auth_lock:
+                if not self.is_session_valid() or self._approved_simulation != reviewed_payload:
+                    raise BrainSecurityError("BRAIN simulation requires explicit approval of the exact payload.")
+                self._approved_simulation = None
+                self._live_post_attempted = True
+
         if not self.is_session_valid():
             if not BrainCredentialsProvider.is_configured():
                 raise BrainCredentialsMissingError("BLOCKED_ACCESS: WorldQuant BRAIN credentials are not configured.")
+            if os.environ.get("ORION_TEST_MODE") == "1" and self._test_opener is None:
+                raise BrainSecurityError("Simulation tests require an injected offline transport.")
             self.authenticate()
+
+        if os.environ.get("ORION_TEST_MODE") == "1" and self._test_opener is None:
+            raise BrainSecurityError("Simulation tests require an injected offline transport.")
 
         if not self.rate_limiter.acquire(timeout=5.0):
             raise BrainProviderUnavailableError("BLOCKED_RATE_LIMITED: Concurrency ceiling or rate-limit active.")
@@ -1371,6 +1432,9 @@ class WorldQuantBrainClient:
             return self._test_mock_adapter.poll_simulation(poll_url_or_id)
 
         validated_url = self._validate_poll_url(poll_url_or_id)
+        if os.environ.get("ORION_TEST_MODE") != "1" and not self.is_session_valid():
+            raise BrainSecurityError("BRAIN polling requires an active authenticated session.")
+
         cooldown = self.rate_limiter.get_status()["retry_after_remaining_sec"]
         if cooldown > 0:
             return {"status": "RUNNING", "retry_after_sec": cooldown}
@@ -1528,6 +1592,9 @@ class BrainSimulationWorker:
                     return record
 
                 self.client.authenticate()
+                if (os.environ.get("ORION_TEST_MODE") != "1"
+                        and not self.queue.mark_submission_unconfirmed(record.alpha_id, self.worker_id)):
+                    raise BrainSecurityError("BRAIN submission lease is unavailable.")
                 sub_res = self.client.submit_simulation(record.expression, record.settings)
                 sim_id = sub_res["simulation_id"]
                 poll_url = sub_res["poll_url"]
@@ -1564,6 +1631,11 @@ class BrainSimulationWorker:
 
         # Step 3: Polling Loop with Lease Heartbeats
         poll_target = record.poll_url or record.platform_simulation_id
+        if os.environ.get("ORION_TEST_MODE") != "1" and not self.client.is_session_valid():
+            try:
+                self.client.authenticate()
+            except (BrainSecurityError, BrainCredentialsMissingError, BrainProviderUnavailableError):
+                return record
         max_polls = 100
         poll_count = 0
 
@@ -1603,6 +1675,15 @@ class BrainSimulationWorker:
             p_status = str(poll_res.get("status", "")).upper()
 
             if p_status in ["COMPLETE", "COMPLETED", "DONE", "SUCCESS"]:
+                if poll_res.get("id") not in (None, record.platform_simulation_id):
+                    record.status = SimulationStatus.AMBIGUOUS_RECONCILIATION_REQUIRED.value
+                    record.error_message = "POLL_RECEIPT_ID_MISMATCH"
+                    self.queue.save_result(record)
+                    return record
+                if os.environ.get("ORION_TEST_MODE") == "1":
+                    record.provenance = SimulationProvenance.SYNTHETIC_TEST_FIXTURE.value
+                elif self.client.is_session_valid():
+                    record.provenance = SimulationProvenance.AUTHENTICATED_TERMINAL.value
                 # Ingest terminal results
                 res_dict = poll_res.get("result") or poll_res.get("metrics") or poll_res
                 for name in ("sharpe", "fitness", "turnover", "drawdown", "margin", "returns"):
@@ -1612,10 +1693,7 @@ class BrainSimulationWorker:
                 record.metrics = res_dict
                 record.checks = poll_res.get("checks", {})
 
-                is_shortlisted, check_results = CandidateEvaluator.evaluate_alpha(res_dict)
-                record.is_shortlisted = is_shortlisted
-                if not record.checks:
-                    record.checks = check_results
+                record.is_shortlisted, _ = CandidateEvaluator.evaluate_alpha(res_dict)
 
                 record.status = SimulationStatus.COMPLETED.value
                 record.completed_at = datetime.now(timezone.utc).isoformat()
@@ -1797,95 +1875,42 @@ class BrainSubmissionGate:
 # 10. Empirical Throughput & 1,500/week Capacity Benchmark Engine (P1)
 # -----------------------------------------------------------------------------
 class BrainCapacityEngine:
-    """
-    Evaluates achievable simulation throughput against the 1,500 completed simulations / week target.
-    Mathematics:
-    - 1,500 simulations / week = 214.28 simulations / day = 8.93 simulations / hour.
-    - Required minimum completion rate: 1 simulation completed every ~6.71 minutes.
-    - Returns INSUFFICIENT_LIVE_DATA until at least 3 completed simulations exist (P1).
-    - Never hardcodes 45s or 500/day as official platform account limits.
-    - Clearly distinguishes MEASURED_LIVE from PROJECTED_THEORETICAL.
-    """
+    """Report verified counts and project only from authorized measured capacity."""
+
     WEEKLY_TARGET = 1500
 
     @classmethod
-    def benchmark_capacity(cls, queue: DurableSimulationQueue, rate_limiter: BrainRateLimiter) -> Dict[str, Any]:
-        sims = queue.list_simulations(limit=200)
-        completed = [s for s in sims if s.status == SimulationStatus.COMPLETED.value]
-
-        # Calculate empirical average latency from completed runs
-        latencies = []
-        for s in completed:
-            if s.created_at and s.completed_at:
-                try:
-                    t_start = datetime.fromisoformat(s.created_at.replace("Z", "+00:00")).timestamp()
-                    t_end = datetime.fromisoformat(s.completed_at.replace("Z", "+00:00")).timestamp()
-                    dur = max(0.1, t_end - t_start)
-                    latencies.append(dur)
-                except Exception:
-                    pass
-
-        concurrency = rate_limiter.max_concurrency
-
-        # Fail closed with INSUFFICIENT_LIVE_DATA if not enough completed simulations (P1)
-        if len(latencies) < 3:
-            return {
-                "status": "INSUFFICIENT_LIVE_DATA",
-                "weekly_target": cls.WEEKLY_TARGET,
-                "daily_target": round(cls.WEEKLY_TARGET / 7.0, 2),
-                "hourly_target": round(cls.WEEKLY_TARGET / (7.0 * 24.0), 2),
-                "concurrency_limit": concurrency,
-                "completed_sample_size": len(latencies),
-                "observed_avg_latency_sec": None,
-                "projected_weekly_throughput": None,
-                "target_feasible": None,
-                "throughput_mode": "INSUFFICIENT_LIVE_DATA",
-                "message": (
-                    "Insufficient completed simulations to calculate empirical throughput. "
-                    "At least 3 verified completed simulations are required before throughput can be evaluated."
-                ),
-                "internal_client_pacing_caps": {
-                    "concurrency_cap": concurrency,
-                    "requests_per_minute_cap": rate_limiter.max_req_per_min
-                },
-                "compliance_disclaimer": (
-                    "Internal client-side pacing ceilings are defensive safety bounds and do not represent verified WorldQuant BRAIN account quotas or platform queue constraints."
-                )
-            }
-
-        avg_latency_sec = sum(latencies) / len(latencies)
-        sims_per_hour = (3600.0 / avg_latency_sec) * concurrency
-        sims_per_day = sims_per_hour * 24.0
-        projected_weekly = sims_per_day * 7.0
-
-        target_ratio = projected_weekly / cls.WEEKLY_TARGET
-        target_feasible = target_ratio >= 1.0
-
-        is_live = any(s.provenance == SimulationProvenance.LIVE_PLATFORM_VERIFIED.value for s in completed)
-
+    def benchmark_capacity(
+        cls, queue: DurableSimulationQueue, rate_limiter: BrainRateLimiter, *,
+        verified_sustainable_completions_per_hour: Optional[float] = None,
+        permitted_operating_hours_per_week: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        counts = queue.completion_counts()
+        rate = verified_sustainable_completions_per_hour
+        hours = permitted_operating_hours_per_week
+        projection = None
+        if counts["platform_completed_total"] and rate is not None and hours is not None:
+            if not (0 <= rate < float("inf") and 0 <= hours <= 168):
+                raise BrainValidationError("Invalid measured capacity or permitted operating hours.")
+            projection = rate * hours
         return {
-            "status": "MEASURED_EMPIRICAL" if is_live else "SYNTHETIC_BENCHMARK_PROJECTION",
+            **counts,
+            "status": "MEASURED_CAPACITY" if projection is not None else "INSUFFICIENT_LIVE_DATA",
             "weekly_target": cls.WEEKLY_TARGET,
-            "daily_target": round(cls.WEEKLY_TARGET / 7.0, 2),
-            "hourly_target": round(cls.WEEKLY_TARGET / (7.0 * 24.0), 2),
-            "concurrency_limit": concurrency,
-            "completed_sample_size": len(latencies),
-            "observed_avg_latency_sec": round(avg_latency_sec, 2),
-            "projected_simulations_per_hour": round(sims_per_hour, 1),
-            "projected_simulations_per_day": round(sims_per_day, 1),
-            "projected_weekly_throughput": round(projected_weekly, 0),
-            "target_feasible": target_feasible,
-            "capacity_margin_ratio": round(target_ratio, 2),
-            "throughput_mode": "MEASURED_LIVE" if is_live else "PROJECTED_THEORETICAL",
-            "demonstration_class": "EMPIRICAL_LIVE_SAMPLE" if is_live else "SYNTHETIC_FIXTURE_PROJECTION",
+            "daily_target": round(cls.WEEKLY_TARGET / 7, 2),
+            "hourly_target": round(cls.WEEKLY_TARGET / 168, 2),
+            "concurrency_limit": rate_limiter.max_concurrency,
+            "completed_sample_size": counts["platform_completed_total"],
+            "observed_avg_latency_sec": None,
+            "projected_weekly_throughput": projection,
+            "target_feasible": projection >= cls.WEEKLY_TARGET if projection is not None else None,
+            "target_achieved": counts["platform_completed_rolling_168h"] >= cls.WEEKLY_TARGET,
+            "throughput_mode": "VERIFIED_CAPACITY_PROJECTION" if projection is not None else "INSUFFICIENT_LIVE_DATA",
             "internal_client_pacing_caps": {
-                "concurrency_cap": concurrency,
-                "requests_per_minute_cap": rate_limiter.max_req_per_min
+                "concurrency_cap": rate_limiter.max_concurrency,
+                "requests_per_minute_cap": rate_limiter.max_req_per_min,
             },
-            "compliance_disclaimer": (
-                "Theoretical throughput projection is strictly bounded by active WorldQuant BRAIN account entitlements, "
-                "daily simulation quotas, and platform queue load. Never treat client-side pacing caps or arithmetic estimates as official platform limits."
-            )
+            "compliance_disclaimer": "Capacity requires measured sustainable throughput and authorized operating hours.",
         }
 
 
@@ -1912,7 +1937,7 @@ class BrainSimulationSystem:
         rl_status = self.rate_limiter.get_status()
         queued = len(self.queue.list_simulations(status=SimulationStatus.QUEUED.value))
         running = len(self.queue.list_simulations(status=SimulationStatus.RUNNING.value))
-        completed = len(self.queue.list_simulations(status=SimulationStatus.COMPLETED.value))
+        completion_counts = self.queue.completion_counts()
         shortlisted = len(self.queue.get_shortlisted_alphas())
 
         return {
@@ -1923,12 +1948,13 @@ class BrainSimulationSystem:
             "session_active": session_valid,
             "session_info": self.client.get_session_info(),
             "keychain_cooldown_sec": round(BrainCredentialsProvider.get_cooldown_remaining(), 1),
-            "status_label": "LIVE_AUTHORIZED" if creds_avail and conn_ok else "BLOCKED_ACCESS",
+            "status_label": "AUTHENTICATED" if session_valid else "BLOCKED_ACCESS",
             "rate_limits": rl_status,
             "queue_counts": {
                 "queued": queued,
                 "running": running,
-                "completed": completed,
+                "completed": completion_counts["platform_completed_total"],
+                **completion_counts,
                 "shortlisted": shortlisted
             },
             "emergency_stop_active": self.queue._emergency_stop_active

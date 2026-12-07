@@ -49,6 +49,7 @@ import capability_expansion
 import language_intelligence
 import ml_experimentation
 import brain_simulation_engine
+from brain_research import ResearchProfile, generate_candidates
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -2761,6 +2762,26 @@ async def get_brain_status(request: Request):
     return JSONResponse({"success": True, "status": sys_brain.get_system_status()})
 
 
+@app.get("/api/quant/brain/research-preview")
+async def get_brain_research_preview(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    validator = brain_simulation_engine.BrainExpressionValidator
+    profile = ResearchProfile(
+        version="offline-preview-v1",
+        category="REGULAR",
+        source="ORION offline catalog",
+        operators=frozenset({"rank", "subtract", "ts_sum", "ts_std", "ts_corr"}),
+        field_datasets=dict.fromkeys(("returns", "volume", "pb", "roa"), ""),
+        operator_arities={"rank": 1, "subtract": 2, "ts_sum": 2, "ts_std": 2, "ts_corr": 3},
+        settings=validator.validate_settings({}),
+    )
+    return JSONResponse({
+        "status": "ACCOUNT_ACCESS_UNVERIFIED",
+        "candidates": generate_candidates(profile),
+    })
+
+
 @app.post("/api/quant/brain/queue")
 async def enqueue_brain_simulation(request: Request):
     if not is_authenticated(request):
@@ -2773,7 +2794,7 @@ async def enqueue_brain_simulation(request: Request):
     expression = body.get("expression", "").strip()
     settings = body.get("settings", {})
     priority = int(body.get("priority", 1))
-    provenance = body.get("data_provenance", brain_simulation_engine.SimulationProvenance.LIVE_PLATFORM_VERIFIED.value)
+    provenance = body.get("data_provenance", brain_simulation_engine.SimulationProvenance.UNVERIFIED.value)
 
     if not expression:
         raise HTTPException(status_code=400, detail="expression is required.")
@@ -2912,7 +2933,7 @@ async def probe_brain_connectivity(request: Request):
         "dns_connectivity": conn_ok,
         "dns_message": conn_msg,
         "credentials_configured": creds_ok,
-        "status": "LIVE_AUTHORIZED" if (conn_ok and creds_ok) else "BLOCKED_ACCESS",
+        "status": "AUTHENTICATED" if sys_brain.client.is_session_valid() else "BLOCKED_ACCESS",
         "instructions": (
             "To connect WorldQuant BRAIN: Configure your official consultant credentials in "
             "macOS Keychain (service: 'worldquant_brain'), ~/.openjarvis/.state/brain_credentials.json (mode 0600), "

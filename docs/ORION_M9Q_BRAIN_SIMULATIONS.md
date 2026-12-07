@@ -313,3 +313,38 @@ All functionality is verified by `tests/test_m9q_brain_simulations.py` (22 compr
 **Suite Results:**
 - `tests/test_m9q_brain_simulations.py`: **22 / 22 passed (100%)** in 0.49s.
 - **Full Repository Regression Suite:** **270 / 270 passed (2 skipped for container isolation)** across 23 test suites in 23.49s. Zero failures. Zero errors.
+
+## First live simulation and offline research
+
+The authentication audit reads the local Keychain item in memory and makes one sign-in
+request to the official API. Run `python3 scripts/check_brain_auth.py` in an
+interactive macOS terminal. The optional `--open-persona` flag opens a validated
+challenge in the default browser if BRAIN requests one. The audit ends after the
+challenge and keeps its identifying parameters out of the report.
+
+The recorded live audit returned HTTP 401 with `INVALID_CREDENTIALS`, a Bearer
+challenge scheme, and no Location. Account-specific simulation access, quotas,
+catalogs, and eligibility rules remain unverified. WorldQuant presents API
+access among advanced consultant features in its
+[consultant program overview](https://worldquantbrain.com/).
+
+The authenticated ORION dashboard endpoint `GET /api/quant/brain/research-preview`
+provides offline hypothesis previews with candidate expressions, settings,
+rationales and separate expression complexity counts. The single-expression
+analyzer handles function calls and a limited arithmetic grammar. Dataset
+provenance comes from the profile's field-to-dataset mapping. Instrument
+coverage requires observed BRAIN data. The preview profile leaves eligibility
+unverified and applies no universal five-operator or five-field limit.
+
+Before running the first simulation, verify an account-scoped settings and
+eligibility profile against the signed-in platform documentation and catalog.
+Review the exact candidate and collect explicit approval for that payload.
+The client binds the approval to one in-memory POST attempt. The generic
+dashboard worker does not grant approval. Reconcile an uncertain outcome
+against BRAIN history before considering a later attempt.
+
+The throughput report counts distinct authenticated terminal simulation IDs
+inside the rolling 168-hour window. Existing unverified rows and mock results
+do not contribute. A capacity forecast requires verified sustained completions
+per hour and permitted operating hours. Review the first real simulation and
+authorize a bounded measurement run before considering scheduled workloads.
