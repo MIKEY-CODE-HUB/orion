@@ -53,11 +53,11 @@ import capability_expansion
 import language_intelligence
 import ml_experimentation
 import brain_simulation_engine
-from assistant_service import AssistantService, DocumentNotFound, MAX_QUERY, MAX_UPLOAD
+from assistant_service import DocumentNotFound, MAX_QUERY, MAX_UPLOAD, configured_assistant_service
 from assistant_memory import AssistantRecordNotFound, MAX_MEMORY_VALUE, MAX_MESSAGE
-from assistant_supervisor import MAX_STEPS
+from assistant_requests import AssistantInput, AssistantTaskInput, ResearchInput
+from telegram_state import configured_telegram_state
 from orion_session import AssistantSession
-from research_worker import MAX_SOURCES
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -2001,13 +2001,7 @@ def assistant_principal(request: Request) -> str:
     return get_authenticated_principal(request)
 
 
-def assistant_service():
-    data_dir = Path.home() / ".local/share/orion"
-    return AssistantService(
-        Path(os.environ.get("ORION_DOCUMENT_DB", str(data_dir / "documents.sqlite3"))),
-        Path(os.environ.get("ORION_ASSISTANT_MEMORY_DB", str(data_dir / "assistant-memory.sqlite3"))),
-        Path(os.environ.get("ORION_ASSISTANT_TASK_DB", str(data_dir / "assistant-tasks.sqlite3"))),
-    )
+assistant_service = configured_assistant_service
 
 
 def assistant_project(project: str = Query("personal", pattern=r"^[a-zA-Z0-9_-]{1,64}$")):
@@ -2144,10 +2138,6 @@ async def assistant_json(request, schema):
         raise HTTPException(status_code=422, detail="Invalid assistant request") from None
 
 
-class AssistantInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-
 class SessionSettings(AssistantInput):
     auto_memory: bool
 
@@ -2246,17 +2236,6 @@ async def converse_with_assistant(request: Request, scope: ConversationScope):
     return JSONResponse(receipt, status_code=status)
 
 
-class ResearchInput(AssistantInput):
-    question: str = Field(min_length=1, max_length=MAX_QUERY)
-    public_query: str | None = Field(default=None, min_length=1, max_length=MAX_QUERY)
-    source_urls: list[Annotated[str, Field(min_length=1, max_length=2048)]] = Field(
-        default_factory=list, max_length=MAX_SOURCES,
-    )
-    document_ids: list[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]] = Field(
-        default_factory=list, max_length=4,
-    )
-
-
 research_slots = asyncio.Semaphore(2)
 
 
@@ -2279,22 +2258,6 @@ async def assistant_research(request: Request, scope: ConversationScope):
         "research_unavailable": 503, "research_timeout": 504, "sources_unavailable": 502,
     }.get(result["status"], 200)
     return JSONResponse(result, status_code=status)
-
-
-TaskNode = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
-
-
-class AssistantTaskStep(ResearchInput):
-    node: TaskNode
-    kind: Literal["research", "documents", "engineering", "deployment", "write"]
-    depends_on: list[TaskNode] = Field(default_factory=list, max_length=MAX_STEPS - 1)
-    tool: str | None = Field(default=None, max_length=64)
-    arguments: dict[str, str] | None = None
-
-
-class AssistantTaskInput(AssistantInput):
-    request_key: str = Field(pattern=r"^[0-9a-f]{32}$")
-    steps: list[AssistantTaskStep] = Field(min_length=1, max_length=MAX_STEPS)
 
 
 async def owned_task_work(action, *args):
@@ -2385,6 +2348,41 @@ async def resume_assistant_approval(operation_id: str, request: Request, scope: 
     security_audit.log_security_event("M10_APPROVAL_REDEEMED", "INFO", "M10_ASSISTANT",
                                       {"operation_id": operation_id}, "redeemed")
     return result
+
+
+class TelegramBindingInput(AssistantInput):
+    bot_id: int = Field(gt=0, lt=2**52)
+    user_id: int = Field(gt=0, lt=2**52)
+    chat_id: int = Field(gt=0, lt=2**52)
+
+
+@app.put("/api/m10/telegram/binding")
+async def bind_telegram_owner(request: Request, scope: ConversationScope):
+    require_local_approver(request, scope)
+    binding = await assistant_json(request, TelegramBindingInput)
+    await owned_task_work(assistant_service().memory.require_session, scope)
+    try:
+        return await run_in_threadpool(
+            configured_telegram_state().bind, scope, binding.bot_id, binding.user_id, binding.chat_id,
+        )
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="Telegram binding cannot be changed by this principal") from None
+
+
+@app.get("/api/m10/telegram/binding")
+async def inspect_telegram_owner(request: Request, scope: ConversationScope):
+    require_local_approver(request, scope)
+    row = await run_in_threadpool(configured_telegram_state().binding)
+    if row and (row["principal"], row["project"], row["session_id"]) == scope.coordinates():
+        return row
+    raise HTTPException(status_code=404, detail="Telegram binding not found")
+
+
+@app.delete("/api/m10/telegram/binding", status_code=204)
+async def remove_telegram_owner(request: Request, scope: ConversationScope):
+    require_local_approver(request, scope)
+    await run_in_threadpool(configured_telegram_state().unbind, scope)
+    return Response(status_code=204)
 
 
 def enforce_tenant_access(request: Request, company_id: Optional[str] = None, project_id: Optional[str] = None) -> str:

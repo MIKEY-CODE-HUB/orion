@@ -354,3 +354,13 @@ class AssistantService:
                 "worker_seconds": WALL_SECONDS, "model_tokens": 0,
             },
         }
+
+
+def configured_assistant_service():
+    """Construct the shared dashboard and remote-channel service from runtime settings."""
+    data_dir = Path.home() / ".local/share/orion"
+    return AssistantService(
+        Path(os.environ.get("ORION_DOCUMENT_DB", str(data_dir / "documents.sqlite3"))),
+        Path(os.environ.get("ORION_ASSISTANT_MEMORY_DB", str(data_dir / "assistant-memory.sqlite3"))),
+        Path(os.environ.get("ORION_ASSISTANT_TASK_DB", str(data_dir / "assistant-tasks.sqlite3"))),
+    )

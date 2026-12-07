@@ -133,3 +133,25 @@ The worker commits an execution fence before making a change. A lost lease or fa
 - Support bounded chat, cited research and document lookup, task status, cancellation and redacted receipts. Handle Telegram delivery failures without repeating assistant actions.
 - Show approval status and direct the operator to the local dashboard. Approval decisions, redemption and grants stay on the local authenticated API.
 - Verify the above with fixture transport and an operator-authorized private-chat smoke test. Preserve the existing voice and native dashboard paths.
+
+## Telegram remote adapter
+
+Telegram is the remote transport for the same `AssistantService`, memory, document library, research pipeline and owned task queue. The dashboard owns task workers. The bot uses a single explicit binding containing bot ID, user ID, private chat ID, ORION principal, project and durable assistant session. The local authenticated owner sets it via `PUT /api/m10/telegram/binding?session_id=…&project=…`. GET inspects the current scope and DELETE revokes it. Use a separate session for each binding whose history should stay separate. Rebinding invalidates old queued responses, and other principals cannot take over the binding.
+
+The bot requires `TELEGRAM_BOT_TOKEN` from protected runtime configuration, a matching configured bot ID, and the existing `telegram.remote` permission. It is disabled in test mode. It uses long polling against Telegram's fixed HTTPS origin with certificate validation, direct connections, and redirects disabled. It exposes no incoming webhook. Only fresh owner messages from the configured private chat are eligible. Old messages, forwarded messages, groups, channels, other identities and callback queries are ignored. Two durable states protect effects. The inbound SQLite journal claims an update before dispatch, and the outbound outbox assigns a stable response ID before attempting delivery. It records Telegram's confirmed message ID without retaining the sent text. After a crash, an interrupted update or ambiguous send is never automatically replayed. A pending confirmed-intent response can resume within one hour. Journal metadata is retained seven days. The protected SQLite file defaults to `~/.local/share/orion/telegram.sqlite3` and may be overridden with `ORION_TELEGRAM_DB`. [Telegram Bot API](https://core.telegram.org/bots/api#getupdates)
+
+The owner gets five requests in a 30-second window, with a single rate-limit notice per active window. Operations are sequential with a 32-second response deadline and bounded long polling and download timeouts. Replies use plain text, disable link previews, and split across at most four Unicode-safe pages. Errors and replies include a local correlation reference. The bot does not log message bodies, credentials, grant objects or underlying HTTP errors. Recognizable credentials are filtered from input and replies. Treat uploaded files, Telegram and unknown free-form strings as unsuitable for secrets.
+
+| Owner command | Operation |
+| --- | --- |
+| Plain text | Normal shared English/Hinglish conversation with model or unavailable status. |
+| `/remember key=value`, `/update key=value`, `/recall key`, `/forget key` | Session-scoped memory. Prefix a key with `preference:` for preferences. |
+| Attachment, `/docs`, `/ask question` | Shared validated document ingest, listing and cited lookup. |
+| `/research public query`, `/source https://… question` | Shared verified research, with source URLs and retrieval dates. |
+| `/task [{"node":"notes","kind":"documents","question":"Launch date?"}]` | Create a typed bounded read-only workflow. Add a research step for multiple specialists. |
+| `/tasks`, `/task_status id`, `/cancel id` | Owned task list, child progress/status and cancellation. |
+| `/task_evidence id`, `/approvals` | Explicit citation request and redacted approval status. Review full sensitive previews at the local dashboard. |
+
+Approval and redemption commands always direct the operator to the local interface. The adapter has no dispatch path for grants, executable tools, messaging directives, publication or generated-code execution. Local guardian and watchdog diagnostics stay local. Requests to the bot produce the only outbound messages from this adapter.
+
+The temporary research file issue came from native handoff in the legacy dossier writer. The regression wrote a Markdown file inside a temporary directory and called macOS `open`, then removed the directory while the viewer could still be loading. The shared presentation helper now leaves scratch/test reports with their caller, checks for a missing artifact, and preserves viewer handoff for durable reports. M10 research responses carry verified content and citations directly.

@@ -1,6 +1,8 @@
 """Legacy voice dossier adapter backed by the shared pinned research worker."""
 
+import os
 import re
+import tempfile
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +22,22 @@ def search_web(query, max_results=5):
     except (subprocess.SubprocessError, OSError, ValueError):
         return []
     return [candidate | {"query": query} for candidate in candidates[:max(0, max_results)]]
+
+
+def open_saved_report(path):
+    """Avoid handoff of scratch artifacts whose owner is about to remove them."""
+    try:
+        target = Path(path).resolve(strict=True)
+        if not target.is_file():
+            return "artifact_unavailable"
+        if os.environ.get("ORION_TEST_MODE") == "1" or target.is_relative_to(Path(tempfile.gettempdir()).resolve()):
+            return "saved"
+        result = subprocess.run(["/usr/bin/open", str(target)], check=False, timeout=5)
+        return "opened" if result.returncode == 0 else "saved"
+    except FileNotFoundError:
+        return "artifact_unavailable" if not Path(path).is_file() else "saved"
+    except (OSError, subprocess.SubprocessError):
+        return "saved"
 
 
 def compile_live_research_report(topic, destination=None):
@@ -68,9 +86,11 @@ def compile_live_research_report(topic, destination=None):
         return {"success": False, "path": str(target), "message": "Could not save the research report."}
 
     size = target.stat().st_size
-    subprocess.run(["/usr/bin/open", str(target)], check=False)
+    presentation = open_saved_report(target)
+    if presentation == "artifact_unavailable":
+        return {"success": False, "research_status": "artifact_unavailable", "message": "The saved report is unavailable."}
     return {
         "success": True, "path": str(target), "size_bytes": size, "sources_count": len(sources),
-        "research_status": research["status"],
+        "research_status": research["status"], "presentation": presentation,
         "message": f"Saved a research report with {len(sources)} retrieved sources. Status: {research['status']}.",
     }

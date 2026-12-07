@@ -94,3 +94,45 @@ export ORION_M10_WRITE_WORKSPACES='{"default_principal":{"personal":"/absolute/p
 ```
 
 The supported live write creates one new root-level `.txt` file. Approval and redemption require an authenticated local owner. Generated-code execution stays blocked pending a verified sandboxed M6 provider handoff. [API and recovery details](docs/orion-architecture.md#human-approval-and-restricted-tools)
+
+## Telegram-only remote access
+
+Run the offline demonstration first. It uses an in-process Telegram transport fixture and real local dashboard authentication, document indexing and SQLite state.
+
+```sh
+python scripts/demo_m10_telegram.py
+```
+
+Rotate any credential used by the old bundled Telegram integrations before enabling this adapter. Stop any older polling instance. The legacy guardian and watchdog now record local events without Telegram notifications. The M10 bot replies only to authorized private-chat updates.
+
+Start the dashboard on loopback and use a local owner credential to create a dedicated session and bind the numeric bot, owner and private chat IDs. Obtain those IDs from trusted operator records. The bot ID is the numeric prefix of the replacement Telegram token. In a private chat, the chat ID is the owner's Telegram user ID.
+
+```sh
+python -m uvicorn --app-dir src orion_dashboard:app --host 127.0.0.1 --port 8420
+```
+
+In a separate shell:
+
+```sh
+orion_local() {
+  printf 'X-Orion-Token: %s\n' "$(cat "$HOME/.openjarvis/.state/dashboard_token")" |
+    curl --silent --show-error --fail-with-body --header @- "$@"
+}
+ORION_LOCAL=http://127.0.0.1:8420
+ORION_SESSION=$(orion_local --request POST "$ORION_LOCAL/api/m10/assistant/sessions?project=personal" |
+  python -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
+read -r 'ORION_BOT_ID?Numeric bot ID: '
+read -r 'ORION_TELEGRAM_OWNER_ID?Numeric owner and private chat ID: '
+ORION_BINDING="$ORION_LOCAL/api/m10/telegram/binding?session_id=$ORION_SESSION&project=personal"
+orion_local --request PUT --header 'Content-Type: application/json' \
+  --data "{\"bot_id\":$ORION_BOT_ID,\"user_id\":$ORION_TELEGRAM_OWNER_ID,\"chat_id\":$ORION_TELEGRAM_OWNER_ID}" \
+  "$ORION_BINDING"
+
+read -rs 'TELEGRAM_BOT_TOKEN?Replacement Telegram bot token: '
+printf '\n'
+export TELEGRAM_BOT_TOKEN
+python src/telegram_bot.py
+unset TELEGRAM_BOT_TOKEN
+```
+
+The credential prompt uses zsh. Supply the token through protected runtime configuration for unattended operation. Run the dashboard and bot under the same OS account with the same assistant database settings. Use Ctrl-C to stop the bot, and `orion_local --request DELETE "$ORION_BINDING"` to revoke the binding locally. Keep approvals on the local dashboard. [Commands, behavior and limits](docs/orion-architecture.md#telegram-remote-adapter)

@@ -126,13 +126,14 @@ def research_and_save_report(topic, destination="desktop", custom_filename=None)
     verified = exists and size > 200
 
     if verified:
-        # Open in default markdown viewer
-        subprocess.run(["/usr/bin/open", str(target_path)], check=False)
+        presentation = web_researcher.open_saved_report(target_path)
+        if presentation == "artifact_unavailable":
+            return {"success": False, "message": "The saved report is unavailable."}
         return {
             "success": True,
             "path": str(target_path),
             "size_bytes": size,
-            "message": f"Research dossier on '{clean_topic}' compiled and verified ({size} bytes). Saved to `{target_path.name}` and opened on your screen, Sir."
+            "message": f"Research dossier on '{clean_topic}' compiled and verified ({size} bytes). Saved to `{target_path.name}` (presentation: {presentation}), Sir."
         }
     else:
         return {

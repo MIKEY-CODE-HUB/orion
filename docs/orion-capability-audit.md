@@ -72,3 +72,13 @@ Other capability statuses follow the baseline table.
 | Restricted local artifact creation | VERIFIED_LIVE | A real scratch dashboard and linked Git worktree produced a verified create-only artifact. The demo restarted the dashboard while approval was pending. |
 | Generated-code execution | BLOCKED | M8 production host-read and resource validation remains disabled. The inspected M6 provider bridge does not enforce the required boundary. Approved engineering previews produce a BLOCKED receipt without invoking that provider. |
 | Telegram transport | INCOMPLETE | Slice 6 requires private-chat identity binding, durable deduplication, shared assistant dispatch and evidence receipts, with approvals kept local. |
+
+## Sixth slice
+
+| Area | Status | Evidence and remaining work |
+| --- | --- | --- |
+| Telegram owner binding and shared dispatch | TESTED_OFFLINE | Fixture transport exercised authenticated local binding, owner-only private chat, memory, document ingest and citations, research, owned tasks, redacted approval status and restart deduplication. Operator authorization and a fresh bot credential are required for a live private-chat smoke test. |
+| Local approval boundary | TESTED_OFFLINE | Telegram has no authorization path for decisions or grant redemption. The local API remains the decision point. |
+| Bundled Telegram credentials | INCOMPLETE | Current sources and the rebuilt tracked Guardian binary no longer contain the old bundled credential. Historical Git and any previously installed runtime copies are outside this change. Rotate that credential and stop the older consumer before enabling the new adapter. |
+| Temporary research artifacts | TESTED_OFFLINE | Traced the regression's temporary report to the legacy macOS viewer handoff. Scratch reports skip external launch and stale paths return an unavailable status. |
+| Native and generated-code validation | INCOMPLETE | Preserve voice and Console/Workbench. Slice 7 should verify interactive native flows, expose shared task and approval status in the native workbench, and validate release/transport readiness. Generated code stays blocked pending the M8/M6 production boundary. |
