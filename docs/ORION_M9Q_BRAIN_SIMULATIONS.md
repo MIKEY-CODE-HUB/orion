@@ -366,3 +366,30 @@ metadata while withholding account IDs and tokens. POST in the Allow header
 indicates that the endpoint advertises the method. Account-specific authorization,
 compatible settings, and verified operator and field access still determine
 whether a candidate can be presented for approval.
+
+
+### Preview and catalog evidence for the first candidate
+
+Run the offline preview from the M9-Q worktree to see the exact proposed
+simulation JSON. It does not open Keychain or make network requests.
+
+```bash
+python3 scripts/check_brain_auth.py --first-candidate-preview
+```
+
+After authorization for authentication and read-only checks, use this command
+to authenticate and collect the account preflight and candidate catalog in
+one process. It uses GET and OPTIONS after sign-in and does not create a
+simulation.
+
+```bash
+env -u ORION_TEST_MODE python3 scripts/check_brain_auth.py --open-persona --first-candidate-catalog
+```
+
+The catalog report filters for the proposed operators and an exact matching
+field in the proposed instrument, region, universe, and delay. Check the
+reported dataset and Regular operator scopes against the proposed payload.
+Review the account settings schema and explicit single-simulation authorization
+before asking for a separate simulation approval. An empty field result from
+the bounded search leaves availability unresolved. Local validation and the
+catalog lookup do not evaluate Consultant qualification.

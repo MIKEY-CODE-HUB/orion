@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Mapping
 
-from brain_simulation_engine import BrainValidationError
+from brain_simulation_engine import BrainExpressionValidator, BrainValidationError
 
 
 _BINARY = {
@@ -128,6 +128,35 @@ _HYPOTHESES = (
     ("quality", "Firms with stronger returns on assets may command persistent relative strength.",
      ("rank(roa)",)),
 )
+
+
+def first_candidate_preview() -> dict:
+    """Prepare one offline candidate, with no assumptions about account access."""
+    _, rationale, variations = _HYPOTHESES[0]
+    expression = BrainExpressionValidator.validate_expression(variations[0])
+    settings = BrainExpressionValidator.validate_settings({
+        "region": "USA", "universe": "TOP3000", "delay": 1, "neutralization": "INDUSTRY",
+    })
+    profile = ResearchProfile(
+        version="first-run-preview-v1",
+        category="REGULAR",
+        source="offline candidate",
+        operators=frozenset({"rank", "ts_sum"}),
+        operator_arities={"rank": 1, "ts_sum": 2},
+        field_datasets={"returns": ""},
+        settings=settings,
+    )
+    analysis = analyze_expression(expression, profile)
+    del analysis["structure"]
+    return {
+        "status": "ACCOUNT_EVIDENCE_REQUIRED",
+        "hypothesis": rationale,
+        "first_run_risk": "Momentum can reverse sharply. Turnover, coverage and trading costs are unmeasured.",
+        "local_validation": "PASSED",
+        "consultant_eligibility": "NOT_EVALUATED",
+        "analysis": analysis,
+        "payload": {"type": profile.category, "settings": settings, "regular": expression},
+    }
 
 
 def generate_candidates(profile: ResearchProfile) -> list[dict]:

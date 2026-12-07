@@ -1031,7 +1031,8 @@ class SafeBrainRedirectHandler(urllib.request.HTTPRedirectHandler):
                 or parsed.port != original.port or parsed.username is not None):
             raise BrainSecurityError("UNTRUSTED_REDIRECT: BRAIN origin changed.")
         if (req.get_method() != "GET" or original.path == "/authentication"
-                or original.path.startswith(("/simulations/", "/alphas/"))):
+                or original.path.startswith(("/simulations/", "/alphas/"))
+                or original.path in {"/operators", "/data-fields"}):
             raise BrainSecurityError("UNEXPECTED_REDIRECT: BRAIN operation refused redirect.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -1415,6 +1416,63 @@ class WorldQuantBrainClient:
             "simulation_post_advertised": entitlement["simulation_endpoint_accessible"],
             "post_schema": entitlement.get("post_schema", {}),
         }
+
+    def read_candidate_catalog(
+        self, settings: Dict[str, Any], *, field_id: str, operators: List[str]
+    ) -> Dict[str, Any]:
+        """Return exact field and operator matches for one proposed settings scope."""
+        identifiers = [field_id, *operators]
+        if not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name) for name in identifiers):
+            raise BrainValidationError("Malformed BRAIN catalog identifier.")
+        if not self.is_session_valid():
+            raise BrainSecurityError("Candidate catalog requires an active BRAIN session.")
+        cookie = "; ".join(f"{k}={v}" for k, v in self._session_cookies.items())
+        opener = self._get_opener()
+
+        def read(path):
+            request = urllib.request.Request(f"{self.base_url}{path}", headers={"Cookie": cookie}, method="GET")
+            try:
+                with opener.open(request, timeout=10.0) as response:
+                    return response.status, self._read_metadata_json(response)
+            except urllib.error.HTTPError as error:
+                with error:
+                    return error.code, None
+
+        operator_status, operator_payload = read("/operators")
+        catalog = {"operators_http_status": operator_status, "operators": [], "field_matches": []}
+        if operator_status != 200 or not isinstance(operator_payload, list):
+            return catalog
+        for row in operator_payload:
+            if not isinstance(row, dict) or row.get("name") not in operators:
+                continue
+            scope = row.get("scope")
+            scopes = scope if isinstance(scope, list) else [scope]
+            catalog["operators"].append({
+                "name": row["name"],
+                "regular_scope": "REGULAR" in scopes if scope is not None else None,
+            })
+
+        keys = ("instrumentType", "region", "universe", "delay")
+        query = {key: settings[key] for key in keys}
+        catalog["field_scope"] = query.copy()
+        query.update(search=field_id, limit=50, offset=0)
+        field_status, field_payload = read("/data-fields?" + urllib.parse.urlencode(query))
+        catalog["fields_http_status"] = field_status
+        if field_status != 200 or not isinstance(field_payload, dict):
+            return catalog
+        for row in field_payload.get("results") or []:
+            if not isinstance(row, dict) or row.get("id") != field_id:
+                continue
+            dataset = row.get("dataset")
+            dataset_id = dataset.get("id") if isinstance(dataset, dict) else None
+            field_type = row.get("type")
+            record = {"id": field_id}
+            if isinstance(dataset_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", dataset_id):
+                record["dataset_id"] = dataset_id
+            if field_type in ("MATRIX", "VECTOR", "GROUP"):
+                record["type"] = field_type
+            catalog["field_matches"].append(record)
+        return catalog
 
     def check_simulation_api_entitlement(
         self, *, authenticate_if_needed: bool = True, include_settings: bool = False

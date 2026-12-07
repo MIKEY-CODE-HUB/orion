@@ -28,6 +28,7 @@ SRC_DIR = ORION_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from brain_research import first_candidate_preview
 from brain_simulation_engine import (
     BrainCredentialsProvider,
     WorldQuantBrainClient,
@@ -125,7 +126,18 @@ def main():
         "--simulation-preflight", action="store_true",
         help="Read account permissions and the simulation settings schema without simulating.",
     )
+    probes.add_argument(
+        "--first-candidate-preview", action="store_true",
+        help="Print the offline candidate without opening Keychain or making network requests.",
+    )
+    probes.add_argument(
+        "--first-candidate-catalog", action="store_true",
+        help="Authenticate, read the preflight, and look up the proposed candidate's field and operators.",
+    )
     args = parser.parse_args()
+    if args.first_candidate_preview:
+        print(json.dumps(first_candidate_preview(), indent=2, allow_nan=False))
+        return
     if args.open_persona and not sys.stdin.isatty():
         parser.error("--open-persona requires an interactive terminal.")
     print("=" * 72)
@@ -226,9 +238,19 @@ def main():
         print(f" AUDIT VERDICT: AUTHENTICATED (HTTP {auth_status_code})")
         return
 
-    if args.simulation_preflight:
+    if args.simulation_preflight or args.first_candidate_catalog:
         try:
-            print(json.dumps(client.read_simulation_preflight(), indent=2, allow_nan=False))
+            preflight = client.read_simulation_preflight()
+            report = {"preflight": preflight} if args.first_candidate_catalog else preflight
+            if (args.first_candidate_catalog and preflight["status"] == "READ_ONLY_METADATA"
+                    and preflight.get("simulation_post_advertised") and preflight.get("post_schema")):
+                preview = first_candidate_preview()
+                report["catalog"] = client.read_candidate_catalog(
+                    preview["payload"]["settings"],
+                    field_id=preview["analysis"]["unique_fields"][0],
+                    operators=preview["analysis"]["unique_operators"],
+                )
+            print(json.dumps(report, indent=2, allow_nan=False))
         except Exception as error:
             print(f"  [-] Simulation preflight failed: {type(error).__name__}")
             sys.exit(1)

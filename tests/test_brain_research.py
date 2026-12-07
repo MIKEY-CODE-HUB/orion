@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from brain_research import ResearchProfile, analyze_expression, classify_candidate, generate_candidates
+from brain_research import ResearchProfile, analyze_expression, classify_candidate, first_candidate_preview, generate_candidates
 from brain_simulation_engine import BrainValidationError
 
 
@@ -18,6 +18,18 @@ class TestBrainResearch(unittest.TestCase):
             settings={"region": "USA", "delay": 1},
             required_checks=frozenset({"WEIGHT", "ROBUSTNESS"}),
         )
+
+    def test_first_preview_is_single_exact_payload_with_unverified_account_evidence(self):
+        preview = first_candidate_preview()
+        self.assertEqual(preview["payload"]["regular"], "rank(ts_sum(returns, 60))")
+        self.assertEqual(preview["payload"]["type"], "REGULAR")
+        self.assertEqual(preview["payload"]["settings"]["neutralization"], "INDUSTRY")
+        self.assertEqual(preview["analysis"]["operator_occurrences"], 2)
+        self.assertEqual(preview["analysis"]["unique_operators"], ["rank", "ts_sum"])
+        self.assertEqual(preview["analysis"]["unique_fields"], ["returns"])
+        self.assertFalse(preview["analysis"]["dataset_provenance_complete"])
+        self.assertEqual(preview["status"], "ACCOUNT_EVIDENCE_REQUIRED")
+        self.assertEqual(preview["consultant_eligibility"], "NOT_EVALUATED")
 
     def test_counts_independent_metrics_and_normalizes_structure(self):
         result = analyze_expression("rank(returns) + rank(volume) + pb", self.profile)

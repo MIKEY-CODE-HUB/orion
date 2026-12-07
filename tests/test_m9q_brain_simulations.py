@@ -1226,6 +1226,43 @@ class TestM9QBrainSimulations(unittest.TestCase):
                     self.assertIsInstance(caught.exception, BrainPersonaChallengeRequired)
                     self.assertEqual(caught.exception.browser_url, auth_url + "/persona?inquiry=inq_private-token")
 
+    def test_candidate_catalog_reads_exact_matches_and_keeps_scope(self):
+        operator_response = [
+            {"name": "rank", "scope": ["REGULAR", "COMBO"], "unused": "private-fixture"},
+            {"name": "ts_sum", "scope": ["REGULAR"]},
+            {"name": "group_rank", "scope": ["REGULAR"]},
+        ]
+        field_response = {"results": [
+            {"id": "daily_returns", "dataset": {"id": "other"}},
+            {"id": "returns", "type": "MATRIX", "dataset": {"id": "fixture_prices"}},
+        ]}
+        client = WorldQuantBrainClient()
+        client._session_cookies = {"brain_session": "in-memory-fixture"}
+        client._session_expires_at = time.time() + 60
+        opener = MagicMock()
+        responses = [
+            urllib.response.addinfourl(io.BytesIO(json.dumps(payload).encode()), {}, "", 200)
+            for payload in (operator_response, field_response)
+        ]
+        opener.open.side_effect = responses
+        client.set_test_opener(opener)
+        settings = {"instrumentType": "EQUITY", "region": "USA", "universe": "TOP3000", "delay": 1}
+        result = client.read_candidate_catalog(settings, field_id="returns", operators=["rank", "ts_sum"])
+        self.assertEqual(result["operators"], [
+            {"name": "rank", "regular_scope": True}, {"name": "ts_sum", "regular_scope": True},
+        ])
+        self.assertEqual(result["field_matches"], [{"id": "returns", "type": "MATRIX", "dataset_id": "fixture_prices"}])
+        requests = [call.args[0] for call in opener.open.call_args_list]
+        self.assertEqual([request.get_method() for request in requests], ["GET", "GET"])
+        self.assertTrue(all(request.get_header("Cookie") for request in requests))
+        scope = urllib.parse.parse_qs(urllib.parse.urlsplit(requests[1].full_url).query)
+        self.assertEqual(scope["region"], ["USA"])
+        self.assertEqual(scope["universe"], ["TOP3000"])
+        self.assertEqual(scope["delay"], ["1"])
+        self.assertEqual(scope["search"], ["returns"])
+        self.assertNotIn("private-fixture", json.dumps(result))
+        self.assertNotIn("in-memory-fixture", json.dumps(result))
+
     def test_read_only_preflight_redacts_account_and_preserves_setting_dependencies(self):
         class PreflightTransport(urllib.request.HTTPSHandler):
             def __init__(self, auth_status, options_status):
