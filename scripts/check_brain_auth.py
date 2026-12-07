@@ -15,6 +15,7 @@ SECURITY GUARANTEES:
 - Strictly adheres to the fail-closed security policy.
 """
 import argparse
+import json
 import sys
 import re
 import subprocess
@@ -115,9 +116,14 @@ def main():
         "--open-persona", action="store_true",
         help="Open a validated challenge and complete the API callback after explicit confirmation.",
     )
-    parser.add_argument(
+    probes = parser.add_mutually_exclusive_group()
+    probes.add_argument(
         "--authentication-only", action="store_true",
         help="Stop after authentication and skip the simulation entitlement probe.",
+    )
+    probes.add_argument(
+        "--simulation-preflight", action="store_true",
+        help="Read account permissions and the simulation settings schema without simulating.",
     )
     args = parser.parse_args()
     if args.open_persona and not sys.stdin.isatty():
@@ -218,6 +224,14 @@ def main():
 
     if args.authentication_only:
         print(f" AUDIT VERDICT: AUTHENTICATED (HTTP {auth_status_code})")
+        return
+
+    if args.simulation_preflight:
+        try:
+            print(json.dumps(client.read_simulation_preflight(), indent=2, allow_nan=False))
+        except Exception as error:
+            print(f"  [-] Simulation preflight failed: {type(error).__name__}")
+            sys.exit(1)
         return
 
     # 4. Simulation API Entitlement Probe

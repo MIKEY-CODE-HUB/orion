@@ -348,3 +348,21 @@ inside the rolling 168-hour window. Existing unverified rows and mock results
 do not contribute. A capacity forecast requires verified sustained completions
 per hour and permitted operating hours. Review the first real simulation and
 authorize a bounded measurement run before considering scheduled workloads.
+
+
+### Read-only preflight after authentication
+
+An authentication-only run ends with its in-memory session. In a separately
+authorized interactive run, use the command below to keep authentication and
+preflight in the same process.
+
+```bash
+env -u ORION_TEST_MODE python3 scripts/check_brain_auth.py --open-persona --simulation-preflight
+```
+
+The preflight reads `GET /authentication` and, if that confirms a session,
+`OPTIONS /simulations`. It reports permission labels and supported setting
+metadata while withholding account IDs and tokens. POST in the Allow header
+indicates that the endpoint advertises the method. Account-specific authorization,
+compatible settings, and verified operator and field access still determine
+whether a candidate can be presented for approval.

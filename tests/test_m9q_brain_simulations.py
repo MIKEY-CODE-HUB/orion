@@ -1216,6 +1216,65 @@ class TestM9QBrainSimulations(unittest.TestCase):
                     self.assertIsInstance(caught.exception, BrainPersonaChallengeRequired)
                     self.assertEqual(caught.exception.browser_url, auth_url + "/persona?inquiry=inq_private-token")
 
+    def test_read_only_preflight_redacts_account_and_preserves_setting_dependencies(self):
+        class PreflightTransport(urllib.request.HTTPSHandler):
+            def __init__(self, auth_status, options_status):
+                super().__init__()
+                self.auth_status = auth_status
+                self.options_status = options_status
+                self.requests = []
+
+            def https_open(self, request):
+                self.requests.append((request.get_method(), urllib.parse.urlsplit(request.full_url).path))
+                headers = email.message.Message()
+                if request.get_method() == "GET":
+                    code = self.auth_status
+                    payload = {
+                        "user": {"id": "fixture-id"}, "token": {"value": "fixture-secret"},
+                        "permissions": ["FIXTURE_PERMISSION", "invalid permission"],
+                    }
+                else:
+                    code = self.options_status
+                    headers["Allow"] = "POST, OPTIONS"
+                    payload = {"actions": {"POST": {"settings": {"children": {
+                        "region": {"choices": [{"value": "USA", "children": {
+                            "universe": {"choices": [{"value": "TOP3000", "label": "private-label"}]},
+                        }}]},
+                    }}}}, "secret": "fixture-secret"}
+                response = urllib.response.addinfourl(
+                    io.BytesIO(json.dumps(payload).encode()), headers, request.full_url, code,
+                )
+                response.msg = "Fixture"
+                return response
+
+        for auth_status, options_status, expected in (
+            (200, 200, "READ_ONLY_METADATA"),
+            (204, 200, "SESSION_UNCONFIRMED"),
+            (200, 403, "SIMULATION_API_UNAUTHORIZED"),
+        ):
+            with self.subTest(expected=expected):
+                transport = PreflightTransport(auth_status, options_status)
+                client = WorldQuantBrainClient()
+                client.set_test_opener(urllib.request.build_opener(transport))
+                with self.assertRaises(BrainSecurityError):
+                    client.read_simulation_preflight()
+                self.assertEqual(transport.requests, [])
+                client._session_cookies = {"brain_session": "fixture"}
+                client._session_expires_at = time.time() + 60
+                result = client.read_simulation_preflight()
+                self.assertEqual(result["status"], expected)
+                sequence = [("GET", "/authentication")]
+                if auth_status == 200:
+                    sequence.append(("OPTIONS", "/simulations"))
+                self.assertEqual(transport.requests, sequence)
+                if expected == "READ_ONLY_METADATA":
+                    self.assertEqual(result["permission_labels"], ["FIXTURE_PERMISSION"])
+                    region = result["post_schema"]["settings"]["children"]["region"]["choices"][0]
+                    self.assertEqual(region["children"]["universe"]["choices"], [{"value": "TOP3000"}])
+                    self.assertNotIn("fixture-secret", json.dumps(result))
+                    self.assertNotIn("fixture-id", json.dumps(result))
+                    self.assertNotIn("private-label", json.dumps(result))
+
     def test_persona_location_uses_the_official_https_response_origin(self):
         api = "https://api.worldquantbrain.com"
         path = "/authentication/persona?inquiry=inq_fixture"

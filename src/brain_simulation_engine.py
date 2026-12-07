@@ -1026,7 +1026,7 @@ class SafeBrainRedirectHandler(urllib.request.HTTPRedirectHandler):
         if (parsed.scheme != original.scheme
                 or parsed.port != original.port or parsed.username is not None):
             raise BrainSecurityError("UNTRUSTED_REDIRECT: BRAIN origin changed.")
-        if req.get_method() != "GET" or original.path.startswith("/simulations/"):
+        if req.get_method() != "GET" or original.path == "/authentication" or original.path.startswith("/simulations/"):
             raise BrainSecurityError("UNEXPECTED_REDIRECT: BRAIN operation refused redirect.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -1339,7 +1339,81 @@ class WorldQuantBrainClient:
             f"Location: {'present (redacted)' if location else 'absent'})."
         )
 
-    def check_simulation_api_entitlement(self, *, authenticate_if_needed: bool = True) -> Dict[str, Any]:
+    @staticmethod
+    def _read_metadata_json(response) -> Any:
+        limit = 1024 * 1024
+        data = response.read(limit + 1)
+        if not data or len(data) > limit:
+            return None
+        try:
+            return json.loads(data)
+        except (ValueError, RecursionError):
+            return None
+
+    @staticmethod
+    def _simulation_schema_summary(payload: Any) -> Dict[str, Any]:
+        """Return only setting metadata, preserving dependencies in nested choices."""
+        schema_keys = {
+            "type", "settings", "regular", "children", "child", "choices", "value",
+            "required", "readOnly", "minValue", "maxValue", "default",
+            "instrumentType", "region", "universe", "delay", "neutralization",
+            "decay", "truncation", "pasteurization", "unitHandling", "nanHandling",
+            "language", "visualization", "testPeriod", "maxTrade", "lookback",
+        }
+
+        def clean(value, depth=0):
+            if depth > 12:
+                return None
+            if isinstance(value, dict):
+                return {key: clean(item, depth + 1) for key, item in value.items()
+                        if key in schema_keys}
+            if isinstance(value, list):
+                return [clean(item, depth + 1) for item in value[:100]]
+            if type(value) in (bool, int, float):
+                return value
+            if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", value):
+                return value
+            return None
+
+        actions = payload.get("actions") if isinstance(payload, dict) else None
+        post = actions.get("POST") if isinstance(actions, dict) else None
+        return clean(post) if isinstance(post, dict) else {}
+
+    def read_simulation_preflight(self) -> Dict[str, Any]:
+        """Check the current API session and inspect its advertised simulation schema."""
+        if not self.is_session_valid():
+            raise BrainSecurityError("Simulation preflight requires an active BRAIN session.")
+        request = urllib.request.Request(f"{self.base_url}/authentication", method="GET")
+        request.add_header("Cookie", "; ".join(f"{k}={v}" for k, v in self._session_cookies.items()))
+        try:
+            with self._get_opener().open(request, timeout=10.0) as response:
+                status = response.status
+                account = self._read_metadata_json(response) if status == 200 else None
+        except urllib.error.HTTPError as error:
+            with error:
+                return {"status": "SESSION_UNCONFIRMED", "authentication_http_status": error.code}
+        if not isinstance(account, dict) or not isinstance(account.get("user"), dict):
+            return {"status": "SESSION_UNCONFIRMED", "authentication_http_status": status}
+
+        permissions = account.get("permissions")
+        available = sorted({item for item in permissions if isinstance(item, str)
+                            and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", item)}) if isinstance(permissions, list) else None
+        entitlement = self.check_simulation_api_entitlement(
+            authenticate_if_needed=False, include_settings=True,
+        )
+        denied = entitlement.get("reason") == "SIMULATION_API_UNAUTHORIZED"
+        return {
+            "status": "SIMULATION_API_UNAUTHORIZED" if denied else "READ_ONLY_METADATA",
+            "authentication_http_status": status,
+            "permission_labels": available,
+            "simulation_options_http_status": entitlement["status_code"],
+            "simulation_post_advertised": entitlement["simulation_endpoint_accessible"],
+            "post_schema": entitlement.get("post_schema", {}),
+        }
+
+    def check_simulation_api_entitlement(
+        self, *, authenticate_if_needed: bool = True, include_settings: bool = False
+    ) -> Dict[str, Any]:
         """
         Probes official BRAIN simulation endpoint with session cookies to check entitlement
         without submitting any simulation or mutating platform state.
@@ -1363,14 +1437,17 @@ class WorldQuantBrainClient:
         opener = self._get_opener()
         try:
             with opener.open(req, timeout=10.0) as resp:
-                allow_header = resp.headers.get("Allow", "")
-                return {
-                    "simulation_endpoint_accessible": resp.status in (200, 204) and "POST" in {
-                        method.strip().upper() for method in allow_header.split(",")
-                    },
+                methods = {method.strip().upper() for method in resp.headers.get("Allow", "").split(",")}
+                result = {
+                    "simulation_endpoint_accessible": resp.status in (200, 204) and "POST" in methods,
                     "status_code": resp.status,
-                    "allowed_methods": allow_header
+                    "allowed_methods": ", ".join(method for method in ("GET", "HEAD", "POST", "OPTIONS")
+                                                 if method in methods),
                 }
+                if include_settings:
+                    payload = self._read_metadata_json(resp) if resp.status == 200 else None
+                    result["post_schema"] = self._simulation_schema_summary(payload)
+                return result
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
                 return {
