@@ -1188,7 +1188,7 @@ class TestM9QBrainSimulations(unittest.TestCase):
     def test_authentication_rejection_metadata_is_redacted(self):
         auth_url = "https://api.worldquantbrain.com/authentication"
         for code, scheme, location, body, expected in (
-            (401, "persona", "/authentication/persona/private-id?token=private-token",
+            (401, "persona", "/authentication/persona?inquiry=inq_private-token",
              b"{}", "PERSONA_VERIFICATION_REQUIRED"),
             (401, "Persona", "//untrusted.example/private-id", b"{}", "PERSONA_CHALLENGE_UNUSABLE"),
             (401, "Bearer private-token", "", b'{"detail":"INVALID_CREDENTIALS"}', "INVALID_CREDENTIALS"),
@@ -1214,7 +1214,105 @@ class TestM9QBrainSimulations(unittest.TestCase):
                 opener.open.assert_called_once()
                 if expected == "PERSONA_VERIFICATION_REQUIRED":
                     self.assertIsInstance(caught.exception, BrainPersonaChallengeRequired)
-                    self.assertEqual(caught.exception.browser_url, auth_url + "/persona/private-id?token=private-token")
+                    self.assertEqual(caught.exception.browser_url, auth_url + "/persona?inquiry=inq_private-token")
+
+    def test_persona_location_uses_the_official_https_response_origin(self):
+        api = "https://api.worldquantbrain.com"
+        path = "/authentication/persona?inquiry=inq_fixture"
+        for location, form in ((path, "relative"), (api + path, "absolute https")):
+            with self.subTest(form=form):
+                challenge = WorldQuantBrainClient._persona_challenge(api + "/authentication", location)
+                self.assertIsInstance(challenge, BrainPersonaChallengeRequired)
+                self.assertEqual(challenge.browser_url, api + path)
+                self.assertIn(f"Location: {form}", str(challenge))
+                self.assertNotIn("inq_fixture", str(challenge))
+
+        rejected = (
+            "http://api.worldquantbrain.com" + path,
+            "https://foreign.example" + path,
+            "https://test@api.worldquantbrain.com" + path,
+            "https://api.worldquantbrain.com:444" + path,
+            "//api.worldquantbrain.com" + path,
+            "https:" + path,
+            "/authentication?inquiry=inq_fixture",
+            path + "&inquiry=inq_duplicate",
+            path + "#fragment",
+            "/authentication/persona?inquiry=",
+            "/authentication/persona?inquiry=inq_%ZZ",
+            "/authentication/persona/",
+        )
+        for location in rejected:
+            with self.subTest(location=location):
+                rejection = WorldQuantBrainClient._persona_challenge(api + "/authentication", location)
+                self.assertNotIsInstance(rejection, BrainPersonaChallengeRequired)
+                self.assertIn("PERSONA_CHALLENGE_UNUSABLE", str(rejection))
+                self.assertNotIn("inq_fixture", str(rejection))
+        rejection = WorldQuantBrainClient._persona_challenge(
+            "http://api.worldquantbrain.com/authentication", path
+        )
+        self.assertIn("response scheme: http", str(rejection))
+        self.assertNotIsInstance(rejection, BrainPersonaChallengeRequired)
+
+    def test_persona_completion_reuses_session_and_refuses_redirects(self):
+        api = "https://api.worldquantbrain.com"
+        path = "/authentication/persona?inquiry=inq_fixture"
+
+        class PersonaTransport(urllib.request.HTTPSHandler):
+            def __init__(self, redirect=None, repeated_challenge=False):
+                super().__init__()
+                self.redirect = redirect
+                self.repeated_challenge = repeated_challenge
+                self.requests = []
+
+            def https_open(self, request):
+                self.requests.append(request)
+                headers = email.message.Message()
+                if len(self.requests) == 1 or self.repeated_challenge:
+                    headers["WWW-Authenticate"] = "persona"
+                    headers["Location"] = path
+                    headers["Set-Cookie"] = "persona_session=fixture; Secure; Path=/authentication"
+                    code = 401
+                elif self.redirect:
+                    headers["Location"] = self.redirect
+                    code = 302
+                else:
+                    headers["Set-Cookie"] = "brain_session=fixture; Secure; Path=/"
+                    code = 201
+                response = urllib.response.addinfourl(io.BytesIO(b"{}"), headers, request.full_url, code)
+                response.msg = "Fixture"
+                return response
+
+        for redirect, approve, repeated in (
+            (None, True, False), (None, False, False), (None, True, True),
+            ("https://foreign.example/callback", True, False),
+            (api + "/different-path", True, False),
+        ):
+            with self.subTest(redirect=redirect, approve=approve, repeated=repeated):
+                transport = PersonaTransport(redirect, repeated)
+                opener = urllib.request.build_opener(
+                    transport, SafeBrainRedirectHandler("api.worldquantbrain.com")
+                )
+                client = WorldQuantBrainClient()
+                client.set_test_opener(opener)
+                confirm = MagicMock(return_value=approve)
+                credentials = {"email": "fixture@example.com", "password": "fixture", "source": "TEST"}
+                if redirect or not approve or repeated:
+                    with self.assertRaises(BrainSecurityError):
+                        client.authenticate(credentials=credentials, confirm_persona=confirm)
+                    self.assertFalse(client.is_session_valid())
+                else:
+                    result = client.authenticate(credentials=credentials, confirm_persona=confirm)
+                    self.assertEqual(result["status_code"], 201)
+                    self.assertTrue(client.is_session_valid())
+                confirm.assert_called_once()
+                self.assertEqual(len(transport.requests), 2 if approve else 1)
+                self.assertEqual(transport.requests[0].full_url, api + "/authentication")
+                if approve:
+                    first, second = transport.requests
+                    self.assertEqual(second.get_method(), "POST")
+                    self.assertEqual(second.full_url, api + path)
+                    self.assertEqual(second.get_header("Authorization"), first.get_header("Authorization"))
+                    self.assertEqual(second.get_header("Cookie"), "persona_session=fixture")
 
     def test_live_approval_is_bound_to_one_exact_payload(self):
         client = WorldQuantBrainClient(rate_limiter=self.rate_limiter)

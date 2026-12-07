@@ -19,6 +19,7 @@ import json
 import socket
 import sqlite3
 import hashlib
+import http.cookiejar
 import secrets
 import threading
 import urllib.request
@@ -26,7 +27,7 @@ import urllib.error
 import urllib.parse
 from pathlib import Path
 from enum import Enum
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple, Callable
 from dataclasses import dataclass, asdict, field
 from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
@@ -55,13 +56,9 @@ class BrainSecurityError(PermissionError):
 class BrainPersonaChallengeRequired(BrainSecurityError):
     """An official BRAIN Persona challenge requires operator verification."""
 
-    def __init__(self, browser_url: str):
+    def __init__(self, browser_url: str, metadata: str):
         self.browser_url = browser_url
-        host = urllib.parse.urlsplit(browser_url).hostname
-        super().__init__(
-            f"PERSONA_VERIFICATION_REQUIRED (HTTP 401; challenge scheme: Persona; "
-            f"Location host: {host}; path and parameters redacted)."
-        )
+        super().__init__(f"PERSONA_VERIFICATION_REQUIRED (HTTP 401; {metadata}).")
 
 
 class BrainValidationError(ValueError):
@@ -1138,11 +1135,15 @@ class WorldQuantBrainClient:
             raise BrainSecurityError("UNTRUSTED_POLL_PATH: Malformed BRAIN receipt URL.") from None
         return poll_url_or_id
 
-    def authenticate(self, force_reauth: bool = False, credentials: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    def authenticate(
+        self, force_reauth: bool = False, credentials: Optional[Dict[str, str]] = None, *,
+        confirm_persona: Optional[Callable[[BrainPersonaChallengeRequired], bool]] = None,
+    ) -> Dict[str, Any]:
         """
         Authenticates with official BRAIN platform using Basic Auth to obtain session cookies.
         Caches only the authenticated session in memory for its valid lifetime (default 2 hours).
         Reuses cached session without re-reading Keychain or repeating credential lookups.
+        An optional operator confirmation permits one Persona POST in the same session.
         """
         if self._test_mock_adapter and os.environ.get("ORION_TEST_MODE") == "1":
             return self._test_mock_adapter.authenticate()
@@ -1190,7 +1191,26 @@ class WorldQuantBrainClient:
 
             self.invalidate_session()
             try:
-                with opener.open(req, timeout=15.0) as resp:
+                try:
+                    response = opener.open(req, timeout=15.0)
+                except urllib.error.HTTPError as error:
+                    if confirm_persona is None or error.code != 401 or self._challenge_scheme(error) != "persona":
+                        raise
+                    with error:
+                        challenge = self._authentication_rejection(error)
+                        if not isinstance(challenge, BrainPersonaChallengeRequired):
+                            raise challenge from None
+                        cookies = http.cookiejar.CookieJar()
+                        cookies.extract_cookies(error, req)
+                    if not confirm_persona(challenge):
+                        raise challenge from None
+                    completion = urllib.request.Request(
+                        challenge.browser_url, data=b"", method="POST", headers=dict(req.header_items())
+                    )
+                    cookies.add_cookie_header(completion)
+                    response = opener.open(completion, timeout=15.0)
+
+                with response as resp:
                     cookie_headers = resp.headers.get_all("Set-Cookie") or []
                     if not cookie_headers and resp.headers.get("Set-Cookie"):
                         cookie_headers = [resp.headers.get("Set-Cookie")]
@@ -1220,7 +1240,8 @@ class WorldQuantBrainClient:
             except urllib.error.HTTPError as e:
                 self.invalidate_session()
                 if e.code in (400, 401, 403, 415, 422):
-                    raise self._authentication_rejection(e, auth_url) from None
+                    with e:
+                        raise self._authentication_rejection(e) from None
                 if e.code == 429:
                     retry_after = self._retry_after(e.headers, 10.0)
                     self.rate_limiter.handle_rate_limit_response(retry_after)
@@ -1248,24 +1269,57 @@ class WorldQuantBrainClient:
         return default
 
     @staticmethod
-    def _authentication_rejection(error, auth_url):
+    def _challenge_scheme(error: urllib.error.HTTPError) -> str:
         challenge = (error.headers.get("WWW-Authenticate") or "").strip().split()
-        scheme = challenge[0].lower() if challenge else ""
+        return challenge[0].lower() if challenge else ""
+
+    @staticmethod
+    def _persona_challenge(response_url: str, location: Optional[str]) -> BrainSecurityError:
+        api_host = "api.worldquantbrain.com"
+        auth_path = "/authentication"
+        persona_path = "/authentication/persona"
+        metadata = "response URL or Location malformed"
+        try:
+            response = urllib.parse.urlsplit(response_url)
+            raw = urllib.parse.urlsplit(location or "")
+            response_scheme = response.scheme if response.scheme in ("http", "https") else "other"
+            location_scheme = raw.scheme if raw.scheme in ("http", "https") else "other"
+            if not location:
+                location_form = "absent"
+            elif raw.scheme:
+                location_form = f"absolute {location_scheme}"
+            elif raw.netloc:
+                location_form = "network-path reference"
+            else:
+                location_form = "relative"
+            metadata = (
+                f"response scheme: {response_scheme}; Location: {location_form}; "
+                f"documented path: {'yes' if raw.path in (persona_path, persona_path[1:]) else 'no'}; "
+                f"query: {'present (redacted)' if raw.query else 'absent'}"
+            )
+            if (response.scheme == "https" and response.hostname == api_host
+                    and response.port in (None, 443) and response.username is None
+                    and response.path in (auth_path, persona_path)
+                    and location and not location.startswith("//")
+                    and (not raw.scheme or (raw.scheme == "https" and raw.netloc))
+                    and not re.search(r"[\x00-\x20\x7f\\#]", location)):
+                target = urllib.parse.urljoin(response_url, location)
+                parsed = urllib.parse.urlsplit(target)
+                if (parsed.scheme == "https" and parsed.hostname == api_host
+                        and parsed.port in (None, 443) and parsed.username is None
+                        and parsed.path == persona_path
+                        and re.fullmatch(r"inquiry=[A-Za-z0-9_-]{1,256}", parsed.query)):
+                    return BrainPersonaChallengeRequired(target, metadata)
+        except (TypeError, ValueError):
+            pass
+        return BrainSecurityError(f"PERSONA_CHALLENGE_UNUSABLE (HTTP 401; {metadata}).")
+
+    @classmethod
+    def _authentication_rejection(cls, error: urllib.error.HTTPError) -> BrainSecurityError:
+        scheme = cls._challenge_scheme(error)
         location = error.headers.get("Location")
         if error.code == 401 and scheme == "persona":
-            try:
-                target = urllib.parse.urljoin(auth_url, location or "")
-                parsed = urllib.parse.urlsplit(target)
-                if (location and parsed.scheme == "https"
-                        and parsed.hostname in {"api.worldquantbrain.com",
-                                                "platform.worldquantbrain.com",
-                                                "withpersona.com", "inquiry.withpersona.com"}
-                        and parsed.port in (None, 443) and parsed.username is None
-                        and target != auth_url):
-                    return BrainPersonaChallengeRequired(target)
-            except ValueError:
-                pass
-            return BrainSecurityError("PERSONA_CHALLENGE_UNUSABLE (HTTP 401; Location missing or untrusted).")
+            return cls._persona_challenge(error.geturl(), location)
 
         try:
             payload = json.loads(error.read(8192))

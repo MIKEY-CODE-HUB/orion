@@ -307,11 +307,20 @@ All functionality is verified by `tests/test_m9q_brain_simulations.py` (22 compr
 
 ## First live simulation and offline research
 
-The authentication audit reads the local Keychain item in memory and makes one sign-in
-request to the official API. Run `python3 scripts/check_brain_auth.py` in an
-interactive macOS terminal. The optional `--open-persona` flag opens a validated
-challenge in the default browser if BRAIN requests one. The audit ends after the
-challenge and keeps its identifying parameters out of the report.
+The authentication audit reads the local Keychain item in memory and sends one
+sign-in POST to the official API. For an operator-authorized, authentication-only
+check, run this in an interactive macOS terminal from the M9-Q worktree:
+
+```bash
+env -u ORION_TEST_MODE python3 scripts/check_brain_auth.py --authentication-only --open-persona
+```
+
+For a Persona challenge, the audit resolves Location against the original HTTPS
+response URL and opens the validated BRAIN API URL in the default browser. Complete
+that challenge, then type `VERIFIED` at the terminal prompt. The audit sends one
+completion POST to the documented Persona endpoint with the same credentials and
+session cookies. It reports only redacted metadata and skips the entitlement probe
+in authentication-only mode.
 
 The recorded live audit returned HTTP 401 with `INVALID_CREDENTIALS`, a Bearer
 challenge scheme, and no Location. Account-specific simulation access, quotas,
