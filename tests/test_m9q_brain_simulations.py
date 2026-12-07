@@ -47,6 +47,7 @@ from brain_simulation_engine import (
     BrainExpressionValidator,
     BrainValidationError,
     BrainSecurityError,
+    BrainPersonaChallengeRequired,
     BrainCredentialsProvider,
     BrainCredentialsMissingError,
     BrainProviderUnavailableError,
@@ -1151,6 +1152,70 @@ class TestM9QBrainSimulations(unittest.TestCase):
     # -------------------------------------------------------------------------
     # Test 24: Single Keychain Read, In-Memory Caching & Interactive Timeout
     # -------------------------------------------------------------------------
+    def test_authentication_rejection_metadata_is_redacted(self):
+        auth_url = "https://api.worldquantbrain.com/authentication"
+        for code, scheme, location, body, expected in (
+            (401, "persona", "/authentication/persona/private-id?token=private-token",
+             b"{}", "PERSONA_VERIFICATION_REQUIRED"),
+            (401, "Persona", "//untrusted.example/private-id", b"{}", "PERSONA_CHALLENGE_UNUSABLE"),
+            (401, "Bearer private-token", "", b'{"detail":"INVALID_CREDENTIALS"}', "INVALID_CREDENTIALS"),
+            (403, "", "", b'{"detail":"private-token"}', "AUTH_ACCESS_DENIED"),
+            (415, "", "", b"{}", "AUTH_FORMAT_UNSUPPORTED"),
+        ):
+            with self.subTest(expected=expected):
+                headers = email.message.Message()
+                headers["WWW-Authenticate"] = scheme
+                if location:
+                    headers["Location"] = location
+                error = urllib.error.HTTPError(auth_url, code, "", headers, io.BytesIO(body))
+                client = WorldQuantBrainClient(rate_limiter=self.rate_limiter)
+                opener = MagicMock()
+                opener.open.side_effect = error
+                client.set_test_opener(opener)
+                credentials = {"email": "fixture@example.com", "password": "fixture", "source": "TEST"}
+                with self.assertRaises(BrainSecurityError) as caught:
+                    client.authenticate(credentials=credentials)
+                self.assertIn(expected, str(caught.exception))
+                self.assertNotIn("private-", str(caught.exception))
+                self.assertFalse(client.is_session_valid())
+                opener.open.assert_called_once()
+                if expected == "PERSONA_VERIFICATION_REQUIRED":
+                    self.assertIsInstance(caught.exception, BrainPersonaChallengeRequired)
+                    self.assertEqual(caught.exception.browser_url, auth_url + "/persona/private-id?token=private-token")
+
+    def test_simulation_receipt_consistency_and_empty_poll_backoff(self):
+        client = WorldQuantBrainClient(rate_limiter=self.rate_limiter)
+
+        class Transport(urllib.request.BaseHandler):
+            def default_open(self, req):
+                headers = email.message.Message()
+                status = 200
+                body = b""
+                if req.full_url.endswith("/authentication"):
+                    headers["Set-Cookie"] = "brain_session=fixture; Path=/"
+                elif req.get_method() == "POST":
+                    status = 201
+                    headers["Location"] = "/simulations/server-id"
+                    body = self.submit_body
+                else:
+                    headers["Retry-After"] = "7"
+                return urllib.response.addinfourl(io.BytesIO(body), headers, req.full_url, code=status)
+
+        transport = Transport()
+        opener = urllib.request.OpenerDirector()
+        opener.add_handler(transport)
+        client.set_test_opener(opener)
+        client.authenticate(credentials={"email": "fixture@example.com", "password": "fixture", "source": "TEST"})
+        transport.submit_body = b""
+        receipt = client.submit_simulation("close", {})
+        self.assertEqual(receipt["simulation_id"], "server-id")
+        self.assertEqual(receipt["poll_url"], "https://api.worldquantbrain.com/simulations/server-id")
+        transport.submit_body = b'{"id":"different-id"}'
+        with self.assertRaisesRegex(BrainAmbiguousSubmissionError, "Conflicting IDs"):
+            client.submit_simulation("close", {})
+        self.assertEqual(client.poll_simulation(receipt["poll_url"]), {"retry_after_sec": 7.0})
+        self.assertGreater(client.rate_limiter.get_status()["retry_after_remaining_sec"], 0)
+
     def test_24_keychain_single_read_in_memory_caching_and_interactive_timeout(self):
         """
         Verify that Keychain is read at most once per process, cached in memory,

@@ -52,6 +52,18 @@ class BrainSecurityError(PermissionError):
     pass
 
 
+class BrainPersonaChallengeRequired(BrainSecurityError):
+    """An official BRAIN Persona challenge requires operator verification."""
+
+    def __init__(self, browser_url: str):
+        self.browser_url = browser_url
+        host = urllib.parse.urlsplit(browser_url).hostname
+        super().__init__(
+            f"PERSONA_VERIFICATION_REQUIRED (HTTP 401; challenge scheme: Persona; "
+            f"Location host: {host}; path and parameters redacted)."
+        )
+
+
 class BrainValidationError(ValueError):
     """Raised when an alpha expression or settings payload fails schema validation."""
     pass
@@ -946,9 +958,11 @@ class BrainRateLimiter:
         """Records HTTP 429 Retry-After delay with randomized jitter."""
         jitter = secrets.randbelow(1000) / 1000.0 * 2.0
         backoff_sec = max(retry_after, 5.0) + jitter
+        self.defer_requests(backoff_sec)
+
+    def defer_requests(self, delay: float):
         with self._lock:
-            self._backoff_until = time.time() + backoff_sec
-            sys.stderr.write(f"[BRAIN_RATE_LIMIT] Backing off for {backoff_sec:.2f}s due to 429 Retry-After.\n")
+            self._backoff_until = max(self._backoff_until, time.time() + delay)
 
     def get_status(self) -> Dict[str, Any]:
         now = time.time()
@@ -978,9 +992,13 @@ class SafeBrainRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         parsed = urllib.parse.urlparse(newurl)
         if parsed.hostname != self.trusted_hostname:
-            raise BrainSecurityError(f"UNTRUSTED_REDIRECT: Redirect to foreign origin '{parsed.netloc}' strictly prohibited.")
-        if parsed.scheme != "https" and not (self.is_test_mode and parsed.hostname in ["127.0.0.1", "localhost"]):
-            raise BrainSecurityError(f"UNTRUSTED_REDIRECT: Redirect to insecure scheme '{parsed.scheme}' strictly prohibited.")
+            raise BrainSecurityError("UNTRUSTED_REDIRECT: BRAIN origin changed.")
+        original = urllib.parse.urlsplit(req.full_url)
+        if (parsed.scheme != original.scheme
+                or parsed.port != original.port or parsed.username is not None):
+            raise BrainSecurityError("UNTRUSTED_REDIRECT: BRAIN origin changed.")
+        if req.get_method() != "GET" or original.path.startswith("/simulations/"):
+            raise BrainSecurityError("UNEXPECTED_REDIRECT: BRAIN operation refused redirect.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -1067,29 +1085,22 @@ class WorldQuantBrainClient:
             return False, f"DNS_FAILED: {str(e)}"
 
     def _validate_poll_url(self, poll_url_or_id: str) -> str:
-        """Validates that a simulation poll target points strictly to trusted BRAIN HTTPS origin (P0.3)."""
-        if not poll_url_or_id.startswith("http://") and not poll_url_or_id.startswith("https://"):
-            clean_id = poll_url_or_id.strip()
-            if not re.match(r"^[a-zA-Z0-9_\-\.]+$", clean_id):
-                raise BrainSecurityError(f"UNTRUSTED_POLL_ID: Malformed simulation ID '{clean_id}'.")
-            return f"{self.base_url}/simulations/{clean_id}"
-
-        parsed = urllib.parse.urlparse(poll_url_or_id)
-        trusted_parsed = urllib.parse.urlparse(self.base_url)
-
-        is_test = os.environ.get("ORION_TEST_MODE") == "1"
-        if parsed.scheme != "https":
-            if not (is_test and parsed.hostname in ["127.0.0.1", "localhost"]):
-                raise BrainSecurityError("UNTRUSTED_POLL_ORIGIN: Insecure HTTP scheme strictly prohibited for BRAIN communication.")
-
-        if parsed.hostname != trusted_parsed.hostname:
-            raise BrainSecurityError(f"UNTRUSTED_POLL_ORIGIN: Hostname '{parsed.hostname}' does not match trusted BRAIN origin '{trusted_parsed.hostname}'.")
-        if parsed.port != trusted_parsed.port:
-            raise BrainSecurityError(f"UNTRUSTED_POLL_ORIGIN: Port '{parsed.port}' does not match trusted BRAIN origin port '{trusted_parsed.port}'.")
-
-        if not parsed.path.startswith("/simulations/"):
-            raise BrainSecurityError(f"UNTRUSTED_POLL_PATH: Path '{parsed.path}' must start with '/simulations/'.")
-
+        """Normalize a simulation ID or validate an exact provider receipt URL."""
+        if self.base_url != BRAIN_BASE_URL and os.environ.get("ORION_TEST_MODE") != "1":
+            raise BrainSecurityError("UNTRUSTED_POLL_ORIGIN: Expected the official BRAIN API origin.")
+        if re.fullmatch(r"[A-Za-z0-9_-]+", poll_url_or_id):
+            return f"{self.base_url}/simulations/{poll_url_or_id}"
+        try:
+            parsed = urllib.parse.urlsplit(poll_url_or_id)
+            trusted = urllib.parse.urlsplit(self.base_url)
+            if (parsed.scheme != trusted.scheme or parsed.netloc != trusted.netloc
+                    or parsed.username is not None):
+                raise BrainSecurityError("UNTRUSTED_POLL_ORIGIN: Unexpected BRAIN origin.")
+            if (not re.fullmatch(r"/simulations/[A-Za-z0-9_-]+/?", parsed.path)
+                    or parsed.query or parsed.fragment):
+                raise BrainSecurityError("UNTRUSTED_POLL_PATH: Expected one BRAIN simulation ID.")
+        except ValueError:
+            raise BrainSecurityError("UNTRUSTED_POLL_PATH: Malformed BRAIN receipt URL.") from None
         return poll_url_or_id
 
     def authenticate(self, force_reauth: bool = False, credentials: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
@@ -1125,6 +1136,9 @@ class WorldQuantBrainClient:
                     "or WORLDQUANT_BRAIN_EMAIL and WORLDQUANT_BRAIN_PASSWORD environment variables."
                 )
 
+            if self.base_url != BRAIN_BASE_URL and os.environ.get("ORION_TEST_MODE") != "1":
+                raise BrainSecurityError("UNTRUSTED_AUTH_ORIGIN: Expected the official BRAIN API origin.")
+
             email = creds["email"]
             password = creds["password"]
             auth_url = f"{self.base_url}/authentication"
@@ -1139,6 +1153,7 @@ class WorldQuantBrainClient:
 
             opener = self._get_opener()
 
+            self.invalidate_session()
             try:
                 with opener.open(req, timeout=15.0) as resp:
                     cookie_headers = resp.headers.get_all("Set-Cookie") or []
@@ -1148,7 +1163,14 @@ class WorldQuantBrainClient:
                         k_v = c.split(";")[0]
                         if "=" in k_v:
                             k, v = k_v.split("=", 1)
-                            self._session_cookies[k.strip()] = v.strip()
+                            if k.strip() and v.strip():
+                                self._session_cookies[k.strip()] = v.strip()
+
+                    if resp.status not in (200, 201) or not self._session_cookies:
+                        self.invalidate_session()
+                        raise BrainSecurityError(
+                            f"AUTH_SESSION_MISSING (HTTP {resp.status}): No usable BRAIN session."
+                        )
 
                     self._session_expires_at = time.time() + 7200.0
                     self._session_account = email
@@ -1162,18 +1184,71 @@ class WorldQuantBrainClient:
                     }
             except urllib.error.HTTPError as e:
                 self.invalidate_session()
-                if e.code == 401 or e.code == 403:
-                    raise BrainSecurityError(f"BLOCKED_ACCESS: WorldQuant BRAIN authentication rejected (HTTP {e.code}). Verify email and password.")
-                elif e.code == 429:
-                    retry_after = float(e.headers.get("Retry-After", 10))
+                if e.code in (400, 401, 403, 415, 422):
+                    raise self._authentication_rejection(e, auth_url) from None
+                if e.code == 429:
+                    retry_after = self._retry_after(e.headers, 10.0)
                     self.rate_limiter.handle_rate_limit_response(retry_after)
-                    raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_RATE_LIMITED: HTTP 429, retry after {retry_after}s.")
-                else:
-                    raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: BRAIN platform HTTP {e.code}: {e.reason}")
+                    raise BrainProviderUnavailableError(
+                        f"BLOCKED_PROVIDER_RATE_LIMITED: HTTP 429, retry after {retry_after}s."
+                    ) from None
+                raise BrainProviderUnavailableError(
+                    f"BLOCKED_PROVIDER_UNAVAILABLE: BRAIN authentication HTTP {e.code}."
+                ) from None
             except BrainSecurityError:
                 raise
             except Exception as e:
-                raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: Connection to {self.base_url} failed: {str(e)}")
+                raise BrainProviderUnavailableError(
+                    f"BLOCKED_PROVIDER_UNAVAILABLE: BRAIN authentication transport ({type(e).__name__})."
+                ) from None
+
+    @staticmethod
+    def _retry_after(headers, default: float) -> float:
+        try:
+            delay = float(headers.get("Retry-After", default))
+            if 0 <= delay < float("inf"):
+                return delay
+        except (TypeError, ValueError):
+            pass
+        return default
+
+    @staticmethod
+    def _authentication_rejection(error, auth_url):
+        challenge = (error.headers.get("WWW-Authenticate") or "").strip().split()
+        scheme = challenge[0].lower() if challenge else ""
+        location = error.headers.get("Location")
+        if error.code == 401 and scheme == "persona":
+            try:
+                target = urllib.parse.urljoin(auth_url, location or "")
+                parsed = urllib.parse.urlsplit(target)
+                if (location and parsed.scheme == "https"
+                        and parsed.hostname in {"api.worldquantbrain.com",
+                                                "platform.worldquantbrain.com",
+                                                "withpersona.com", "inquiry.withpersona.com"}
+                        and parsed.port in (None, 443) and parsed.username is None
+                        and target != auth_url):
+                    return BrainPersonaChallengeRequired(target)
+            except ValueError:
+                pass
+            return BrainSecurityError("PERSONA_CHALLENGE_UNUSABLE (HTTP 401; Location missing or untrusted).")
+
+        try:
+            payload = json.loads(error.read(8192))
+            detail = payload.get("detail") if isinstance(payload, dict) else None
+        except (ValueError, OSError):
+            detail = None
+        outcome = {
+            400: "AUTH_REQUEST_INVALID", 401: "AUTH_UNAUTHORIZED",
+            403: "AUTH_ACCESS_DENIED", 415: "AUTH_FORMAT_UNSUPPORTED",
+            422: "AUTH_REQUEST_INVALID",
+        }[error.code]
+        if error.code == 401 and detail == "INVALID_CREDENTIALS":
+            outcome = "INVALID_CREDENTIALS"
+        scheme = scheme if scheme in {"basic", "bearer"} else ("other" if scheme else "absent")
+        return BrainSecurityError(
+            f"{outcome} (HTTP {error.code}; challenge scheme: {scheme}; "
+            f"Location: {'present (redacted)' if location else 'absent'})."
+        )
 
     def check_simulation_api_entitlement(self) -> Dict[str, Any]:
         """
@@ -1199,7 +1274,9 @@ class WorldQuantBrainClient:
             with opener.open(req, timeout=10.0) as resp:
                 allow_header = resp.headers.get("Allow", "")
                 return {
-                    "simulation_endpoint_accessible": resp.status in [200, 204],
+                    "simulation_endpoint_accessible": resp.status in (200, 204) and "POST" in {
+                        method.strip().upper() for method in allow_header.split(",")
+                    },
                     "status_code": resp.status,
                     "allowed_methods": allow_header
                 }
@@ -1241,25 +1318,31 @@ class WorldQuantBrainClient:
             cookie_str = "; ".join([f"{k}={v}" for k, v in self._session_cookies.items()])
             req.add_header("Cookie", cookie_str)
 
-        trusted_host = urllib.parse.urlparse(self.base_url).hostname or "api.worldquantbrain.com"
         opener = self._get_opener()
 
         try:
             with opener.open(req, timeout=15.0) as resp:
-                poll_url = resp.headers.get("Location")
-                body = resp.read().decode("utf-8")
+                if resp.status not in (200, 201, 202):
+                    raise BrainAmbiguousSubmissionError("Unexpected BRAIN simulation receipt status.")
+                location = resp.headers.get("Location")
+                body = resp.read()
                 data = json.loads(body) if body else {}
-
-                sim_id = data.get("id")
-                if not sim_id and poll_url:
-                    parts = [p for p in urllib.parse.urlparse(poll_url).path.split("/") if p]
-                    if parts and parts[0] == "simulations" and len(parts) > 1:
-                        sim_id = parts[1]
-
-                if not sim_id:
-                    raise BrainPlatformError("UNKNOWN_PROVIDER_RECEIPT: Platform response lacked valid simulation ID and Location header.")
-
-                validated_poll_url = self._validate_poll_url(poll_url or f"{self.base_url}/simulations/{sim_id}")
+                sim_id = data.get("id") if isinstance(data, dict) else None
+                if sim_id is not None and (not isinstance(sim_id, str)
+                                           or not re.fullmatch(r"[A-Za-z0-9_-]+", sim_id)):
+                    raise BrainAmbiguousSubmissionError("Malformed BRAIN simulation ID.")
+                if not location and not sim_id:
+                    raise BrainAmbiguousSubmissionError("UNKNOWN_PROVIDER_RECEIPT: Missing BRAIN simulation ID.")
+                try:
+                    validated_poll_url = self._validate_poll_url(
+                        urllib.parse.urljoin(req.full_url, location) if location else sim_id
+                    )
+                except BrainSecurityError:
+                    raise BrainAmbiguousSubmissionError("Untrusted BRAIN simulation receipt URL.") from None
+                location_id = urllib.parse.urlsplit(validated_poll_url).path.rstrip("/").rsplit("/", 1)[-1]
+                if sim_id is not None and sim_id != location_id:
+                    raise BrainAmbiguousSubmissionError("Conflicting IDs in BRAIN simulation receipt.")
+                sim_id = location_id
 
                 return {
                     "simulation_id": sim_id,
@@ -1268,16 +1351,17 @@ class WorldQuantBrainClient:
                 }
         except urllib.error.HTTPError as e:
             if e.code == 429:
-                retry_after = float(e.headers.get("Retry-After", 10))
+                retry_after = self._retry_after(e.headers, 10.0)
                 self.rate_limiter.handle_rate_limit_response(retry_after)
-                raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_RATE_LIMITED: HTTP 429, retry after {retry_after}s.")
-            raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: Simulation submit failed (HTTP {e.code}): {e.reason}")
-        except (socket.timeout, TimeoutError) as e:
-            raise BrainAmbiguousSubmissionError(f"Ambiguous submission timeout: Request sent to BRAIN, but response timed out before confirmation: {e}")
-        except (BrainPlatformError, BrainSecurityError):
+            if 400 <= e.code < 500:
+                raise BrainProviderUnavailableError(f"BRAIN simulation request rejected (HTTP {e.code}).") from None
+            raise BrainAmbiguousSubmissionError(f"BRAIN simulation receipt uncertain (HTTP {e.code}).") from None
+        except BrainAmbiguousSubmissionError:
             raise
         except Exception as e:
-            raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: Submit error: {str(e)}")
+            raise BrainAmbiguousSubmissionError(
+                f"BRAIN simulation receipt uncertain ({type(e).__name__})."
+            ) from None
         finally:
             self.rate_limiter.release()
 
@@ -1287,6 +1371,10 @@ class WorldQuantBrainClient:
             return self._test_mock_adapter.poll_simulation(poll_url_or_id)
 
         validated_url = self._validate_poll_url(poll_url_or_id)
+        cooldown = self.rate_limiter.get_status()["retry_after_remaining_sec"]
+        if cooldown > 0:
+            return {"status": "RUNNING", "retry_after_sec": cooldown}
+
 
         req = urllib.request.Request(validated_url, method="GET")
         req.add_header("User-Agent", "Orion-BRAIN-Agent/1.0")
@@ -1294,22 +1382,32 @@ class WorldQuantBrainClient:
             cookie_str = "; ".join([f"{k}={v}" for k, v in self._session_cookies.items()])
             req.add_header("Cookie", cookie_str)
 
-        trusted_host = urllib.parse.urlparse(self.base_url).hostname or "api.worldquantbrain.com"
         opener = self._get_opener()
 
         try:
             with opener.open(req, timeout=15.0) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                body = resp.read()
+                data = json.loads(body) if body else {}
+                if not isinstance(data, dict):
+                    raise BrainProviderUnavailableError("Unexpected BRAIN polling response.")
+                delay = self._retry_after(resp.headers, 0.0)
+                if delay:
+                    data["retry_after_sec"] = delay
+                    self.rate_limiter.defer_requests(delay)
                 return data
         except urllib.error.HTTPError as e:
             if e.code == 429:
-                retry_after = float(e.headers.get("Retry-After", 5))
-                self.rate_limiter.handle_rate_limit_response(retry_after)
-            raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: Polling HTTP {e.code}: {e.reason}")
-        except BrainSecurityError:
+                delay = self._retry_after(e.headers, 5.0)
+                self.rate_limiter.handle_rate_limit_response(delay)
+                return {"status": "RUNNING", "retry_after_sec": max(delay, 5.0)}
+            if e.code in (401, 403):
+                self.invalidate_session()
+                raise BrainSecurityError(f"BRAIN polling access denied (HTTP {e.code}).") from None
+            raise BrainProviderUnavailableError(f"BRAIN polling failed (HTTP {e.code}).") from None
+        except (BrainSecurityError, BrainProviderUnavailableError):
             raise
         except Exception as e:
-            raise BrainProviderUnavailableError(f"BLOCKED_PROVIDER_UNAVAILABLE: Polling error: {str(e)}")
+            raise BrainProviderUnavailableError(f"BRAIN polling failed ({type(e).__name__}).") from None
 
     def submit_alpha_for_review(self, record: AlphaSimulationRecord) -> Dict[str, Any]:
         """
@@ -1439,7 +1537,7 @@ class BrainSimulationWorker:
                 record.status = SimulationStatus.RUNNING.value
                 self.queue.update_simulation_submission(record.alpha_id, sim_id, poll_url)
             except BrainAmbiguousSubmissionError as e:
-                # Network timed out after POST sent; record as AMBIGUOUS to prevent duplicate compute
+                # Stop on an unconfirmed POST outcome to prevent duplicate compute
                 record.status = SimulationStatus.AMBIGUOUS_RECONCILIATION_REQUIRED.value
                 record.error_message = f"AMBIGUOUS_SUBMISSION: {str(e)}"
                 record.completed_at = now_iso
@@ -1507,12 +1605,10 @@ class BrainSimulationWorker:
             if p_status in ["COMPLETE", "COMPLETED", "DONE", "SUCCESS"]:
                 # Ingest terminal results
                 res_dict = poll_res.get("result") or poll_res.get("metrics") or poll_res
-                record.sharpe = float(res_dict.get("sharpe", 0.0) or 0.0)
-                record.fitness = float(res_dict.get("fitness", 0.0) or 0.0)
-                record.turnover = float(res_dict.get("turnover", 0.0) or 0.0)
-                record.drawdown = float(res_dict.get("drawdown", 0.0) or 0.0)
-                record.margin = float(res_dict.get("margin", 0.0) or 0.0)
-                record.returns = float(res_dict.get("returns", 0.0) or 0.0)
+                for name in ("sharpe", "fitness", "turnover", "drawdown", "margin", "returns"):
+                    value = res_dict.get(name)
+                    if value is not None:
+                        setattr(record, name, float(value))
                 record.metrics = res_dict
                 record.checks = poll_res.get("checks", {})
 
@@ -1535,8 +1631,12 @@ class BrainSimulationWorker:
                 self.queue.save_result(record)
                 return record
 
-            # In progress (QUEUED, RUNNING, PENDING)
-            time.sleep(self.poll_interval_sec)
+            delay = max(self.poll_interval_sec, poll_res.get("retry_after_sec", 0.0))
+            if delay >= 55:
+                # Leave the genuine receipt available for a later, deliberate resume.
+                return record
+            if poll_count < max_polls:
+                time.sleep(delay)
 
         return record
 

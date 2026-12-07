@@ -14,10 +14,9 @@ SECURITY GUARANTEES:
 - NEVER queues, executes, or submits simulations or Alphas.
 - Strictly adheres to the fail-closed security policy.
 """
-import os
+import argparse
 import sys
 import re
-import json
 import subprocess
 from pathlib import Path
 from datetime import datetime, timezone
@@ -32,6 +31,7 @@ from brain_simulation_engine import (
     BrainCredentialsProvider,
     WorldQuantBrainClient,
     BrainSecurityError,
+    BrainPersonaChallengeRequired,
     BrainProviderUnavailableError,
     BrainCredentialsMissingError
 )
@@ -94,6 +94,12 @@ def check_keychain_metadata() -> dict:
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Verify BRAIN authentication without submitting a simulation.")
+    parser.add_argument(
+        "--open-persona", action="store_true",
+        help="Open a validated identity challenge in the default browser if BRAIN requires it.",
+    )
+    args = parser.parse_args()
     print("=" * 72)
     print(" ORION Milestone M9-Q: WorldQuant BRAIN Authentication & Entitlement Audit")
     print("=" * 72)
@@ -116,12 +122,7 @@ def main():
     print(f"  [+] Created At (cdat): {meta['created_at']}")
     print(f"  [+] Modified At (mdat): {meta['modified_at']}")
 
-    if meta["is_rotated"]:
-        print(f"  [+] Rotation Status: VERIFIED (Modified {meta['modified_at']})")
-    else:
-        print("  [!] Rotation Status: UNROTATED (mdat matches cdat: 20261115121814Z)")
-        print("      WARNING: The previously exposed password appears not to have been rotated.")
-        print("      Please ensure the credential has been rotated in WorldQuant BRAIN.")
+    print("  [+] Keychain item timestamps describe metadata changes only.")
 
     # 2. Credential Retrieval via Orion Provider
     print("\n[STEP 2/4] Reading Credentials via BrainCredentialsProvider...")
@@ -130,7 +131,7 @@ def main():
     creds = None
     try:
         # Permit interactive user-initiated audit with sufficient 30s timeout and single read
-        creds = BrainCredentialsProvider.get_credentials(interactive=True)
+        creds = BrainCredentialsProvider._get_from_keychain(interactive=True)
     except Exception as e:
         print(f"  [-] Credential lookup failed: {str(e)}")
 
@@ -144,7 +145,6 @@ def main():
 
     print(f"  [+] Successfully acquired credentials from source: {creds.get('source')}")
     print(f"  [+] Account: {mask_email(creds.get('email'))}")
-    print("  [+] Password: [REDACTED - Length verified, zero secrets printed]")
 
     # 3. Single Authentication Request to Official BRAIN API
     print("\n[STEP 3/4] Performing ONE Live Authentication Request to BRAIN API...")
@@ -165,6 +165,21 @@ def main():
         session_info = client.get_session_info()
         print(f"  [+] In-Memory Session Valid: {session_info.get('session_active')}")
         print(f"  [+] Session TTL: {session_info.get('expires_in_sec')}s")
+    except BrainPersonaChallengeRequired as challenge:
+        auth_err = str(challenge)
+        print(f"  [!] {auth_err}")
+        print("  [!] Complete the official identity challenge in a trusted browser.")
+        if args.open_persona:
+            import webbrowser
+
+            try:
+                opened = webbrowser.open(challenge.browser_url)
+            except Exception:
+                opened = False
+            if not opened:
+                print("  [-] The browser could not be opened.")
+        else:
+            print("  [!] Use --open-persona in an interactive terminal to open a validated challenge.")
     except BrainSecurityError as bse:
         auth_err = str(bse)
         print(f"  [-] Authentication Rejected: {auth_err}")
@@ -172,8 +187,8 @@ def main():
         auth_err = str(bpue)
         print(f"  [-] Platform Unavailable: {auth_err}")
     except Exception as e:
-        auth_err = str(e)
-        print(f"  [-] Unexpected Error: {auth_err}")
+        auth_err = type(e).__name__
+        print(f"  [-] Unexpected Error: {type(e).__name__}")
 
     if not auth_success:
         print("\n" + "=" * 72)
@@ -195,7 +210,7 @@ def main():
         if methods:
             print(f"  [+] Permitted HTTP Methods: {methods}")
     except Exception as e:
-        print(f"  [-] Entitlement probe failed: {str(e)}")
+        print(f"  [-] Entitlement probe failed: {type(e).__name__}")
 
     # Summary Report
     print("\n" + "=" * 72)
@@ -203,16 +218,14 @@ def main():
     print("=" * 72)
     print(f" Account:                   {account_masked}")
     print(f" Keychain Credential:       PRESENT & ACCESSIBLE")
-    print(f" Password Rotation Status:  {'ROTATED' if meta['is_rotated'] else 'UNROTATED (ACTION REQUIRED)'}")
     print(f" API Authentication:        {'AUTHENTICATED (HTTP ' + str(auth_status_code) + ')' if auth_success else 'FAILED'}")
     if entitlement_result:
-        sim_auth = "AUTHORISED" if entitlement_result.get("simulation_endpoint_accessible") else "UNAUTHORISED"
+        sim_auth = "POST ADVERTISED" if entitlement_result.get("simulation_endpoint_accessible") else "UNCONFIRMED"
         print(f" Simulation API Entitlement: {sim_auth} (HTTP {entitlement_result.get('status_code')})")
     else:
         print(f" Simulation API Entitlement: UNCONFIRMED")
     print(" In-Flight Simulations:     0 (Zero simulations executed or queued)")
     print(" Alpha Submissions:         0 (Zero alphas submitted)")
-    print(" Standing PR Status:        PR #35 DRAFT (Strictly unmerged)")
     print("=" * 72)
 
 
