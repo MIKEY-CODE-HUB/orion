@@ -731,6 +731,7 @@ class TestM9QBrainSimulations(unittest.TestCase):
                 self.base_url = base_url
                 self.post_count = 0
                 self.poll_count = 0
+                self.alpha_reads = 0
                 self.received_auth_header = None
                 self.received_cookie = None
 
@@ -769,19 +770,24 @@ class TestM9QBrainSimulations(unittest.TestCase):
                         body = json.dumps({
                             "id": "sim_wire_abc999",
                             "status": "COMPLETE",
-                            "result": {
-                                "sharpe": 1.62,
-                                "fitness": 1.35,
-                                "turnover": 0.12,
-                                "drawdown": 0.08,
-                                "margin": 0.04,
-                                "returns": 0.22
-                            }
+                            "alpha": "alpha_fixture"
                         }).encode("utf-8")
                     m["Content-Length"] = str(len(body))
                     resp = urllib.response.addinfourl(io.BytesIO(body), m, url, code=200)
                     resp.msg = "OK"
                     return resp
+
+                if url == f"{self.base_url}/alphas/alpha_fixture" and method == "GET":
+                    self.alpha_reads += 1
+                    body = json.dumps({
+                        "id": "alpha_fixture",
+                        "is": {
+                            "sharpe": 1.62, "fitness": 1.35, "turnover": 0.12,
+                            "drawdown": 0.08, "margin": 0.04, "returns": 0.22,
+                            "checks": [{"name": "LOW_SHARPE", "result": "PASS", "value": 1.62}],
+                        },
+                    }).encode("utf-8")
+                    return urllib.response.addinfourl(io.BytesIO(body), m, url, code=200)
 
                 resp = urllib.response.addinfourl(io.BytesIO(b"Not Found"), m, url, code=404)
                 resp.msg = "Not Found"
@@ -796,10 +802,11 @@ class TestM9QBrainSimulations(unittest.TestCase):
 
         # Configure test environment credentials
         with patch.dict(os.environ, {"WORLDQUANT_BRAIN_EMAIL": "test_consultant@wqbrain.com", "WORLDQUANT_BRAIN_PASSWORD": "dummy"}):
+            unrelated, _ = self.queue.enqueue_alpha("rank(returns)", priority=9)
             rec, _ = self.queue.enqueue_alpha("rank(close) * ts_rank(volume, 20)")
             worker = BrainSimulationWorker(queue=self.queue, client=wire_client, poll_interval_sec=0.01)
 
-            completed_rec = worker.process_one()
+            completed_rec = worker.process_one(alpha_id=rec.alpha_id)
             self.assertIsNotNone(completed_rec)
             self.assertEqual(completed_rec.status, SimulationStatus.COMPLETED.value)
             self.assertEqual(completed_rec.platform_simulation_id, "sim_wire_abc999")
@@ -810,6 +817,9 @@ class TestM9QBrainSimulations(unittest.TestCase):
             persisted = self.queue.get_simulation(rec.alpha_id)
             self.assertEqual(persisted.status, SimulationStatus.COMPLETED.value)
             self.assertEqual(persisted.sharpe, 1.62)
+            self.assertEqual(persisted.checks, [{"name": "LOW_SHARPE", "result": "PASS", "value": 1.62}])
+            self.assertEqual(self.queue.get_simulation(unrelated.alpha_id).status, SimulationStatus.QUEUED.value)
+            self.assertEqual(transport.alpha_reads, 1)
 
             # Verify wire contract details
             self.assertIsNotNone(transport.received_auth_header)

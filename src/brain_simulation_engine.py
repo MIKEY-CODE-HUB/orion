@@ -20,6 +20,7 @@ import socket
 import sqlite3
 import hashlib
 import http.cookiejar
+import math
 import secrets
 import threading
 import urllib.request
@@ -495,7 +496,7 @@ class AlphaSimulationRecord:
     margin: Optional[float] = None
     returns: Optional[float] = None
     metrics: Dict[str, Any] = field(default_factory=dict)
-    checks: Dict[str, bool] = field(default_factory=dict)
+    checks: Dict[str, Any] | List[Dict[str, Any]] = field(default_factory=dict)
     is_shortlisted: bool = False
     submission_status: str = "NOT_SUBMITTED"
     provenance: str = SimulationProvenance.UNVERIFIED.value
@@ -661,7 +662,10 @@ class DurableSimulationQueue:
                 )
                 return record, False
 
-    def claim_batch(self, worker_id: str, batch_size: int = 3, lease_duration: float = 60.0) -> List[AlphaSimulationRecord]:
+    def claim_batch(
+        self, worker_id: str, batch_size: int = 3, lease_duration: float = 60.0, *,
+        alpha_id: Optional[str] = None,
+    ) -> List[AlphaSimulationRecord]:
         """Atomically claims next QUEUED alphas for processing."""
         if self._emergency_stop_active:
             return []
@@ -678,10 +682,10 @@ class DurableSimulationQueue:
                 cur = conn.cursor()
                 cur.execute("""
                     SELECT * FROM brain_simulation_queue
-                    WHERE status = ?
+                    WHERE status = ? AND (? IS NULL OR alpha_id = ?)
                     ORDER BY priority DESC, created_at ASC
                     LIMIT ?
-                """, (SimulationStatus.QUEUED.value, batch_size))
+                """, (SimulationStatus.QUEUED.value, alpha_id, alpha_id, batch_size))
                 rows = cur.fetchall()
 
                 for row in rows:
@@ -1026,7 +1030,8 @@ class SafeBrainRedirectHandler(urllib.request.HTTPRedirectHandler):
         if (parsed.scheme != original.scheme
                 or parsed.port != original.port or parsed.username is not None):
             raise BrainSecurityError("UNTRUSTED_REDIRECT: BRAIN origin changed.")
-        if req.get_method() != "GET" or original.path == "/authentication" or original.path.startswith("/simulations/"):
+        if (req.get_method() != "GET" or original.path == "/authentication"
+                or original.path.startswith(("/simulations/", "/alphas/"))):
             raise BrainSecurityError("UNEXPECTED_REDIRECT: BRAIN operation refused redirect.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -1608,6 +1613,31 @@ class WorldQuantBrainClient:
         except Exception as e:
             raise BrainProviderUnavailableError(f"BRAIN polling failed ({type(e).__name__}).") from None
 
+    def get_simulated_alpha(self, alpha_id: str) -> Dict[str, Any]:
+        """Retrieve the generated Alpha via a single authenticated, read-only request."""
+        if not isinstance(alpha_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", alpha_id):
+            raise BrainSecurityError("BRAIN result has a malformed Alpha ID.")
+        if not self.is_session_valid():
+            raise BrainSecurityError("BRAIN result retrieval requires an active session.")
+        if self.rate_limiter.get_status()["retry_after_remaining_sec"] > 0:
+            raise BrainProviderUnavailableError("BRAIN result retrieval is under server backoff.")
+        request = urllib.request.Request(f"{self.base_url}/alphas/{alpha_id}", method="GET")
+        request.add_header("Cookie", "; ".join(f"{k}={v}" for k, v in self._session_cookies.items()))
+        try:
+            with self._get_opener().open(request, timeout=15.0) as response:
+                payload = self._read_metadata_json(response) if response.status == 200 else None
+        except urllib.error.HTTPError as error:
+            if error.code == 429:
+                self.rate_limiter.handle_rate_limit_response(self._retry_after(error.headers, 5.0))
+            if error.code in (401, 403):
+                self.invalidate_session()
+            raise BrainProviderUnavailableError(f"BRAIN Alpha details rejected (HTTP {error.code}).") from None
+        except (OSError, ValueError) as error:
+            raise BrainProviderUnavailableError(f"BRAIN Alpha details unavailable ({type(error).__name__}).") from None
+        if not isinstance(payload, dict) or payload.get("id") != alpha_id:
+            raise BrainSecurityError("BRAIN Alpha details did not match the simulation's Alpha ID.")
+        return payload
+
     def submit_alpha_for_review(self, record: AlphaSimulationRecord) -> Dict[str, Any]:
         """
         Submits an approved, qualified alpha to the platform for consultant review.
@@ -1689,7 +1719,7 @@ class BrainSimulationWorker:
         self.worker_id = worker_id or f"worker_{secrets.token_hex(4)}"
         self.poll_interval_sec = poll_interval_sec
 
-    def process_one(self) -> Optional[AlphaSimulationRecord]:
+    def process_one(self, *, alpha_id: Optional[str] = None) -> Optional[AlphaSimulationRecord]:
         """Claims and executes exactly one queued or recovered simulation."""
         if self.queue._emergency_stop_active:
             return None
@@ -1698,7 +1728,9 @@ class BrainSimulationWorker:
         self.queue.recover_abandoned_leases()
 
         # 2. Claim next available alpha
-        claimed = self.queue.claim_batch(worker_id=self.worker_id, batch_size=1, lease_duration=60.0)
+        claimed = self.queue.claim_batch(
+            worker_id=self.worker_id, batch_size=1, lease_duration=60.0, alpha_id=alpha_id,
+        )
         if not claimed:
             return None
 
@@ -1809,7 +1841,7 @@ class BrainSimulationWorker:
 
             p_status = str(poll_res.get("status", "")).upper()
 
-            if p_status in ["COMPLETE", "COMPLETED", "DONE", "SUCCESS"]:
+            if p_status in {"COMPLETE", "COMPLETED", "DONE", "SUCCESS"} or (p_status == "WARNING" and poll_res.get("alpha")):
                 if poll_res.get("id") not in (None, record.platform_simulation_id):
                     record.status = SimulationStatus.AMBIGUOUS_RECONCILIATION_REQUIRED.value
                     record.error_message = "POLL_RECEIPT_ID_MISMATCH"
@@ -1819,24 +1851,16 @@ class BrainSimulationWorker:
                     record.provenance = SimulationProvenance.SYNTHETIC_TEST_FIXTURE.value
                 elif self.client.is_session_valid():
                     record.provenance = SimulationProvenance.AUTHENTICATED_TERMINAL.value
-                # Ingest terminal results
-                res_dict = poll_res.get("result") or poll_res.get("metrics") or poll_res
-                for name in ("sharpe", "fitness", "turnover", "drawdown", "margin", "returns"):
-                    value = res_dict.get(name)
-                    if value is not None:
-                        setattr(record, name, float(value))
-                record.metrics = res_dict
-                record.checks = poll_res.get("checks", {})
-
-                record.is_shortlisted, _ = CandidateEvaluator.evaluate_alpha(res_dict)
-
+                record.raw_receipt = poll_res
+                if p_status == "WARNING":
+                    record.error_message = "PLATFORM_WARNING"
+                self._collect_simulation_metrics(record, poll_res)
                 record.status = SimulationStatus.COMPLETED.value
                 record.completed_at = datetime.now(timezone.utc).isoformat()
-                record.raw_receipt = poll_res
                 self.queue.save_result(record)
                 return record
 
-            elif p_status in ["ERROR", "FAILED", "REJECTED"]:
+            elif p_status in {"ERROR", "FAIL", "FAILED", "REJECTED", "TIMEOUT", "CANCELLED", "WARNING"}:
                 record.status = SimulationStatus.FAILED.value
                 record.error_message = poll_res.get("message") or poll_res.get("error") or "Platform simulation failed"
                 record.completed_at = datetime.now(timezone.utc).isoformat()
@@ -1852,6 +1876,36 @@ class BrainSimulationWorker:
                 time.sleep(delay)
 
         return record
+
+    def _collect_simulation_metrics(self, record: AlphaSimulationRecord, receipt: Dict[str, Any]) -> None:
+        metrics = receipt.get("result") or receipt.get("metrics") or receipt
+        checks = receipt.get("checks", {})
+        if receipt.get("alpha"):
+            try:
+                alpha = self.client.get_simulated_alpha(receipt["alpha"])
+            except (BrainProviderUnavailableError, BrainSecurityError) as error:
+                record.error_message = str(error)
+            else:
+                in_sample = alpha.get("is")
+                if isinstance(in_sample, dict):
+                    metrics = {key: value for key, value in in_sample.items() if key != "checks"}
+                    checks = in_sample.get("checks", checks)
+                else:
+                    record.error_message = "BRAIN Alpha details did not include in-sample results."
+        if not isinstance(metrics, dict):
+            return
+        metric_names = ("sharpe", "fitness", "turnover", "drawdown", "margin", "returns")
+        for name in metric_names:
+            value = metrics.get(name)
+            if type(value) in (int, float) and math.isfinite(value):
+                setattr(record, name, value)
+        record.metrics = {} if metrics is receipt else metrics
+        record.checks = checks if isinstance(checks, (list, dict)) else {}
+        local_metrics = {name: getattr(record, name) for name in metric_names}
+        sub_sharpe = metrics.get("sub_universe_sharpe")
+        if type(sub_sharpe) in (int, float) and math.isfinite(sub_sharpe):
+            local_metrics["sub_universe_sharpe"] = sub_sharpe
+        record.is_shortlisted, _ = CandidateEvaluator.evaluate_alpha(local_metrics)
 
     def run_batch(self, max_count: int = 10) -> int:
         """Processes up to max_count simulations."""
