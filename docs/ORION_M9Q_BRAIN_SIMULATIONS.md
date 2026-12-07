@@ -393,3 +393,32 @@ Review the account settings schema and explicit single-simulation authorization
 before asking for a separate simulation approval. An empty field result from
 the bounded search leaves availability unresolved. Local validation and the
 catalog lookup do not evaluate Consultant qualification.
+
+### Interactive first simulation
+
+Run this from an interactive macOS terminal when ready to check the account and
+review exactly one simulation:
+
+```bash
+cd /private/tmp/orion-m9q-first
+env -u ORION_TEST_MODE .venv/bin/python scripts/check_brain_auth.py --first-live-simulation
+```
+
+The command reads the Keychain credential and uses the same in-memory BRAIN
+session for Persona completion, the account preflight, catalog verification, and
+the approved request. Each verdict reports its API source and HTTP status.
+Schema verification follows the instrument and region dependencies; missing
+descriptors, ambiguous catalog responses, and unverified settings block the POST.
+
+When the verdicts pass, type `VERIFIED` only if BRAIN's signed-in account
+documentation or Support confirms your account can create a single simulation
+through the API. Then review the payload and type `YES` only to approve that
+simulation. An authenticated OPTIONS response describes settings and the
+advertised method. It does not establish Consultant qualification or replace the
+account authorization check.
+
+The SQLite ledger records an uncertain outcome before the POST and retains the
+platform simulation ID before polling. Polling observes Retry-After and stops
+after 100 checks or a ten-minute polling budget. A duplicate or ambiguous ledger
+record is a stop condition. Reconcile it using BRAIN history or the recorded
+simulation ID. The command does not formally submit an Alpha.

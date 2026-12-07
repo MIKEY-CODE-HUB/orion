@@ -159,6 +159,119 @@ def first_candidate_preview() -> dict:
     }
 
 
+def first_candidate_verdicts(preview: dict, preflight: dict, catalog: dict) -> tuple[dict[str, str], list[str]]:
+    """Evaluate the exact candidate against context-dependent POST and catalog metadata."""
+    verified, unsupported, unknown = "VERIFIED", "UNSUPPORTED", "UNKNOWN"
+    settings = preview["payload"]["settings"]
+    scope = dict(settings, type=preview["payload"]["type"])
+
+    def descriptor_verdict(spec, expected):
+        if not isinstance(spec, dict):
+            return unknown
+        if spec.get("readOnly") is True:
+            return unsupported
+        choices = spec.get("choices")
+        for _ in range(4):
+            if not isinstance(choices, dict):
+                break
+            if len(choices) != 1:
+                return unknown
+            dependency, scoped = next(iter(choices.items()))
+            if dependency not in scope or not isinstance(scoped, dict):
+                return unknown
+            selector = str(scope[dependency])
+            if selector not in scoped:
+                return unsupported
+            choices = scoped[selector]
+        if isinstance(choices, list):
+            values = [item["value"] for item in choices if isinstance(item, dict) and "value" in item]
+            if choices and len(values) != len(choices):
+                return unknown
+            matched = any(type(value) is type(expected) and value == expected for value in values)
+            return verified if matched else unsupported
+        if choices is not None:
+            return unknown
+        kind = spec.get("type")
+        if kind == "boolean":
+            return verified if type(expected) is bool else unsupported
+        if kind in {"integer", "float", "decimal", "number"} and type(expected) in (float, int):
+            if kind == "integer" and type(expected) is not int:
+                return unsupported
+            for key, below in (("minValue", True), ("maxValue", False)):
+                boundary = spec.get(key)
+                if boundary is not None and type(boundary) not in (int, float):
+                    return unknown
+                if boundary is not None and (expected < boundary if below else expected > boundary):
+                    return unsupported
+            return verified
+        return unknown
+
+    session_status = preflight.get("authentication_http_status")
+    session = unknown
+    if preflight.get("status") in {"READ_ONLY_METADATA", "SIMULATION_API_UNAUTHORIZED"} and session_status == 200:
+        session = verified
+    elif session_status in {204, 401, 403}:
+        session = unsupported
+
+    post = preflight.get("post_schema") or {}
+    settings_spec = post.get("settings") or {}
+    specs = settings_spec.get("children") or settings_spec.get("child") or {}
+    if not isinstance(specs, dict):
+        specs = {}
+    setting_checks = {key: descriptor_verdict(specs.get(key), value) for key, value in settings.items()}
+    setting_checks["type"] = descriptor_verdict(post.get("type"), scope["type"])
+    regular = post.get("regular")
+    if isinstance(regular, dict) and regular.get("readOnly") is True:
+        setting_checks["regular"] = unsupported
+    elif not isinstance(regular, dict) or regular.get("type") not in {"string", "field"}:
+        setting_checks["regular"] = unknown
+    for container, submitted in ((post, preview["payload"]), (specs, settings)):
+        for key, spec in container.items():
+            if (isinstance(spec, dict) and spec.get("required") is True
+                    and spec.get("readOnly") is not True and key not in submitted):
+                setting_checks[f"required {key}"] = unsupported
+    if preflight.get("simulation_options_http_status") in {401, 403}:
+        setting_checks["POST action"] = unsupported
+    elif not preflight.get("simulation_post_advertised"):
+        setting_checks["POST action"] = unknown
+    values = setting_checks.values()
+    aggregate = unsupported if unsupported in values else unknown if unknown in values else verified
+
+    verdicts = {
+        "API session": session, "Simulation settings": aggregate,
+        "Region USA": setting_checks["region"], "Universe TOP3000": setting_checks["universe"],
+        "Delay 1": setting_checks["delay"], "INDUSTRY neutralization": setting_checks["neutralization"],
+    }
+    for name in preview["analysis"]["unique_operators"]:
+        matches = [item.get("regular_scope") for item in catalog.get("operators", []) if item["name"] == name]
+        if catalog.get("operators_http_status") in {401, 403} or matches == [False]:
+            verdicts[f"Operator {name}"] = unsupported
+        elif catalog.get("operators_http_status") == 200 and matches == [True]:
+            verdicts[f"Operator {name}"] = verified
+        elif not matches and catalog.get("operator_catalog_complete"):
+            verdicts[f"Operator {name}"] = unsupported
+        else:
+            verdicts[f"Operator {name}"] = unknown
+
+    fields = catalog.get("field_matches", [])
+    scope_matches = catalog.get("field_scope") == {
+        key: settings[key] for key in ("instrumentType", "region", "universe", "delay")
+    }
+    if catalog.get("fields_http_status") in {401, 403}:
+        verdicts["Field returns"] = unsupported
+    elif scope_matches and catalog.get("fields_http_status") == 200 and len(fields) == 1:
+        field = fields[0]
+        if field.get("id") == "returns" and field.get("type") == "MATRIX" and field.get("dataset_id"):
+            verdicts["Field returns"] = verified
+        elif field.get("type") in {"VECTOR", "GROUP"}:
+            verdicts["Field returns"] = unsupported
+        else:
+            verdicts["Field returns"] = unknown
+    else:
+        verdicts["Field returns"] = unknown
+    return verdicts, [f"{name} {result}" for name, result in setting_checks.items() if result != verified]
+
+
 def generate_candidates(profile: ResearchProfile) -> list[dict]:
     """Return a small deterministic catalog using the supplied field and operator access."""
     candidates = []

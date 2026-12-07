@@ -767,7 +767,7 @@ class DurableSimulationQueue:
                     WHERE alpha_id = ?
                 """, (platform_sim_id, poll_url, SimulationStatus.RUNNING.value, now_iso, alpha_id))
 
-    def recover_abandoned_leases(self) -> int:
+    def recover_abandoned_leases(self, *, alpha_id: Optional[str] = None) -> int:
         """Recovers expired or interrupted leases back to QUEUED."""
         now = time.time()
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -778,8 +778,9 @@ class DurableSimulationQueue:
                     UPDATE brain_simulation_queue
                     SET status = ?, lease_worker = NULL, lease_expires_at = NULL,
                         retry_count = retry_count + 1, updated_at = ?
-                    WHERE status = ? AND lease_expires_at < ?
-                """, (SimulationStatus.QUEUED.value, now_iso, SimulationStatus.RUNNING.value, now))
+                    WHERE status = ? AND lease_expires_at < ? AND (? IS NULL OR alpha_id = ?)
+                """, (SimulationStatus.QUEUED.value, now_iso, SimulationStatus.RUNNING.value, now,
+                      alpha_id, alpha_id))
                 recovered = cur.rowcount
                 conn.commit()
                 return recovered
@@ -1365,14 +1366,19 @@ class WorldQuantBrainClient:
             "instrumentType", "region", "universe", "delay", "neutralization",
             "decay", "truncation", "pasteurization", "unitHandling", "nanHandling",
             "language", "visualization", "testPeriod", "maxTrade", "lookback",
+            "simulationMode", "maxPosition",
         }
 
-        def clean(value, depth=0):
-            if depth > 12:
+        def clean(value, depth=0, context=False):
+            if depth > 16:
                 return None
             if isinstance(value, dict):
-                return {key: clean(item, depth + 1) for key, item in value.items()
-                        if key in schema_keys}
+                return {key: clean(item, depth + 1, key == "choices" or context and key != "value")
+                        for key, item in value.items()
+                        if key in schema_keys
+                        or context and re.fullmatch(r"[A-Z0-9_]{1,32}", key)
+                        or isinstance(item, dict) and item.get("required") is True
+                        and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}", key)}
             if isinstance(value, list):
                 return [clean(item, depth + 1) for item in value[:100]]
             if type(value) in (bool, int, float):
@@ -1439,7 +1445,10 @@ class WorldQuantBrainClient:
                     return error.code, None
 
         operator_status, operator_payload = read("/operators")
-        catalog = {"operators_http_status": operator_status, "operators": [], "field_matches": []}
+        catalog = {
+            "operators_http_status": operator_status, "operators": [], "field_matches": [],
+            "operator_catalog_complete": operator_status == 200 and isinstance(operator_payload, list),
+        }
         if operator_status != 200 or not isinstance(operator_payload, list):
             return catalog
         for row in operator_payload:
@@ -1518,7 +1527,9 @@ class WorldQuantBrainClient:
                     "status_code": e.code,
                     "reason": "SIMULATION_API_UNAUTHORIZED"
                 }
-            raise BrainProviderUnavailableError(f"Entitlement probe failed (HTTP {e.code}): {e.reason}")
+            if include_settings:
+                return {"simulation_endpoint_accessible": False, "status_code": e.code, "post_schema": {}}
+            raise BrainProviderUnavailableError(f"Entitlement probe failed (HTTP {e.code}).") from None
         except Exception as e:
             raise BrainProviderUnavailableError(f"Entitlement probe failed: {str(e)}")
 
@@ -1602,6 +1613,9 @@ class WorldQuantBrainClient:
                 if sim_id is not None and sim_id != location_id:
                     raise BrainAmbiguousSubmissionError("Conflicting IDs in BRAIN simulation receipt.")
                 sim_id = location_id
+                delay = self._retry_after(resp.headers, 0.0)
+                if delay:
+                    self.rate_limiter.defer_requests(delay)
 
                 return {
                     "simulation_id": sim_id,
@@ -1612,7 +1626,7 @@ class WorldQuantBrainClient:
             if e.code == 429:
                 retry_after = self._retry_after(e.headers, 10.0)
                 self.rate_limiter.handle_rate_limit_response(retry_after)
-            if 400 <= e.code < 500:
+            if 400 <= e.code < 500 and e.code != 408:
                 raise BrainProviderUnavailableError(f"BRAIN simulation request rejected (HTTP {e.code}).") from None
             raise BrainAmbiguousSubmissionError(f"BRAIN simulation receipt uncertain (HTTP {e.code}).") from None
         except BrainAmbiguousSubmissionError:
@@ -1770,20 +1784,26 @@ class BrainSimulationWorker:
         queue: DurableSimulationQueue,
         client: WorldQuantBrainClient,
         worker_id: Optional[str] = None,
-        poll_interval_sec: float = 2.0
+        poll_interval_sec: float = 2.0,
+        poll_budget_sec: float = 600.0,
     ):
         self.queue = queue
         self.client = client
         self.worker_id = worker_id or f"worker_{secrets.token_hex(4)}"
         self.poll_interval_sec = poll_interval_sec
+        self.poll_budget_sec = poll_budget_sec
 
-    def process_one(self, *, alpha_id: Optional[str] = None) -> Optional[AlphaSimulationRecord]:
+    def process_one(
+        self, *, alpha_id: Optional[str] = None, require_active_session: bool = False
+    ) -> Optional[AlphaSimulationRecord]:
         """Claims and executes exactly one queued or recovered simulation."""
         if self.queue._emergency_stop_active:
             return None
+        if require_active_session and not self.client.is_session_valid():
+            raise BrainSecurityError("Session expired before the approved simulation.")
 
         # 1. Recover abandoned leases before claiming
-        self.queue.recover_abandoned_leases()
+        self.queue.recover_abandoned_leases(alpha_id=alpha_id)
 
         # 2. Claim next available alpha
         claimed = self.queue.claim_batch(
@@ -1793,9 +1813,11 @@ class BrainSimulationWorker:
             return None
 
         record = claimed[0]
-        return self._execute_simulation_lifecycle(record)
+        return self._execute_simulation_lifecycle(record, require_active_session=require_active_session)
 
-    def _execute_simulation_lifecycle(self, record: AlphaSimulationRecord) -> AlphaSimulationRecord:
+    def _execute_simulation_lifecycle(
+        self, record: AlphaSimulationRecord, *, require_active_session: bool = False
+    ) -> AlphaSimulationRecord:
         """Executes the simulation lifecycle with crash recovery and ambiguous timeout handling."""
         now_iso = datetime.now(timezone.utc).isoformat()
 
@@ -1809,14 +1831,12 @@ class BrainSimulationWorker:
         # If platform_simulation_id is already set (e.g. worker crashed after POST), skip POST and resume polling!
         if not record.platform_simulation_id:
             try:
-                if not BrainCredentialsProvider.is_configured():
-                    record.status = SimulationStatus.FAILED.value
-                    record.error_message = "BLOCKED_ACCESS: WorldQuant BRAIN credentials not configured."
-                    record.completed_at = now_iso
-                    self.queue.save_result(record)
-                    return record
-
-                self.client.authenticate()
+                if not self.client.is_session_valid():
+                    if require_active_session:
+                        raise BrainSecurityError("Session expired before the approved simulation.")
+                    if not BrainCredentialsProvider.is_configured():
+                        raise BrainCredentialsMissingError("BLOCKED_ACCESS: WorldQuant BRAIN credentials not configured.")
+                    self.client.authenticate()
                 if (os.environ.get("ORION_TEST_MODE") != "1"
                         and not self.queue.mark_submission_unconfirmed(record.alpha_id, self.worker_id)):
                     raise BrainSecurityError("BRAIN submission lease is unavailable.")
@@ -1835,7 +1855,7 @@ class BrainSimulationWorker:
                 record.completed_at = now_iso
                 self.queue.save_result(record)
                 return record
-            except BrainSecurityError as e:
+            except (BrainSecurityError, BrainCredentialsMissingError) as e:
                 record.status = SimulationStatus.FAILED.value
                 record.error_message = f"SECURITY_DENIAL: {str(e)}"
                 record.completed_at = now_iso
@@ -1857,14 +1877,18 @@ class BrainSimulationWorker:
         # Step 3: Polling Loop with Lease Heartbeats
         poll_target = record.poll_url or record.platform_simulation_id
         if os.environ.get("ORION_TEST_MODE") != "1" and not self.client.is_session_valid():
+            if require_active_session:
+                return record
             try:
                 self.client.authenticate()
             except (BrainSecurityError, BrainCredentialsMissingError, BrainProviderUnavailableError):
                 return record
         max_polls = 100
         poll_count = 0
+        deadline = time.monotonic() + self.poll_budget_sec
 
-        while record.status == SimulationStatus.RUNNING.value and poll_count < max_polls:
+        while (record.status == SimulationStatus.RUNNING.value
+               and poll_count < max_polls and time.monotonic() < deadline):
             poll_count += 1
 
             # Check emergency stop
@@ -1887,9 +1911,7 @@ class BrainSimulationWorker:
             try:
                 poll_res = self.client.poll_simulation(poll_target)
             except BrainProviderUnavailableError:
-                # Obey rate limiting / 429
-                time.sleep(self.poll_interval_sec)
-                continue
+                poll_res = {"status": "RUNNING"}
             except Exception as e:
                 record.status = SimulationStatus.FAILED.value
                 record.error_message = f"POLLING_ERROR: {str(e)}"
@@ -1927,11 +1949,12 @@ class BrainSimulationWorker:
                 return record
 
             delay = max(self.poll_interval_sec, poll_res.get("retry_after_sec", 0.0))
-            if delay >= 55:
-                # Leave the genuine receipt available for a later, deliberate resume.
+            if poll_count >= max_polls or time.monotonic() + delay >= deadline:
                 return record
-            if poll_count < max_polls:
-                time.sleep(delay)
+            if delay >= 45:
+                if not self.queue.heartbeat_lease(record.alpha_id, self.worker_id, extend_sec=delay + 30):
+                    return record
+            time.sleep(delay)
 
         return record
 

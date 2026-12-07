@@ -16,9 +16,11 @@ SECURITY GUARANTEES:
 """
 import argparse
 import json
-import sys
+import os
 import re
+import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -28,9 +30,12 @@ SRC_DIR = ORION_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from brain_research import first_candidate_preview
+from brain_research import first_candidate_preview, first_candidate_verdicts
 from brain_simulation_engine import (
     BrainCredentialsProvider,
+    BrainSimulationWorker,
+    DurableSimulationQueue,
+    SimulationStatus,
     WorldQuantBrainClient,
     BrainSecurityError,
     BrainPersonaChallengeRequired,
@@ -111,6 +116,139 @@ def confirm_persona(challenge: BrainPersonaChallengeRequired) -> bool:
         return False
 
 
+def first_live_simulation() -> int:
+    """Run one interactive simulation through the existing authenticated client and ledger."""
+    preview = first_candidate_preview()
+    payload = preview["payload"]
+    settings = payload["settings"]
+    client = WorldQuantBrainClient()
+    preflight, catalog = {}, {}
+    blocked = None
+    try:
+        credentials = BrainCredentialsProvider._get_from_keychain(interactive=True)
+        if credentials:
+            client.authenticate(credentials=credentials, confirm_persona=confirm_persona)
+            preflight = client.read_simulation_preflight()
+            if preflight.get("simulation_post_advertised") and preflight.get("post_schema"):
+                catalog = client.read_candidate_catalog(
+                    settings, field_id="returns", operators=preview["analysis"]["unique_operators"],
+                )
+        else:
+            blocked = "BRAIN Keychain credential unavailable."
+    except (BrainSecurityError, BrainProviderUnavailableError) as error:
+        # Client authentication errors are sanitized. Catalog errors can include transport details.
+        status = re.search(r"HTTP (\d{3})", str(error))
+        blocked = f"Read-only preflight stopped (HTTP {status[1]})." if status else "Read-only preflight failed."
+    except (OSError, ValueError):
+        blocked = "Read-only preflight failed."
+
+    verdicts, setting_issues = first_candidate_verdicts(preview, preflight, catalog)
+    for name, verdict in verdicts.items():
+        if name == "API session":
+            source, status = "GET /authentication", preflight.get("authentication_http_status")
+        elif name.startswith("Operator "):
+            source, status = "GET /operators", catalog.get("operators_http_status")
+        elif name == "Field returns":
+            source, status = "scoped GET /data-fields", catalog.get("fields_http_status")
+        else:
+            source, status = "OPTIONS /simulations", preflight.get("simulation_options_http_status")
+        print(f"{name}: {verdict} ({source}, HTTP {status if status is not None else 'unavailable'})")
+
+    print("\nProposed POST /simulations payload")
+    print(json.dumps(payload, indent=2))
+    print(preview["hypothesis"])
+    print(preview["first_run_risk"])
+    print("Local syntax passed. Two operator occurrences and one unique field.")
+    print("Consultant qualification UNKNOWN. Account/category rules and any operator or field minimums,")
+    print("coverage, Sharpe, Fitness, turnover, concentration, sub-universe robustness and correlation checks remain unresolved.")
+    unresolved = [name for name, verdict in verdicts.items() if verdict != "VERIFIED"]
+    if blocked or unresolved:
+        print(blocked or f"Simulation stopped. Unresolved evidence: {', '.join(unresolved)}.")
+        if setting_issues and preflight.get("post_schema"):
+            print(f"Settings evidence gaps: {', '.join(setting_issues)}.")
+        return 1
+
+    # OPTIONS advertises supported request metadata. The account holder must independently
+    # verify single-simulation API authorization when the platform doesn't explicitly confirm it.
+    print("Single-simulation account authorization: UNKNOWN (OPTIONS metadata alone).")
+    try:
+        permission = input(
+            "Type VERIFIED only if BRAIN's signed-in account documentation or Support confirms single API simulation access: "
+        )
+        if permission.strip() != "VERIFIED":
+            print("Simulation stopped. Single-simulation account authorization remains UNKNOWN.")
+            return 1
+        print("Single-simulation account authorization: VERIFIED (operator-confirmed account evidence).")
+        if input("Send exactly one simulation with the payload shown above? YES/NO: ").strip() != "YES":
+            print("Simulation declined.")
+            return 0
+    except (EOFError, KeyboardInterrupt):
+        print("\nSimulation declined.")
+        return 0
+
+    try:
+        client.approve_single_simulation(payload["regular"], settings, account_permission_verified=True)
+        queue = DurableSimulationQueue()
+        record, duplicate = queue.enqueue_alpha(payload["regular"], settings)
+        if duplicate:
+            print(f"Existing ledger record {record.alpha_id}: {record.status}. No new POST.")
+            if record.platform_simulation_id:
+                print(f"Platform simulation ID: {record.platform_simulation_id}")
+            return 1
+        if record.expression != payload["regular"] or record.settings != settings:
+            print("Simulation stopped. The ledger payload differs from the approved payload.")
+            return 1
+        result = BrainSimulationWorker(queue, client, poll_interval_sec=5.0).process_one(
+            alpha_id=record.alpha_id, require_active_session=True,
+        )
+    except (BrainProviderUnavailableError, BrainSecurityError) as error:
+        status = re.search(r"HTTP (\d{3})", str(error))
+        print(f"Simulation stopped (HTTP {status[1]})." if status else "Simulation stopped. Session or POST capability unconfirmed.")
+        return 1
+    except (OSError, sqlite3.Error):
+        print("Simulation ledger error. Check the ledger and BRAIN history before any further attempt.")
+        return 1
+    except KeyboardInterrupt:
+        print("\nInterrupted. Check the simulation ledger before any further attempt.")
+        return 1
+    if result is None:
+        print("Simulation stopped. The selected ledger record was unavailable.")
+        return 1
+    print(f"Ledger record {result.alpha_id}: {result.status}")
+    if result.platform_simulation_id:
+        print(f"Platform simulation ID: {result.platform_simulation_id}")
+    if result.status == SimulationStatus.AMBIGUOUS_RECONCILIATION_REQUIRED.value:
+        print("Reconciliation required. Check BRAIN simulation history before any further attempt.")
+    if result.error_message:
+        status = re.search(r"HTTP (\d{3})", result.error_message)
+        if status:
+            reason = {
+                "400": "payload rejected", "401": "session unauthorized",
+                "403": "account access denied", "429": "platform rate or quota limit",
+            }.get(status[1], "see the simulation ledger")
+            print(f"Platform response: HTTP {status[1]} ({reason}).")
+        elif result.status == SimulationStatus.COMPLETED.value:
+            print("Platform reported a warning or complete result details were unavailable.")
+    if result.status == SimulationStatus.RUNNING.value and result.platform_simulation_id:
+        print("Polling paused. Resume by the persisted simulation ID without creating a new simulation.")
+    if result.status == SimulationStatus.COMPLETED.value:
+        metrics = {name: getattr(result, name) for name in
+                   ("sharpe", "fitness", "turnover", "returns", "drawdown", "margin")
+                   if getattr(result, name) is not None}
+        checks = []
+        for item in result.checks if isinstance(result.checks, list) else []:
+            if isinstance(item, dict) and all(isinstance(item.get(key), str)
+                    and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", item[key]) for key in ("name", "result")):
+                check = {key: item[key] for key in ("name", "result")}
+                for key in ("value", "limit"):
+                    if type(item.get(key)) in (int, float):
+                        check[key] = item[key]
+                checks.append(check)
+        print(json.dumps({"platform_metrics": metrics, "platform_checks": checks}, indent=2))
+        return 0
+    return 1
+
+
 def main():
     parser = argparse.ArgumentParser(description="Verify BRAIN authentication without submitting a simulation.")
     parser.add_argument(
@@ -134,7 +272,15 @@ def main():
         "--first-candidate-catalog", action="store_true",
         help="Authenticate, read the preflight, and look up the proposed candidate's field and operators.",
     )
+    probes.add_argument(
+        "--first-live-simulation", action="store_true",
+        help="Verify and review one simulation in the current session before asking for approval.",
+    )
     args = parser.parse_args()
+    if args.first_live_simulation:
+        if not sys.stdin.isatty() or os.environ.get("ORION_TEST_MODE") == "1":
+            parser.error("--first-live-simulation requires an interactive terminal outside test mode.")
+        sys.exit(first_live_simulation())
     if args.first_candidate_preview:
         print(json.dumps(first_candidate_preview(), indent=2, allow_nan=False))
         return
