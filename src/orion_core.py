@@ -449,8 +449,11 @@ def create_research_document(topic):
         )
         full_doc = header + content
         doc_path.write_text(full_doc, encoding="utf-8")
-        subprocess.run(["/usr/bin/open", str(doc_path)], check=False)
-        return f"I have compiled the comprehensive research document on '{clean_topic}', Sir. Saved to Documents/{doc_path.name} and opened on your screen."
+        from web_researcher import open_saved_report
+        presentation = open_saved_report(doc_path)
+        if presentation == "artifact_unavailable":
+            return "The saved research report is unavailable, Sir."
+        return f"Research document saved to Documents/{doc_path.name} (presentation: {presentation}), Sir."
     except Exception as e:
         return f"Research document generation encountered an issue, Sir: {e}"
 

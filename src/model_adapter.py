@@ -9,6 +9,8 @@ Supports:
 - Structured tool-calling contract schemas
 - Automatic fallback and telemetry logging
 """
+import asyncio
+import ipaddress
 import os
 import time
 import json
@@ -17,6 +19,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, asdict
 from typing import List, Dict, Optional, Any, Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # Add src to path
 SRC_DIR = Path(__file__).resolve().parent
@@ -107,6 +110,14 @@ class BaseModelProvider(ABC):
         pass
 
 
+class PrivateModelConfigurationError(ValueError):
+    pass
+
+
+class InvalidModelResponse(ValueError):
+    pass
+
+
 class OllamaModelProvider(BaseModelProvider):
     """Local edge model provider via Ollama HTTP API."""
 
@@ -123,44 +134,75 @@ class OllamaModelProvider(BaseModelProvider):
         except Exception:
             return False
 
-    def generate(self, request: ModelRequest) -> ModelResponse:
-        t0 = time.time()
-        model = request.model_name or self.default_model
-
-        payload = {
-            "model": model,
-            "messages": [m.to_dict() for m in request.messages],
+    def _chat_payload(self, request):
+        return {
+            "model": request.model_name or self.default_model,
+            "messages": [message.to_dict() for message in request.messages],
             "stream": False,
-            "options": {
-                "temperature": request.temperature,
-                "num_predict": request.max_tokens,
-            },
+            "options": {"temperature": request.temperature, "num_predict": request.max_tokens},
         }
 
-        try:
-            resp = httpx.post(
-                f"{self.host}/api/chat",
-                json=payload,
-                timeout=self.timeout_sec,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            latency = time.time() - t0
-            msg = data.get("message", {})
+    def _chat_response(self, data, model, started):
+        message = data.get("message", {})
+        return ModelResponse(
+            content=message.get("content", ""),
+            role=message.get("role", "assistant"),
+            model_name=model,
+            provider_name=self.name,
+            usage={
+                "prompt_tokens": data.get("prompt_eval_count", 0),
+                "completion_tokens": data.get("eval_count", 0),
+            },
+            latency_sec=round(time.monotonic() - started, 3),
+        )
 
-            return ModelResponse(
-                content=msg.get("content", ""),
-                role=msg.get("role", "assistant"),
-                model_name=model,
-                provider_name=self.name,
-                usage={
-                    "prompt_tokens": data.get("prompt_eval_count", 0),
-                    "completion_tokens": data.get("eval_count", 0),
-                },
-                latency_sec=round(latency, 3),
-            )
-        except Exception as e:
-            raise RuntimeError(f"Ollama inference failed: {e}")
+    def generate(self, request: ModelRequest) -> ModelResponse:
+        started = time.monotonic()
+        payload = self._chat_payload(request)
+        try:
+            response = httpx.post(f"{self.host}/api/chat", json=payload, timeout=self.timeout_sec)
+            response.raise_for_status()
+            return self._chat_response(response.json(), payload["model"], started)
+        except Exception as exc:
+            raise RuntimeError(f"Ollama inference failed: {exc}") from exc
+
+    async def generate_local_bounded(self, request: ModelRequest, *, deadline: float, context_tokens: int):
+        """Private assistant transport. One loopback call with an absolute deadline."""
+        started = time.monotonic()
+        try:
+            host = urlsplit(self.host)
+            address = ipaddress.ip_address(host.hostname or "")
+            valid_port = host.port is not None and host.port > 0
+        except ValueError:
+            raise PrivateModelConfigurationError("Invalid private Ollama address") from None
+        if not address.is_loopback or host.scheme != "http" or host.username is not None or host.password is not None:
+            raise PrivateModelConfigurationError("Private assistant requires an HTTP loopback Ollama address")
+        if not valid_port or host.path not in {"", "/"} or host.query or host.fragment:
+            raise PrivateModelConfigurationError("Invalid private Ollama endpoint")
+        payload = self._chat_payload(request)
+        payload["options"]["num_ctx"] = context_tokens
+        body = bytearray()
+        async with asyncio.timeout(deadline):
+            async with httpx.AsyncClient(
+                trust_env=False, timeout=deadline, headers={"Accept-Encoding": "identity"},
+            ) as client:
+                async with client.stream("POST", f"{self.host.rstrip('/')}/api/chat", json=payload) as response:
+                    response.raise_for_status()
+                    if response.headers.get("Content-Encoding", "identity") != "identity":
+                        raise InvalidModelResponse("Unexpected provider response encoding")
+                    async for chunk in response.aiter_raw(chunk_size=8192):
+                        if len(body) + len(chunk) > 64 * 1024:
+                            raise InvalidModelResponse("Provider response exceeds limit")
+                        body.extend(chunk)
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            raise InvalidModelResponse("Invalid Ollama JSON response") from None
+        if not isinstance(data, dict) or data.get("done") is not True or not isinstance(data.get("message"), dict):
+            raise InvalidModelResponse("Incomplete Ollama response")
+        if data["message"].get("tool_calls"):
+            raise InvalidModelResponse("Unexpected tool request in text-only conversation")
+        return self._chat_response(data, payload["model"], started)
 
 
 class OpenAICompatibleProvider(BaseModelProvider):

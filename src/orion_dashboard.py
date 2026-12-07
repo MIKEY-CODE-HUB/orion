@@ -10,17 +10,21 @@ import time
 import json
 import shutil
 import subprocess
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 import hmac
+import ipaddress
 
 import secrets
 import asyncio
 import time
 import urllib.parse
-from typing import Set, Dict, Any, List, Optional
-from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect, HTTPException
+from typing import Annotated, Set, Dict, Any, List, Literal, Optional
+from fastapi import Depends, FastAPI, Query, Request, Response, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 import psutil
 
 # Add scripts directory to path
@@ -38,7 +42,7 @@ import diagnostic_engine
 import task_orchestrator
 import capability_backlog
 from orion_m4_templates import CONSOLE_HTML, WORKBENCH_HTML
-from durable_task_store import durable_task_store
+from durable_task_store import durable_task_store, OwnedTaskNotFound, TaskRequestConflict
 from filesystem_policy import filesystem_policy
 import orion_session
 import antigravity_bridge
@@ -49,6 +53,11 @@ import capability_expansion
 import language_intelligence
 import ml_experimentation
 import brain_simulation_engine
+from assistant_service import DocumentNotFound, MAX_QUERY, MAX_UPLOAD, configured_assistant_service
+from assistant_memory import AssistantRecordNotFound, MAX_MEMORY_VALUE, MAX_MESSAGE
+from assistant_requests import AssistantInput, AssistantTaskInput, ResearchInput
+from telegram_state import configured_telegram_state
+from orion_session import AssistantSession
 
 TOKEN_FILE = Path.home() / ".openjarvis/.state/dashboard_token"
 if not TOKEN_FILE.exists():
@@ -198,7 +207,17 @@ def check_dashboard_auth(request: Request) -> bool:
 
 is_authenticated = check_dashboard_auth
 
-app = FastAPI(title="ORION HUD Command Centre")
+@asynccontextmanager
+async def dashboard_lifespan(app):
+    worker = asyncio.create_task(assistant_service().supervisor.run())
+    try:
+        yield
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+app = FastAPI(title="ORION HUD Command Centre", lifespan=dashboard_lifespan)
 
 ALLOWED_ORIGIN_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "testserver"}
 
@@ -289,7 +308,10 @@ async def security_and_origin_middleware(request: Request, call_next):
         if not validate_request_origin(request):
             return JSONResponse({"error": "Forbidden: CSRF / Cross-Site origin validation failed."}, status_code=403)
 
-    return await call_next(request)
+    response = await call_next(request)
+    if request.url.path.startswith("/api/m10/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 HTML_DASHBOARD = """
 <!DOCTYPE html>
@@ -1297,6 +1319,15 @@ async def m4_cancel_task(task_id: str, request: Request):
     await broadcast_m4_event({"type": "task_updated", "task": updated_task})
     return JSONResponse({"success": ok, "task_id": task_id})
 
+async def stop_owned_assistant_tasks():
+    try:
+        await run_in_threadpool(assistant_service().supervisor.store.emergency_stop)
+    except Exception:
+        security_audit.log_security_event(
+            "M10_QUEUE_STOP_FAILED", "ERROR", "M10_ASSISTANT", {}, "legacy_stop_preserved",
+        )
+
+
 @app.post("/api/m4/emergency_stop")
 async def m4_emergency_stop(request: Request):
     """
@@ -1329,6 +1360,7 @@ async def m4_emergency_stop(request: Request):
     task_orchestrator.save_queue(queue)
     
     orion_core.interrupt_speech()
+    await stop_owned_assistant_tasks()
     
     msg = f"EMERGENCY STOP INVOKED: Terminated {terminated_workers} worker processes, cancelled {cancelled_count} durable tasks, voice silenced."
     await broadcast_m4_event({
@@ -1887,6 +1919,7 @@ async def m6_emergency_stop(request: Request):
     if not is_authenticated(request):
         raise HTTPException(status_code=401, detail="Unauthorized")
     res = engineering_org.engineering_workflow_engine.emergency_stop()
+    await stop_owned_assistant_tasks()
     await broadcast_m4_event({
         "type": "emergency_stop",
         "state": "EMERGENCY_STOP",
@@ -1960,6 +1993,397 @@ def get_authenticated_principal(request: Request) -> str:
             return matched_principal
 
     raise HTTPException(status_code=401, detail="Unauthorized: No valid session or token.")
+
+# M10 project names are private namespaces underneath the authenticated principal.
+def assistant_principal(request: Request) -> str:
+    if request.headers.get("X-Orion-Authority-Token") or not check_dashboard_auth(request):
+        raise HTTPException(status_code=401, detail="Dashboard session or credential required")
+    return get_authenticated_principal(request)
+
+
+assistant_service = configured_assistant_service
+
+
+def assistant_project(project: str = Query("personal", pattern=r"^[a-zA-Z0-9_-]{1,64}$")):
+    return project
+
+
+document_work_slots = asyncio.Semaphore(2)
+document_prefix = "/api/m10/documents"
+
+
+async def run_document_work(action, *args):
+    if document_work_slots.locked():
+        raise HTTPException(status_code=503, detail="Document service busy")
+    async with document_work_slots:
+        return await execute_document_work(action, *args)
+
+
+async def execute_document_work(action, *args):
+    try:
+        return await run_in_threadpool(action, *args)
+    except DocumentNotFound:
+        raise HTTPException(status_code=404, detail="Document not found") from None
+    except AssistantRecordNotFound:
+        raise HTTPException(status_code=404, detail="Assistant record not found") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+async def read_assistant_request(request, limit):
+    data = bytearray()
+    try:
+        async with asyncio.timeout(15):
+            async for chunk in request.stream():
+                if len(data) + len(chunk) > limit:
+                    raise HTTPException(status_code=413, detail="Request exceeds the size limit")
+                data.extend(chunk)
+    except TimeoutError:
+        raise HTTPException(status_code=408, detail="Request body timed out") from None
+    return bytes(data)
+
+
+async def index_document(request, principal, project, name, document_id=None):
+    if document_work_slots.locked():
+        raise HTTPException(status_code=503, detail="Document service busy")
+    async with document_work_slots:
+        data = await read_assistant_request(request, MAX_UPLOAD)
+        return await execute_document_work(
+            assistant_service().index, principal, project, name, data, document_id
+        )
+
+
+@app.post(document_prefix, status_code=201)
+async def upload_document(
+    request: Request, name: str = Query(min_length=1, max_length=180),
+    principal: str = Depends(assistant_principal), project: str = Depends(assistant_project),
+):
+    return await index_document(request, principal, project, name)
+
+
+@app.put(document_prefix + "/{document_id}")
+async def replace_document(
+    document_id: str, request: Request, name: str = Query(min_length=1, max_length=180),
+    principal: str = Depends(assistant_principal), project: str = Depends(assistant_project),
+):
+    return await index_document(request, principal, project, name, document_id)
+
+
+@app.get(document_prefix)
+async def list_documents(
+    response: Response, principal: str = Depends(assistant_principal), project: str = Depends(assistant_project),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return await run_document_work(assistant_service().list_documents, principal, project)
+
+
+@app.delete(document_prefix + "/{document_id}", status_code=204)
+async def delete_document(
+    document_id: str, principal: str = Depends(assistant_principal),
+    project: str = Depends(assistant_project),
+):
+    await run_document_work(assistant_service().delete, principal, project, document_id)
+    return Response(status_code=204)
+
+
+class DocumentQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(min_length=1, max_length=MAX_QUERY)
+
+
+@app.post("/api/m10/assistant/documents/answer")
+async def answer_document_question(
+    request: Request, response: Response, principal: str = Depends(assistant_principal),
+    project: str = Depends(assistant_project),
+):
+    if document_work_slots.locked():
+        raise HTTPException(status_code=503, detail="Document service busy")
+    async with document_work_slots:
+        body = await read_assistant_request(request, 8192)
+        try:
+            query = DocumentQuestion.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(status_code=422, detail="Expected a JSON question of 1–400 characters") from None
+        response.headers["Cache-Control"] = "no-store"
+        return await execute_document_work(assistant_service().answer, principal, project, query.question)
+
+
+assistant_prefix = "/api/m10/assistant"
+conversation_slots = asyncio.Semaphore(2)
+active_conversations: set[AssistantSession] = set()
+session_pattern = r"^[0-9a-f]{32}$"
+Principal = Annotated[str, Depends(assistant_principal)]
+AssistantProject = Annotated[str, Depends(assistant_project)]
+MemoryKind = Literal["preference", "fact", "project_context", "task_reference"]
+
+
+def memory_scope(principal: Principal, project: AssistantProject, session_id: str | None = Query(None, pattern=session_pattern)):
+    return AssistantSession(principal, project, session_id or "")
+
+
+def conversation_scope(principal: Principal, project: AssistantProject, session_id: str = Query(pattern=session_pattern)):
+    return AssistantSession(principal, project, session_id)
+
+
+MemoryScope = Annotated[AssistantSession, Depends(memory_scope)]
+ConversationScope = Annotated[AssistantSession, Depends(conversation_scope)]
+
+
+async def assistant_json(request, schema):
+    body = await read_assistant_request(request, 16_384)
+    try:
+        return schema.model_validate_json(body)
+    except ValidationError:
+        # Pydantic's default error can echo the rejected input.
+        raise HTTPException(status_code=422, detail="Invalid assistant request") from None
+
+
+class SessionSettings(AssistantInput):
+    auto_memory: bool
+
+
+class MemoryKey(AssistantInput):
+    kind: MemoryKind
+    key: str = Field(min_length=1, max_length=64)
+
+
+class MemoryWrite(MemoryKey):
+    value: str = Field(min_length=1, max_length=MAX_MEMORY_VALUE)
+
+
+class ConversationInput(AssistantInput):
+    message: str = Field(min_length=1, max_length=MAX_MESSAGE)
+
+
+@app.post(assistant_prefix + "/sessions", status_code=201)
+async def create_assistant_session(principal: Principal, project: AssistantProject):
+    return await run_document_work(assistant_service().memory.create_session, principal, project)
+
+
+@app.get(assistant_prefix + "/sessions")
+async def list_assistant_sessions(principal: Principal, project: AssistantProject):
+    return await run_document_work(assistant_service().memory.list_sessions, principal, project)
+
+
+@app.patch(assistant_prefix + "/sessions")
+async def update_assistant_session(request: Request, scope: ConversationScope):
+    settings = await assistant_json(request, SessionSettings)
+    return await run_document_work(assistant_service().memory.set_auto_memory, scope, settings.auto_memory)
+
+
+@app.delete(assistant_prefix + "/sessions", status_code=204)
+async def delete_assistant_session(scope: ConversationScope):
+    await run_document_work(assistant_service().memory.delete_session, scope)
+    return Response(status_code=204)
+
+
+@app.get(assistant_prefix + "/history")
+async def assistant_history(scope: ConversationScope):
+    return await run_document_work(assistant_service().memory.history, scope)
+
+
+@app.get(assistant_prefix + "/memory")
+async def list_assistant_memory(scope: MemoryScope):
+    return await run_document_work(assistant_service().memory.list_records, scope)
+
+
+@app.put(assistant_prefix + "/memory")
+async def remember_assistant_memory(request: Request, scope: MemoryScope):
+    record = await assistant_json(request, MemoryWrite)
+    return await run_document_work(assistant_service().memory.remember, scope, record.kind, record.key, record.value)
+
+
+@app.delete(assistant_prefix + "/memory", status_code=204)
+async def forget_assistant_memory(request: Request, scope: MemoryScope):
+    record = await assistant_json(request, MemoryKey)
+    await run_document_work(assistant_service().memory.forget, scope, record.kind, record.key)
+    return Response(status_code=204)
+
+
+@app.post(assistant_prefix + "/recall")
+async def recall_assistant_memory(request: Request, scope: MemoryScope):
+    record = await assistant_json(request, MemoryKey)
+    return await run_document_work(assistant_service().recall_memory, scope, record.kind, record.key)
+
+
+@app.post(assistant_prefix + "/conversation/documents")
+async def conversation_document_lookup(request: Request, scope: ConversationScope):
+    query = await assistant_json(request, DocumentQuestion)
+    return await run_document_work(assistant_service().conversation_documents, scope, query.question)
+
+
+@app.post(assistant_prefix + "/conversation")
+async def converse_with_assistant(request: Request, scope: ConversationScope):
+    if scope in active_conversations:
+        raise HTTPException(status_code=409, detail="A conversation turn is already in progress")
+    if conversation_slots.locked():
+        raise HTTPException(status_code=503, detail="Conversation service busy")
+    async with conversation_slots:
+        active_conversations.add(scope)
+        try:
+            query = await assistant_json(request, ConversationInput)
+            receipt = await assistant_service().converse(scope, query.message)
+        except AssistantRecordNotFound:
+            raise HTTPException(status_code=404, detail="Assistant record not found") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        finally:
+            active_conversations.remove(scope)
+    status = {
+        "model_response": 200, "model_timeout": 504,
+        "model_unavailable": 503, "model_response_rejected": 502,
+    }[receipt["status"]]
+    return JSONResponse(receipt, status_code=status)
+
+
+research_slots = asyncio.Semaphore(2)
+
+
+@app.post(assistant_prefix + "/research")
+async def assistant_research(request: Request, scope: ConversationScope):
+    if research_slots.locked():
+        raise HTTPException(status_code=503, detail="Research service busy")
+    async with research_slots:
+        query = await assistant_json(request, ResearchInput)
+        try:
+            result = await assistant_service().research(
+                scope, query.question, query.public_query, query.source_urls, query.document_ids,
+            )
+        except (AssistantRecordNotFound, DocumentNotFound):
+            raise HTTPException(status_code=404, detail="Assistant session or document not found") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+    status = {
+        "provider_unavailable": 503, "provider_not_configured": 503, "provider_blocked": 503,
+        "research_unavailable": 503, "research_timeout": 504, "sources_unavailable": 502,
+    }.get(result["status"], 200)
+    return JSONResponse(result, status_code=status)
+
+
+async def owned_task_work(action, *args):
+    try:
+        return await run_in_threadpool(action, *args)
+    except (AssistantRecordNotFound, OwnedTaskNotFound):
+        raise HTTPException(status_code=404, detail="Assistant task or session not found") from None
+    except TaskRequestConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@app.post(assistant_prefix + "/tasks", status_code=202)
+async def create_assistant_task(request: Request, scope: ConversationScope):
+    parameters = await assistant_json(request, AssistantTaskInput)
+    supervisor = assistant_service().supervisor
+    return await owned_task_work(
+        supervisor.create, scope, [step.model_dump() for step in parameters.steps], parameters.request_key,
+    )
+
+
+@app.get(assistant_prefix + "/tasks")
+async def list_assistant_tasks(scope: ConversationScope):
+    return await owned_task_work(assistant_service().supervisor.store.list, scope)
+
+
+@app.get(assistant_prefix + "/tasks/{task_id}")
+async def inspect_assistant_task(task_id: str, scope: ConversationScope):
+    return await owned_task_work(assistant_service().supervisor.store.inspect, scope, task_id)
+
+
+@app.post(assistant_prefix + "/tasks/{task_id}/cancel")
+async def cancel_assistant_task(task_id: str, scope: ConversationScope):
+    return await owned_task_work(assistant_service().supervisor.store.cancel, scope, task_id)
+
+
+class ApprovalDecision(AssistantInput):
+    decision: Literal["approve", "deny"]
+    preview_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ApprovalResume(AssistantInput):
+    grant: dict
+
+
+def require_local_approver(request: Request, scope: AssistantSession):
+    try:
+        local = request.client is not None and ipaddress.ip_address(request.client.host).is_loopback
+    except ValueError:
+        local = False
+    forwarded = any(name in request.headers for name in ("Forwarded", "X-Forwarded-For", "X-Real-IP"))
+    if not local or forwarded or PRINCIPAL_METADATA.get(scope.principal, {}).get("role") != "OWNER":
+        raise HTTPException(status_code=403, detail="Local authenticated owner approval required")
+
+
+@app.get(assistant_prefix + "/approvals")
+async def list_assistant_approvals(scope: ConversationScope):
+    return await owned_task_work(assistant_service().supervisor.store.list_operations, scope)
+
+
+@app.get(assistant_prefix + "/approvals/{operation_id}")
+async def inspect_assistant_approval(operation_id: str, scope: ConversationScope):
+    return await owned_task_work(assistant_service().supervisor.store.inspect_operation, scope, operation_id)
+
+
+@app.post(assistant_prefix + "/approvals/{operation_id}/decision")
+async def decide_assistant_approval(operation_id: str, request: Request, scope: ConversationScope):
+    require_local_approver(request, scope)
+    decision = await assistant_json(request, ApprovalDecision)
+    service = assistant_service()
+    await owned_task_work(service.memory.require_session, scope)
+    result = await owned_task_work(
+        service.supervisor.store.decide_operation, scope, operation_id, decision.preview_sha256, decision.decision,
+    )
+    security_audit.log_security_event("M10_APPROVAL_DECISION", "INFO", "M10_ASSISTANT",
+                                      {"operation_id": operation_id}, result["status"])
+    return result
+
+
+@app.post(assistant_prefix + "/approvals/{operation_id}/resume", status_code=202)
+async def resume_assistant_approval(operation_id: str, request: Request, scope: ConversationScope):
+    require_local_approver(request, scope)
+    resume = await assistant_json(request, ApprovalResume)
+    service = assistant_service()
+    await owned_task_work(service.memory.require_session, scope)
+    result = await owned_task_work(service.supervisor.store.resume_operation, scope, operation_id, resume.grant)
+    security_audit.log_security_event("M10_APPROVAL_REDEEMED", "INFO", "M10_ASSISTANT",
+                                      {"operation_id": operation_id}, "redeemed")
+    return result
+
+
+class TelegramBindingInput(AssistantInput):
+    bot_id: int = Field(gt=0, lt=2**52)
+    user_id: int = Field(gt=0, lt=2**52)
+    chat_id: int = Field(gt=0, lt=2**52)
+
+
+@app.put("/api/m10/telegram/binding")
+async def bind_telegram_owner(request: Request, scope: ConversationScope):
+    require_local_approver(request, scope)
+    binding = await assistant_json(request, TelegramBindingInput)
+    await owned_task_work(assistant_service().memory.require_session, scope)
+    try:
+        return await run_in_threadpool(
+            configured_telegram_state().bind, scope, binding.bot_id, binding.user_id, binding.chat_id,
+        )
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="Telegram binding cannot be changed by this principal") from None
+
+
+@app.get("/api/m10/telegram/binding")
+async def inspect_telegram_owner(request: Request, scope: ConversationScope):
+    require_local_approver(request, scope)
+    row = await run_in_threadpool(configured_telegram_state().binding)
+    if row and (row["principal"], row["project"], row["session_id"]) == scope.coordinates():
+        return row
+    raise HTTPException(status_code=404, detail="Telegram binding not found")
+
+
+@app.delete("/api/m10/telegram/binding", status_code=204)
+async def remove_telegram_owner(request: Request, scope: ConversationScope):
+    require_local_approver(request, scope)
+    await run_in_threadpool(configured_telegram_state().unbind, scope)
+    return Response(status_code=204)
+
 
 def enforce_tenant_access(request: Request, company_id: Optional[str] = None, project_id: Optional[str] = None) -> str:
     """

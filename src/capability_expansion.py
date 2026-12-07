@@ -778,8 +778,9 @@ class SafeDocsResearcher:
                 raise ValueError("SECURITY_VIOLATION: Official documentation must be retrieved via HTTPS.")
 
             if business_operations and hasattr(business_operations, "validate_and_fetch_https_url"):
-                raw_bytes = business_operations.validate_and_fetch_https_url(url_or_fixture_path, max_bytes=MAX_DOCS_PAYLOAD_SIZE)
-                raw_text = raw_bytes.decode("utf-8", errors="replace")
+                raw_text, _ = business_operations.validate_and_fetch_https_url(
+                    url_or_fixture_path, max_bytes=MAX_DOCS_PAYLOAD_SIZE,
+                )
             else:
                 raise RuntimeError("BLOCKED_PROVIDER_UNAVAILABLE: M7 secure HTTPS retrieval module is unavailable.")
 

@@ -8,6 +8,7 @@ import os
 import re
 import json
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -33,6 +34,18 @@ def get_session_file():
     except Exception:
         _ACTIVE_SESSION_FILE = FALLBACK_SESSION_FILE
     return _ACTIVE_SESSION_FILE
+
+@dataclass(frozen=True)
+class AssistantSession:
+    """Durable conversation coordinates. Principal comes from the channel adapter."""
+
+    principal: str
+    project: str
+    session_id: str
+
+    def coordinates(self) -> tuple[str, str, str]:
+        return self.principal, self.project, self.session_id
+
 
 class SessionState:
     STANDBY = "STANDBY"

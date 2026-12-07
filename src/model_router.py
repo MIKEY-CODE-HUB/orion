@@ -70,7 +70,7 @@ def is_deepseek_configured() -> bool:
     """Check if DeepSeek API key is present."""
     return bool(get_api_key("DEEPSEEK_API_KEY"))
 
-def classify_query_intent(prompt: str) -> ModelTier:
+def classify_query_intent(prompt: str, *, allow_cloud: bool = True) -> ModelTier:
     """
     Intelligently classify user intent to route to the optimal model tier:
     - Voice chitchat, routine commands, greetings -> FAST_LOCAL (<1s)
@@ -86,7 +86,7 @@ def classify_query_intent(prompt: str) -> ModelTier:
         "quantitative trading model", "backtesting engine", "stochastic calculus"
     ]
     if any(t in p_lower for t in complex_triggers):
-        if is_deepseek_configured():
+        if allow_cloud and is_deepseek_configured():
             return ModelTier.DEEPSEEK_CLOUD
         return ModelTier.REASONING_LOCAL
 
