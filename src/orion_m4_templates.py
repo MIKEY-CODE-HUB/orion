@@ -631,17 +631,7 @@ CONSOLE_HTML = """<!DOCTYPE html>
                 </div>
             </div>
 
-            <!-- WorldQuant BRAIN Alpha Simulation Engine -->
-            <div class="card" style="padding: 12px; margin-top: 12px;">
-                <div class="section-label" style="margin-bottom: 8px;">WorldQuant BRAIN Alpha Simulation Engine</div>
-                <div style="font-family: var(--font-mono); font-size: 11px; line-height: 1.6; color: var(--text-muted);">
-                    <div>• Platform Connection: <span style="color: var(--cyan-core);" id="brain-platform-status">api.worldquantbrain.com (Verified)</span></div>
-                    <div>• Durable Simulation Queue: <span style="color: var(--ice-blue);" id="brain-queue-status">Deduplicated SQLite Ledger</span></div>
-                    <div>• Throughput Target: <span style="color: var(--gold-primary);" id="brain-capacity-target">1,500/week (Empirically Paced)</span></div>
-                    <div>• Alpha Quality Gate: <span style="color: var(--status-success);" id="brain-shortlisted-status">Sharpe &ge; 1.25, Fitness &ge; 1.0</span></div>
-                    <div>• Submission Gate: <span style="color: var(--text-primary);">Scoped Authority Token Required</span></div>
-                </div>
-            </div>
+            {{BRAIN_RESEARCH_PANEL}}
         </section>
     </main>
 
@@ -1547,19 +1537,7 @@ WORKBENCH_HTML = """<!DOCTYPE html>
                     </div>
                 </div>
 
-                <!-- WorldQuant BRAIN Alpha Simulation Engine -->
-                <div class="demo-panel" style="margin-top: 14px;">
-                    <span class="section-title">WorldQuant BRAIN Alpha Simulation Engine</span>
-                    <p style="font-size: 11px; color: var(--text-muted);">Authorised quantitative research, FastExpr validation, and durable simulation management:</p>
-                    
-                    <div style="font-family: var(--font-mono); font-size: 11px; line-height: 1.8; color: var(--text-primary); margin-top: 4px;">
-                        <div>• API Gateway: <span style="color: var(--cyan-core);">api.worldquantbrain.com (Basic Auth / Session Gated)</span></div>
-                        <div>• FastExpr Engine: <span style="color: var(--status-success);">TS/CS/Group Operators & Canonical SHA-256 Dedup</span></div>
-                        <div>• Pacing & Safety: <span style="color: var(--ice-blue);">Concurrency 3 Ceiling & 429 Retry-After Backoff</span></div>
-                        <div>• Throughput Target: <span style="color: var(--gold-primary);">1,500 completed simulations / week (Empirical Benchmark)</span></div>
-                        <div>• Alpha Governance: <span style="color: var(--text-primary);">Shortlisted Gate (Sharpe &ge; 1.25) & Cryptographic Token Submission</span></div>
-                    </div>
-                </div>
+            {{BRAIN_RESEARCH_PANEL}}
             </section>
         </div>
     </main>
@@ -1786,3 +1764,57 @@ WORKBENCH_HTML = """<!DOCTYPE html>
 </body>
 </html>
 """
+
+
+_BRAIN_RESEARCH_PANEL = """
+<section class="card" style="padding: 12px; margin-top: 12px;" aria-label="WorldQuant BRAIN research">
+    <div class="section-label">WorldQuant BRAIN Alpha Simulation Engine</div>
+    <div>Authentication <span id="brain-platform-status">Awaiting status</span></div>
+    <div>Account simulation permissions and quotas <span>Unverified</span></div>
+    <div>Queue <span id="brain-queue-status">Awaiting status</span></div>
+    <div>Verified rolling 168-hour completions toward 1,500/week <span id="brain-capacity-target">Awaiting status</span></div>
+    <div>Capacity forecast <span id="brain-capacity-forecast">Awaiting status</span></div>
+    <div>Offline hypothesis previews <span id="brain-preview-count">Awaiting status</span></div>
+    <div>Eligibility <span id="brain-shortlisted-status">Account rules unverified</span></div>
+    <button type="button" id="brain-refresh">Refresh research status</button>
+    <output id="brain-refresh-result" aria-live="polite"></output>
+</section>
+<script>
+document.getElementById('brain-refresh').addEventListener('click', async () => {
+    const button = document.getElementById('brain-refresh');
+    const output = document.getElementById('brain-refresh-result');
+    button.disabled = true;
+    output.textContent = '';
+    try {
+        const responses = await Promise.all([
+            fetch('/api/quant/brain/status'),
+            fetch('/api/quant/brain/throughput'),
+            fetch('/api/quant/brain/research-preview')
+        ]);
+        if (responses.some(response => !response.ok)) throw new Error('Request failed');
+        const [statusBody, capacityBody, previewBody] = await Promise.all(responses.map(response => response.json()));
+        const {status} = statusBody;
+        const metrics = capacityBody.capacity_metrics;
+        const counts = status.queue_counts;
+        document.getElementById('brain-platform-status').textContent = status.status_label;
+        document.getElementById('brain-preview-count').textContent = previewBody.candidates.length;
+        document.getElementById('brain-queue-status').textContent =
+            `${counts.queued} queued, ${counts.running} active, ${counts.failed} failed, ` +
+            `${counts.reconciliation_required} require reconciliation`;
+        document.getElementById('brain-capacity-target').textContent =
+            `${metrics.platform_completed_rolling_168h} / ${metrics.weekly_target}`;
+        document.getElementById('brain-capacity-forecast').textContent =
+            metrics.projected_weekly_throughput == null
+                ? 'Awaiting authorized measurement'
+                : `${metrics.projected_weekly_throughput} per week`;
+    } catch {
+        output.textContent = 'Research status unavailable.';
+    } finally {
+        button.disabled = false;
+    }
+});
+</script>
+"""
+
+CONSOLE_HTML = CONSOLE_HTML.replace("{{BRAIN_RESEARCH_PANEL}}", _BRAIN_RESEARCH_PANEL)
+WORKBENCH_HTML = WORKBENCH_HTML.replace("{{BRAIN_RESEARCH_PANEL}}", _BRAIN_RESEARCH_PANEL)

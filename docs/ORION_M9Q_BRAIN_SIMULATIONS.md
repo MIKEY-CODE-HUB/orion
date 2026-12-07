@@ -19,7 +19,7 @@ Milestone M9-Q delivers an authorized, rate-limited, and durable WorldQuant BRAI
 6. **Concurrency Limiting & 429 Backoff:** Strict concurrency limit of 3 simulations, sliding-window token bucket (60 req/min), and exponential backoff with randomized jitter on HTTP 429 (`Retry-After`).
 7. **Consultant Qualification Gate:** Filters simulation results against standard criteria: Sharpe $\ge 1.25$, Fitness $\ge 1.0$, Turnover $1\% \le T \le 70\%$, Drawdown $\le 25\%$.
 8. **Cryptographic AuthorityToken Submission Gate:** Action and target bound `AuthorityToken` (`action="BRAIN_ALPHA_SUBMISSION"`) with single-use nonce consumption in SQLite and strict denial of autonomous agent self-authorization (`SELF_AUTHORIZATION_REJECTED`).
-9. **Empirical Throughput Modeling:** Rigorous mathematical and empirical analysis of the 1,500 completed simulations / week target, demonstrating feasibility at ~45s average latency with a concurrency limit of 3, accompanied by mandatory quota-bounding and compliance disclaimers.
+9. **Throughput Reporting:** Count unique authenticated terminal successes and forecast against 1,500 per rolling week once sustainable account throughput and operating hours are verified.
 10. **Native UI & REST API:** Integrated status cards into Operator Console and Strategic Workbench adhering strictly to dark navy / ice blue / cyan / gold styling (zero orange). Added 10 authenticated REST endpoints and conversational Hinglish voice dispatch.
 
 ---
@@ -198,22 +198,13 @@ $$\text{Weekly Target} = 1,500 \text{ completed simulations}$$
 $$\text{Daily Target} = \frac{1,500}{7} \approx 214.28 \text{ simulations / day}$$
 $$\text{Hourly Target} = \frac{214.28}{24} \approx 8.93 \text{ simulations / hour} \quad (\approx 1 \text{ simulation completed every } 6.71 \text{ minutes})$$
 
-### Empirical Throughput & Feasibility:
-With a platform concurrency limit of $3$ and an empirical simulation duration averaging $t_{\text{sim}} \approx 45.0\text{ seconds}$:
-$$\text{Simulations per Hour} = \left(\frac{3600}{t_{\text{sim}}}\right) \times \text{Concurrency} = \left(\frac{3600}{45.0}\right) \times 3 = 80 \times 3 = 240 \text{ sims / hour}$$
-$$\text{Theoretical Daily Throughput} = 240 \times 24 = 5,760 \text{ sims / day}$$
-$$\text{Theoretical Weekly Throughput} = 5,760 \times 7 = 40,320 \text{ sims / week}$$
+### Measured capacity
 
-### Quota-Bounded Capacity:
-WorldQuant BRAIN consultant accounts enforce daily simulation quotas (typically 500 simulations / day):
-$$\text{Quota-Bounded Weekly Throughput} = 500 \times 7 = 3,500 \text{ sims / week}$$
-$$\text{Capacity Margin Ratio} = \frac{3,500}{1,500} \approx 2.33\times$$
-
-The 1,500 completed simulations / week target is **fully feasible** with an operating margin of $2.33\times$ under standard consultant quotas.
-
-> [!WARNING]
-> **Mandatory Compliance Disclaimer**:  
-> Theoretical throughput projections are strictly bounded by active WorldQuant BRAIN account entitlements, daily simulation quotas, and platform queue load. Never treat arithmetic estimates as guaranteed platform performance. Orion strictly paces requests within documented platform guidelines and never attempts to bypass platform restrictions.
+The rolling 168-hour ledger counts distinct authenticated terminal successes. The
+forecast multiplies verified sustainable completions per hour by permitted
+operating hours per week. Account concurrency, request limits, and daily
+simulation quotas require account-specific verification. The current live
+preflight has recorded zero completions and capacity remains unmeasured.
 
 ---
 
@@ -221,10 +212,10 @@ The 1,500 completed simulations / week target is **fully feasible** with an oper
 
 ### UI Cards (Operator Console & Strategic Workbench)
 Styled with standard tokens: `--bg-base: #08111F`, `--cyan-core: #38C8DF`, `--ice-blue: #80B9F3`, `--gold-primary: #D8B46A` (zero orange):
-- **Live Status Badge:** `LIVE_AUTHORIZED` (green) or `BLOCKED_ACCESS` (amber).
+- **Live Status Badge:** `AUTHENTICATED` or `BLOCKED_ACCESS`.
 - **Queue Telemetry:** Real-time counters for Queued, Running, Completed, and Shortlisted alphas.
 - **Pacing Metrics:** Active concurrent worker count (max 3) and sliding window rate limits.
-- **Weekly Capacity Monitor:** 1,500/week progress bar, target feasibility ratio ($2.33\times$), and average simulation latency.
+- **Weekly Capacity Monitor:** Verified rolling 168-hour completions and the forecast when measured capacity is available.
 - **Circuit Breaker Controls:** Instant Emergency Stop and Reset buttons.
 
 ### REST API Endpoints:
@@ -278,8 +269,8 @@ Following independent P0 architectural audit under GitHub Issue #36, the M9-Q BR
 - **Ambiguous Timeout Reconciliation:** Network timeouts occurring after request transmission raise `BrainAmbiguousSubmissionError`, transitioning the task to `AMBIGUOUS_RECONCILIATION_REQUIRED` to prevent duplicate billing against daily consultant quotas.
 
 ### 5. Empirical Capacity Modeling & Client-Side Pacing Caps (P1)
-- `BrainCapacityEngine.benchmark_capacity()` returns `status="INSUFFICIENT_LIVE_DATA"`, `target_feasible=None`, and `observed_avg_latency_sec=None` whenever the sample size of completed simulations is `< 3`.
-- Distinguishes `EMPIRICAL_LIVE_SAMPLE` from `SYNTHETIC_BENCHMARK_PROJECTION`.
+- `BrainCapacityEngine.benchmark_capacity()` returns `status="INSUFFICIENT_LIVE_DATA"`, `target_feasible=None`, and `observed_avg_latency_sec=None` until verified live completions, sustainable throughput, and authorized operating hours are available.
+- Excludes synthetic fixtures and legacy rows without verified terminal provenance.
 - Clearly identifies concurrency limits (3) and rate limits (60/min) as internal client pacing caps rather than official platform limits.
 
 ---
@@ -296,7 +287,7 @@ All functionality is verified by `tests/test_m9q_brain_simulations.py` (22 compr
 7. `test_07_rate_limiter_concurrency_and_429_backoff`: Concurrency ceiling (3), token bucket pacing, 429 `Retry-After` sleep.
 8. `test_08_candidate_alpha_evaluation_and_shortlisting`: Evaluation against Sharpe, Fitness, Turnover, and Drawdown thresholds.
 9. `test_09_scoped_authority_token_submission_and_replay_defense`: Scoped authority token gate, single-use nonce consumption, agent self-authorization denial, and fail-closed unconfirmed platform API.
-10. `test_10_empirical_throughput_and_1500_per_week_benchmark`: Empirical throughput modeling, `INSUFFICIENT_LIVE_DATA` return, latency calculation, and feasibility ratio.
+10. `test_10_empirical_throughput_and_1500_per_week_benchmark`: Insufficient live data reporting and exclusion of fixture outcomes.
 11. `test_11_real_platform_connectivity_and_fail_closed_blocked_access`: Truthful fail-closed `BLOCKED_ACCESS` reporting when unconfigured.
 12. `test_12_dashboard_rest_api_and_template_dom`: Verification of all 10 REST endpoints and HTML template cards.
 13. `test_13_conversational_hinglish_command_dispatch`: Natural Hinglish routing ("BRAIN status check karo", "Alpha queue status kya hai").

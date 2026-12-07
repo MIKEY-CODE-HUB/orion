@@ -855,14 +855,12 @@ def handle_command(text):
                     rate_limiter=sys_brain.rate_limiter
                 )
                 proj_val = cap.get("projected_weekly_throughput")
-                proj_str = f"{int(proj_val)} completed simulations" if proj_val is not None else "INSUFFICIENT_LIVE_DATA (requires >=3 completed runs)"
-                lat_val = cap.get("observed_avg_latency_sec")
-                lat_str = f"{lat_val}s per simulation" if lat_val is not None else "N/A (pending live sample)"
+                proj_str = f"{int(proj_val)} completed simulations" if proj_val is not None else "Awaiting verified sustained throughput and operating hours"
                 res = (
                     f"Sir, WorldQuant BRAIN throughput analysis:\n"
                     f"• Target: {cap['weekly_target']} simulations/week ({cap['daily_target']}/day)\n"
-                    f"• Observed Avg Latency: {lat_str}\n"
-                    f"• Concurrency Limit: {cap['concurrency_limit']}\n"
+                    f"• Verified Completions (168h): {cap['platform_completed_rolling_168h']}\n"
+                    f"• Client Concurrency Cap: {cap['concurrency_limit']}\n"
                     f"• Projected Weekly Throughput: {proj_str}\n"
                     f"• Target Feasible: {'Yes' if cap['target_feasible'] else ('No' if cap['target_feasible'] is False else 'Pending Live Data')}\n"
                     f"• Compliance: {cap['compliance_disclaimer']}"

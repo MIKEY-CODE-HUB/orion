@@ -647,7 +647,13 @@ class TestM9QBrainSimulations(unittest.TestCase):
         resp_w = client.get("/workbench", headers=self.auth_headers)
         self.assertEqual(resp_w.status_code, 200)
         self.assertIn("WorldQuant BRAIN Alpha Simulation Engine", resp_w.text)
-        self.assertIn("1,500 completed simulations / week", resp_w.text)
+        self.assertIn("Verified rolling 168-hour completions", resp_w.text)
+        self.assertIn("capacityBody.capacity_metrics", resp_w.text)
+        self.assertEqual(tp_data["capacity_metrics"]["platform_completed_rolling_168h"], 0)
+        preview = client.get("/api/quant/brain/research-preview", headers=self.auth_headers)
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.json()["status"], "ACCOUNT_ACCESS_UNVERIFIED")
+        self.assertGreater(len(preview.json()["candidates"]), 0)
 
     # -------------------------------------------------------------------------
     # Test 13: Conversational Hinglish Command Dispatch

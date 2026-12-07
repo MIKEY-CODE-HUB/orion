@@ -836,6 +836,10 @@ class DurableSimulationQueue:
             rows = cur.fetchall()
             return [self._row_to_record(conn, r) for r in rows]
 
+    def queue_status_counts(self) -> Dict[str, int]:
+        with self._conn() as conn:
+            return dict(conn.execute("SELECT status, COUNT(*) FROM brain_simulation_queue GROUP BY status"))
+
     def completion_counts(self, now: Optional[datetime] = None) -> Dict[str, int]:
         """Count distinct authenticated terminal IDs across the whole ledger."""
         now = now or datetime.now(timezone.utc)
@@ -1935,8 +1939,7 @@ class BrainSimulationSystem:
         creds_avail = session_valid or BrainCredentialsProvider.is_configured()
         conn_ok, conn_msg = self.client.check_platform_connectivity()
         rl_status = self.rate_limiter.get_status()
-        queued = len(self.queue.list_simulations(status=SimulationStatus.QUEUED.value))
-        running = len(self.queue.list_simulations(status=SimulationStatus.RUNNING.value))
+        counts = self.queue.queue_status_counts()
         completion_counts = self.queue.completion_counts()
         shortlisted = len(self.queue.get_shortlisted_alphas())
 
@@ -1951,8 +1954,12 @@ class BrainSimulationSystem:
             "status_label": "AUTHENTICATED" if session_valid else "BLOCKED_ACCESS",
             "rate_limits": rl_status,
             "queue_counts": {
-                "queued": queued,
-                "running": running,
+                "queued": counts.get(SimulationStatus.QUEUED.value, 0),
+                "running": counts.get(SimulationStatus.RUNNING.value, 0),
+                "failed": counts.get(SimulationStatus.FAILED.value, 0),
+                "reconciliation_required": counts.get(
+                    SimulationStatus.AMBIGUOUS_RECONCILIATION_REQUIRED.value, 0
+                ),
                 "completed": completion_counts["platform_completed_total"],
                 **completion_counts,
                 "shortlisted": shortlisted
