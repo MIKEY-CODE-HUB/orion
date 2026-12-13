@@ -56,7 +56,10 @@ class PermissionManager:
             PermissionRecord("media.playback", PermissionTier.ROUTINE, "Dispatch media play/pause keystrokes", True, granted_at=datetime.now().isoformat()),
             PermissionRecord("browser.open_url", PermissionTier.ROUTINE, "Open browser tabs and web searches", True, granted_at=datetime.now().isoformat()),
             
+            PermissionRecord("quant.read", PermissionTier.ROUTINE, "Read local Alpha Harness status and shortlist", True, granted_at=datetime.now().isoformat()),
+
             # SENSITIVE
+            PermissionRecord("quant.simulate", PermissionTier.SENSITIVE, "Launch quota-bounded Alpha Harness simulations", False),
             PermissionRecord("filesystem.downloads", PermissionTier.SENSITIVE, "Organize and clean files in ~/Downloads", True, granted_at=datetime.now().isoformat()),
             PermissionRecord("filesystem.write", PermissionTier.SENSITIVE, "Create research reports in ~/Documents and ~/Desktop", True, granted_at=datetime.now().isoformat()),
             PermissionRecord("macos.launch_app", PermissionTier.SENSITIVE, "Launch or quit desktop applications", True, granted_at=datetime.now().isoformat()),
